@@ -7,7 +7,12 @@ from unittest.mock import patch
 import pytest
 
 from api.errors import ApiError
-from api.providers import JUDGE_KINDS, judge_kind, openai_client, resolve_judge
+from api.providers import (
+    JUDGE_KINDS,
+    judge_kind,
+    openai_client,
+    resolve_providers,
+)
 from core.openai_client import OpenAIClient
 from core.provider import JUDGE_PROVIDERS
 
@@ -43,15 +48,15 @@ def test_an_unknown_judge_provider_is_a_client_error():
     assert "nope" in error.value.message
 
 
-def test_a_local_judge_has_no_provider_of_its_own(services):
-    assert judge_kind("ollama").provider(services) is None
-    assert judge_kind("ollama_cloud").provider(services) is None
+def test_a_local_judge_is_served_by_the_local_ollama(services):
+    assert judge_kind("ollama").provider(services) is services.ollama
+    assert judge_kind("ollama_cloud").provider(services) is services.ollama
 
 
 def test_a_local_judge_must_be_installed_like_the_candidates(services):
     with patch.object(services.ollama, "get_models", return_value=["m"]):
         with pytest.raises(ApiError) as error:
-            resolve_judge(services, "ollama", "j", ["m"])
+            resolve_providers(services, "ollama", "j", ["m"])
 
     assert error.value.message == "Models are not installed: j."
     assert error.value.status == 400
@@ -61,14 +66,15 @@ def test_an_openai_judge_need_not_be_installed(services):
     _save_connection(services)
 
     with patch.object(services.ollama, "get_models", return_value=["m"]):
-        provider = resolve_judge(services, "openai", "gpt", ["m"])
+        providers = resolve_providers(services, "openai", "gpt", ["m"])
 
-    assert isinstance(provider, OpenAIClient)
+    assert providers.candidate is services.ollama
+    assert isinstance(providers.judge, OpenAIClient)
 
 
 def test_an_openai_judge_needs_a_saved_connection(services):
     with pytest.raises(ApiError) as error:
-        resolve_judge(services, "openai", "gpt", ["m"])
+        resolve_providers(services, "openai", "gpt", ["m"])
 
     assert error.value.message == "The OpenAI judge needs a saved connection."
 
@@ -107,3 +113,11 @@ def test_openai_client_takes_the_url_and_the_key_of_a_connection():
     client = openai_client({"base_url": "https://x/v1", "api_key": "k"})
 
     assert (client.base_url, client.api_key) == ("https://x/v1", "k")
+
+
+def test_a_local_judge_shares_the_provider_of_the_candidates(services):
+    with patch.object(services.ollama, "get_models", return_value=["j", "m"]):
+        providers = resolve_providers(services, "ollama", "j", ["m"])
+
+    assert providers.candidate is services.ollama
+    assert providers.judge is providers.candidate

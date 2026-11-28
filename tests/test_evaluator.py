@@ -12,11 +12,11 @@ import re
 import threading
 from collections import Counter
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
-from core.evaluator import EvaluationPipeline, replay_events
+from core.checkpoint import replay_events
+from core.evaluator import EvaluationPipeline
 from core.judge import (
     JUDGE_NUM_CTX,
     JUDGE_NUM_PREDICT,
@@ -31,7 +31,7 @@ from core.prompts import (
     SUMMARY_SYSTEM,
     build_answer_prompt,
 )
-from core.provider import Provider
+from core.provider import Provider, Providers
 from core.scoring import thresholds
 from core.version import lmao_version
 
@@ -213,6 +213,27 @@ class FakeOllama:
         return item
 
 
+class Pipeline(EvaluationPipeline):
+    """The pipeline bound to a candidate provider, as most tests build it.
+
+    The judge is the same provider unless a test gives another one. The real
+    signature (a Providers pair) is used directly in the test of the two
+    providers below.
+    """
+
+    def __init__(self, candidate):
+        super().__init__()
+        self.candidate = candidate
+
+    def run_evaluation(
+        self, task_id, payload, update_status_cb, judge=None, saved=None, cancel=None
+    ):
+        providers = Providers(self.candidate, judge or self.candidate)
+        super().run_evaluation(
+            task_id, payload, update_status_cb, providers, saved=saved, cancel=cancel
+        )
+
+
 def make_payload(**overrides):
     payload = {
         "candidates": ["cand-a", "cand-b"],
@@ -262,31 +283,12 @@ def two_questions(**overrides):
     return make_payload(test_cases=test_cases, **overrides)
 
 
-# --- _remove_think_tags -----------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "raw, expected",
-    [
-        ("<think>hmm</think>\nAnswer", "Answer"),
-        ("<think>line1\nline2</think>\n\nAnswer", "Answer"),
-        ("<think>a</think>x<think>b</think>y", "xy"),
-        ("  plain  ", "plain"),
-        ("<think>never closed", "<think>never closed"),
-    ],
-)
-def test_remove_think_tags(raw, expected):
-    pipeline = EvaluationPipeline(MagicMock())
-
-    assert pipeline._remove_think_tags(raw) == expected
-
-
 # --- happy path -------------------------------------------------------------
 
 
 def test_full_run_emits_events_and_saves_results():
     ollama = FakeOllama(grades=[ok(grade_json(90)), ok(grade_json(40))])
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run(pipeline)
 
@@ -366,7 +368,7 @@ def test_full_run_emits_events_and_saves_results():
 
 
 def test_questions_get_ids_and_default_tags_and_metrics_accumulate():
-    pipeline = EvaluationPipeline(FakeOllama())
+    pipeline = Pipeline(FakeOllama())
     test_cases = [{"question": "Q1"}, {"question": "Q2", "tag": "custom"}]
 
     run(pipeline, make_payload(test_cases=test_cases))
@@ -389,7 +391,7 @@ def test_questions_get_ids_and_default_tags_and_metrics_accumulate():
 def test_candidates_get_a_length_limited_prompt_without_thinking():
     ollama = FakeOllama()
 
-    run(EvaluationPipeline(ollama))
+    run(Pipeline(ollama))
 
     for call in ollama.candidate_calls:
         assert call["prompt"] == build_answer_prompt("What is 2+2?")
@@ -401,7 +403,7 @@ def test_chars_per_second_counts_the_cleaned_answer():
     ollama = FakeOllama(
         answers={"cand-a": ok("<think>hmm</think>\nfinal answer", eval_time=0.5)}
     )
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline)
 
@@ -415,7 +417,7 @@ def test_chars_per_second_counts_the_cleaned_answer():
 def test_models_are_loaded_once_and_never_together():
     ollama = FakeOllama()
 
-    run(EvaluationPipeline(ollama), two_questions())
+    run(Pipeline(ollama), two_questions())
 
     # The judge is loaded twice: for the references, then for grading and summary.
     assert ollama.loads == {"judge": 2, "cand-a": 1, "cand-b": 1}
@@ -426,7 +428,7 @@ def test_models_are_loaded_once_and_never_together():
 def test_local_mode_grades_model_by_model():
     ollama = FakeOllama()
 
-    events = run(EvaluationPipeline(ollama), two_questions())
+    events = run(Pipeline(ollama), two_questions())
 
     graded = [
         (e["model"], e["question"]) for e in events if e["type"] == "grading_start"
@@ -443,7 +445,7 @@ def test_models_are_unloaded_when_a_call_raises():
     ollama = FakeOllama(answers={"cand-a": RuntimeError("boom")})
 
     with pytest.raises(RuntimeError):
-        run(EvaluationPipeline(ollama))
+        run(Pipeline(ollama))
 
     assert ollama.loaded == set()
 
@@ -451,14 +453,14 @@ def test_models_are_unloaded_when_a_call_raises():
 def test_duplicate_candidates_are_run_once():
     ollama = FakeOllama()
 
-    run(EvaluationPipeline(ollama), make_payload(candidates=["cand-a", "cand-a"]))
+    run(Pipeline(ollama), make_payload(candidates=["cand-a", "cand-a"]))
 
     assert ollama.loads["cand-a"] == 1
     assert len(ollama.candidate_calls) == 1
 
 
 def test_judge_is_candidate_flag():
-    pipeline = EvaluationPipeline(FakeOllama())
+    pipeline = Pipeline(FakeOllama())
 
     run(pipeline, make_payload(candidates=["judge", "cand-a"]))
 
@@ -472,7 +474,7 @@ def test_judge_is_candidate_flag():
 def test_judge_prompts_never_contain_model_names():
     ollama = FakeOllama()
 
-    run(EvaluationPipeline(ollama))
+    run(Pipeline(ollama))
 
     assert len(ollama.grading_calls) == 2
     for call in ollama.grading_calls:
@@ -482,7 +484,7 @@ def test_judge_prompts_never_contain_model_names():
 
 def test_think_blocks_are_hidden_from_judge():
     ollama = FakeOllama(answers={"cand-a": ok("<think>hmm</think>\nfinal answer")})
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline)
 
@@ -500,7 +502,7 @@ def test_truncated_answers_are_flagged_and_cannot_pass():
         },
         grades=[ok(grade_json(95)), ok(grade_json(95))],
     )
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline)
 
@@ -521,7 +523,7 @@ def test_truncated_answers_are_flagged_and_cannot_pass():
 
 def test_generation_error_is_recorded_and_not_graded():
     ollama = FakeOllama(answers={"cand-b": fail("oom")})
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run(pipeline)
 
@@ -543,7 +545,7 @@ def test_judge_is_retried_with_new_seed_and_error_hint():
     ollama = FakeOllama(
         grades=[ok("not json"), ok(grade_json(90)), ok(grade_json(40))],
     )
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline)
 
@@ -562,7 +564,7 @@ def test_judge_is_retried_with_new_seed_and_error_hint():
 
 def test_judge_gives_up_after_three_invalid_replies():
     ollama = FakeOllama(grades=[ok("not json")] * 3 + [ok(grade_json(40))])
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run(pipeline)
 
@@ -581,7 +583,7 @@ def test_judge_gives_up_after_three_invalid_replies():
 
 def test_score_outside_the_category_is_rejected():
     bad = ok('{"comment": "c", "category": "perfect", "score": 10}')
-    pipeline = EvaluationPipeline(FakeOllama(grades=[bad] * 3))
+    pipeline = Pipeline(FakeOllama(grades=[bad] * 3))
 
     run(pipeline)
 
@@ -590,7 +592,7 @@ def test_score_outside_the_category_is_rejected():
 
 def test_judge_call_failure_is_reported():
     ollama = FakeOllama(grades=[fail("timeout")] * 3)
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run(pipeline)
 
@@ -603,7 +605,7 @@ def test_prompt_that_overflows_the_context_is_not_retried():
     ollama = FakeOllama(
         grades=[ok(grade_json(90), prompt_tokens=JUDGE_NUM_CTX), ok(grade_json(40))]
     )
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline)
 
@@ -619,7 +621,7 @@ def test_prompt_that_overflows_the_context_is_not_retried():
 def test_generated_reference_is_made_once_and_given_to_the_judge():
     ollama = FakeOllama()
 
-    run(EvaluationPipeline(ollama))
+    run(Pipeline(ollama))
 
     [call] = ollama.reference_calls
     assert call["model"] == "judge"
@@ -634,7 +636,7 @@ def test_generated_reference_is_made_once_and_given_to_the_judge():
 
 def test_provided_reference_overrides_generation():
     ollama = FakeOllama()
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
     test_cases = [{"question": "What is 2+2?", "reference": " Four. "}]
 
     events = run(pipeline, make_payload(test_cases=test_cases))
@@ -653,7 +655,7 @@ def test_provided_reference_overrides_generation():
 
 def test_reference_generation_is_retried_once():
     ollama = FakeOllama(references=[fail("x"), ok("second try")])
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline)
 
@@ -667,7 +669,7 @@ def test_reference_generation_is_retried_once():
 
 def test_unusable_reference_is_flagged_and_excluded_from_the_score():
     ollama = FakeOllama(references=[ok("cut", done="length"), ok("   ")])
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run(pipeline)
 
@@ -694,7 +696,7 @@ def test_unusable_reference_is_flagged_and_excluded_from_the_score():
 def test_summary_prompt_receives_python_aggregates():
     ollama = FakeOllama()
 
-    run(EvaluationPipeline(ollama))
+    run(Pipeline(ollama))
 
     [call] = ollama.summary_calls
     assert '"cand-a": graded=1, mean=80.0, median=80' in call["prompt"]
@@ -703,7 +705,7 @@ def test_summary_prompt_receives_python_aggregates():
 
 def test_failed_summary_is_stored_as_message():
     ollama = FakeOllama(summary=fail("boom"))
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run(pipeline)
 
@@ -718,12 +720,12 @@ def test_failed_summary_is_stored_as_message():
 
 
 def test_cloud_mode_gives_the_same_results_as_local_mode():
-    local = EvaluationPipeline(FakeOllama())
+    local = Pipeline(FakeOllama())
     run(local, two_questions())
     local_results = load(local, "evaluation_results.json")
     local_metrics = load(local, "technical_metrics.json")
 
-    cloud = EvaluationPipeline(FakeOllama())
+    cloud = Pipeline(FakeOllama())
     run(cloud, two_questions(judge_provider="ollama_cloud"))
     cloud_results = load(cloud, "evaluation_results.json")
     cloud_metrics = load(cloud, "technical_metrics.json")
@@ -738,9 +740,7 @@ def test_cloud_mode_gives_the_same_results_as_local_mode():
 def test_cloud_mode_grades_while_candidates_are_still_generating():
     ollama = FakeOllama(wait_for_grading={"cand-b"})
 
-    events = run(
-        EvaluationPipeline(ollama), make_payload(judge_provider="ollama_cloud")
-    )
+    events = run(Pipeline(ollama), make_payload(judge_provider="ollama_cloud"))
 
     assert events[-1]["type"] == "completed"
 
@@ -748,7 +748,7 @@ def test_cloud_mode_grades_while_candidates_are_still_generating():
 def test_cloud_mode_only_unloads_local_candidates():
     ollama = FakeOllama()
 
-    run(EvaluationPipeline(ollama), make_payload(judge_provider="ollama_cloud"))
+    run(Pipeline(ollama), make_payload(judge_provider="ollama_cloud"))
 
     assert ollama.unloaded == ["cand-a", "cand-b"]
     assert ollama.loads["cand-a"] == 1
@@ -756,11 +756,9 @@ def test_cloud_mode_only_unloads_local_candidates():
 
 
 def test_cloud_mode_reports_the_same_events_with_ordered_progress():
-    local_events = run(EvaluationPipeline(FakeOllama()), two_questions())
+    local_events = run(Pipeline(FakeOllama()), two_questions())
 
-    events = run(
-        EvaluationPipeline(FakeOllama()), two_questions(judge_provider="ollama_cloud")
-    )
+    events = run(Pipeline(FakeOllama()), two_questions(judge_provider="ollama_cloud"))
 
     assert Counter(e["type"] for e in events) == Counter(
         e["type"] for e in local_events
@@ -786,14 +784,14 @@ def test_cloud_mode_reraises_worker_errors():
     ollama = FakeOllama(references=[RuntimeError("boom")])
 
     with pytest.raises(RuntimeError, match="boom"):
-        run(EvaluationPipeline(ollama), make_payload(judge_provider="ollama_cloud"))
+        run(Pipeline(ollama), make_payload(judge_provider="ollama_cloud"))
 
     assert "cand-a" not in ollama.loaded
 
 
 def test_cloud_mode_reports_grading_failures():
     ollama = FakeOllama(grades=[fail("timeout")] * 3)
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline, make_payload(candidates=["cand-a"], judge_provider="ollama_cloud"))
 
@@ -806,7 +804,7 @@ def test_cloud_mode_reports_grading_failures():
 
 def test_answers_record_tokens_and_characters():
     ollama = FakeOllama(answers={"cand-a": ok("hello", tokens=40)})
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline)
 
@@ -820,7 +818,7 @@ def test_footprint_is_read_once_per_model_and_saved_in_the_summary():
         sizes={"cand-a": 2_000_000_000},
         memory={"cand-a": {"size": 3_000_000_000, "size_vram": 2_500_000_000}},
     )
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline, two_questions())
 
@@ -836,7 +834,7 @@ def test_footprint_is_read_once_per_model_and_saved_in_the_summary():
 
 def test_footprint_is_not_read_after_a_failed_answer():
     ollama = FakeOllama(answers={"cand-a": fail("oom")})
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline)
 
@@ -849,7 +847,7 @@ def test_cloud_mode_saves_the_footprint_of_local_candidates():
         sizes={"cand-a": 1_000_000_000},
         memory={"cand-a": {"size": 2, "size_vram": 1}},
     )
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     run(pipeline, make_payload(judge_provider="ollama_cloud"))
 
@@ -890,7 +888,7 @@ class _RemoteOnly(Provider):
 
 
 def test_pipeline_runs_with_a_provider_without_local_capabilities():
-    pipeline = EvaluationPipeline(_RemoteOnly())
+    pipeline = Pipeline(_RemoteOnly())
 
     events = run(pipeline)
 
@@ -910,7 +908,7 @@ def test_pipeline_runs_with_a_provider_without_local_capabilities():
 def test_an_openai_judge_serves_the_judge_calls_and_candidates_stay_local():
     local = FakeOllama()
     judge = FakeOllama()
-    pipeline = EvaluationPipeline(local)
+    pipeline = Pipeline(local)
 
     events = run(pipeline, make_payload(judge_provider="openai"), judge)
 
@@ -932,7 +930,7 @@ def test_an_openai_judge_serves_the_judge_calls_and_candidates_stay_local():
     [("ollama", True), ("ollama_cloud", True), ("openai", False)],
 )
 def test_judge_is_a_candidate_only_when_both_use_the_same_provider(kind, expected):
-    pipeline = EvaluationPipeline(FakeOllama())
+    pipeline = Pipeline(FakeOllama())
     payload = make_payload(candidates=["judge", "cand-a"], judge_provider=kind)
 
     run(pipeline, payload, FakeOllama() if kind == "openai" else None)
@@ -944,7 +942,7 @@ def test_judge_is_a_candidate_only_when_both_use_the_same_provider(kind, expecte
 def test_the_context_guard_applies_only_to_providers_that_truncate():
     judge = FakeOllama(grades=[ok(grade_json(90), prompt_tokens=JUDGE_NUM_CTX)])
     judge.truncates_prompts = False
-    pipeline = EvaluationPipeline(FakeOllama())
+    pipeline = Pipeline(FakeOllama())
 
     run(pipeline, make_payload(candidates=["cand-a"], judge_provider="openai"), judge)
 
@@ -953,13 +951,13 @@ def test_the_context_guard_applies_only_to_providers_that_truncate():
 
 
 def test_history_lives_in_the_data_directory():
-    pipeline = EvaluationPipeline(FakeOllama())
+    pipeline = Pipeline(FakeOllama())
 
     assert Path(pipeline.history_dir) == Path("data/history")
 
 
 def test_results_describe_how_the_run_was_made():
-    pipeline = EvaluationPipeline(FakeOllama())
+    pipeline = Pipeline(FakeOllama())
 
     run(pipeline)
 
@@ -1021,7 +1019,7 @@ def saved_run(pipeline):
 def test_a_stopped_run_is_saved_and_unloads_its_models():
     cancel = threading.Event()
     ollama = StopAfter(cancel)
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run_with(pipeline, two_questions(), cancel=cancel)
 
@@ -1048,7 +1046,7 @@ def test_a_run_stopped_before_its_first_step_does_nothing():
     cancel = threading.Event()
     cancel.set()
     ollama = FakeOllama()
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run_with(pipeline, make_payload(), cancel=cancel)
 
@@ -1059,7 +1057,7 @@ def test_a_run_stopped_before_its_first_step_does_nothing():
 
 
 def test_the_run_is_saved_after_every_step():
-    pipeline = EvaluationPipeline(FakeOllama())
+    pipeline = Pipeline(FakeOllama())
     seen = []
 
     def on_event(task_id, event):
@@ -1079,19 +1077,19 @@ def test_the_run_is_saved_after_every_step():
 @pytest.mark.parametrize("provider", [None, "ollama_cloud"])
 def test_a_resumed_run_equals_an_uninterrupted_one(provider):
     extra = {"judge_provider": provider} if provider else {}
-    whole = EvaluationPipeline(FakeOllama())
+    whole = Pipeline(FakeOllama())
     run_with(whole, two_questions(**extra))
     expected = saved_run(whole)
     expected_metrics = load(whole, "technical_metrics.json")["metrics"]
 
     cancel = threading.Event()
-    first = EvaluationPipeline(StopAfter(cancel))
+    first = Pipeline(StopAfter(cancel))
     run_with(first, two_questions(**extra), cancel=cancel)
     stopped = saved_run(first)
     assert stopped["status"] == "stopped"
 
     resumed_ollama = FakeOllama()
-    resumed = EvaluationPipeline(resumed_ollama)
+    resumed = Pipeline(resumed_ollama)
     events = run_with(resumed, None, saved=stopped)
 
     result = saved_run(resumed)
@@ -1107,11 +1105,11 @@ def test_a_resumed_run_equals_an_uninterrupted_one(provider):
 
 def test_resume_does_not_reload_a_judge_with_nothing_left_to_do():
     cancel = threading.Event()
-    first = EvaluationPipeline(StopAfter(cancel))
+    first = Pipeline(StopAfter(cancel))
     run_with(first, two_questions(), cancel=cancel)
     resumed_ollama = FakeOllama()
 
-    run_with(EvaluationPipeline(resumed_ollama), None, saved=saved_run(first))
+    run_with(Pipeline(resumed_ollama), None, saved=saved_run(first))
 
     # References were done: the judge is loaded once, for grading and the summary.
     assert resumed_ollama.reference_calls == []
@@ -1119,7 +1117,7 @@ def test_resume_does_not_reload_a_judge_with_nothing_left_to_do():
 
 
 def test_a_run_that_failed_can_be_resumed():
-    pipeline = EvaluationPipeline(FakeOllama(answers={"cand-a": RuntimeError("boom")}))
+    pipeline = Pipeline(FakeOllama(answers={"cand-a": RuntimeError("boom")}))
 
     with pytest.raises(RuntimeError):
         run_with(pipeline, make_payload())
@@ -1127,7 +1125,7 @@ def test_a_run_that_failed_can_be_resumed():
     saved = saved_run(pipeline)
     assert saved["status"] == "error"
     assert saved["progress"] == {"done": 1, "total": 6}
-    resumed = EvaluationPipeline(FakeOllama())
+    resumed = Pipeline(FakeOllama())
     events = run_with(resumed, None, saved=saved)
     assert events[-1]["type"] == "completed"
     assert saved_run(resumed)["status"] == "completed"
@@ -1135,7 +1133,7 @@ def test_a_run_that_failed_can_be_resumed():
 
 def test_replay_events_rebuild_the_stream_of_a_stopped_run():
     cancel = threading.Event()
-    pipeline = EvaluationPipeline(StopAfter(cancel))
+    pipeline = Pipeline(StopAfter(cancel))
     run_with(pipeline, two_questions(), cancel=cancel)
 
     events = replay_events(saved_run(pipeline))
@@ -1154,7 +1152,7 @@ def test_replay_events_rebuild_the_stream_of_a_stopped_run():
 
 
 def test_replay_counts_a_skipped_grading_without_an_event():
-    pipeline = EvaluationPipeline(FakeOllama(answers={"cand-b": fail("oom")}))
+    pipeline = Pipeline(FakeOllama(answers={"cand-b": fail("oom")}))
     run_with(pipeline, make_payload())
 
     events = replay_events(saved_run(pipeline))
@@ -1181,12 +1179,12 @@ def test_judge_kwargs_are_what_every_judge_call_sends():
 
 def test_a_resumed_run_keeps_how_it_was_made():
     cancel = threading.Event()
-    first = EvaluationPipeline(StopAfter(cancel))
+    first = Pipeline(StopAfter(cancel))
     run_with(first, two_questions(), cancel=cancel)
     stopped = saved_run(first)
     assert stopped["run"]["started_at"]
 
-    resumed = EvaluationPipeline(FakeOllama())
+    resumed = Pipeline(FakeOllama())
     run_with(resumed, None, saved=stopped)
 
     assert saved_run(resumed)["run"] == stopped["run"]
@@ -1207,7 +1205,7 @@ def test_candidate_tokens_are_streamed_between_answer_start_and_answer_done():
     ollama = FakeOllama(answers={"cand-a": ok("one two three")})
     ollama.stream_tokens = True
 
-    events = run(EvaluationPipeline(ollama), make_payload(candidates=["cand-a"]))
+    events = run(Pipeline(ollama), make_payload(candidates=["cand-a"]))
 
     types = [e["type"] for e in events]
     tokens = [e for e in events if e["type"] == "answer_token"]
@@ -1226,7 +1224,7 @@ def test_candidate_tokens_are_streamed_between_answer_start_and_answer_done():
 def test_a_run_cut_off_in_the_middle_of_an_answer_saves_no_partial_answer():
     cancel = threading.Event()
     ollama = CancelMidAnswer()
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = Pipeline(ollama)
 
     events = run_with(pipeline, two_questions(), cancel=cancel)
 
@@ -1242,7 +1240,7 @@ def test_a_run_cut_off_in_the_middle_of_an_answer_saves_no_partial_answer():
     assert [q["results"] for q in saved["questions_results"]] == [[], []]
     assert "cand-a" in ollama.unloaded
 
-    resumed = EvaluationPipeline(FakeOllama())
+    resumed = Pipeline(FakeOllama())
     events = run_with(resumed, None, saved=saved)
 
     assert events[-1]["type"] == "completed"
@@ -1250,28 +1248,33 @@ def test_a_run_cut_off_in_the_middle_of_an_answer_saves_no_partial_answer():
     assert all(len(q["results"]) == 2 for q in done["questions_results"])
 
 
-def test_token_batch_merges_tokens_until_the_interval_has_passed():
-    from core.evaluator import _TokenBatch
-
-    sent = []
-    batch = _TokenBatch(sent.append, interval=60)
-
-    batch.push("a")
-    batch.push("b")
-    assert sent == []
-    batch.flush()
-    batch.flush()
-
-    assert sent == ["ab"]
+# --- two providers ----------------------------------------------------------
 
 
-def test_token_batch_sends_every_token_with_a_zero_interval():
-    from core.evaluator import _TokenBatch
+def test_each_phase_uses_its_own_provider_and_unloads_from_it():
+    candidate = FakeOllama()
+    judge = FakeOllama()
+    events = []
 
-    sent = []
-    batch = _TokenBatch(sent.append, interval=0)
+    EvaluationPipeline().run_evaluation(
+        TASK_ID,
+        make_payload(),
+        lambda task_id, event: events.append(event),
+        Providers(candidate, judge),
+    )
 
-    batch.push("a")
-    batch.push("b")
-
-    assert sent == ["a", "b"]
+    assert events[-1]["type"] == "completed"
+    assert len(candidate.candidate_calls) == 2
+    assert candidate.reference_calls == []
+    assert candidate.grading_calls == []
+    assert candidate.summary_calls == []
+    assert len(judge.reference_calls) == 1
+    assert len(judge.grading_calls) == 2
+    assert len(judge.summary_calls) == 1
+    assert judge.candidate_calls == []
+    # the judge is loaded twice (references, then grading and summary)
+    assert judge.unloaded == ["judge", "judge"]
+    assert sorted(candidate.unloaded) == ["cand-a", "cand-b"]
+    # size, memory and version come from the candidate provider
+    assert judge.footprint_calls == []
+    assert candidate.footprint_calls == ["cand-a", "cand-b"]

@@ -18,9 +18,10 @@ import pytest
 
 from api import evaluation
 from api.validation import sanitize_tag
-from core.evaluator import SCHEMA_VERSION
+from core.checkpoint import SCHEMA_VERSION
 from core.openai_client import OpenAIClient
 from core.prompts import GRADE_SCHEMA
+from core.provider import Providers
 
 
 def _write_json(path, data):
@@ -168,7 +169,7 @@ def test_run_task_reports_a_crash_to_the_stream(services, registry):
     with patch.object(
         services.pipeline, "run_evaluation", side_effect=RuntimeError("boom")
     ):
-        evaluation.run_task(services, "t", {})
+        evaluation.run_task(services, "t", {}, "providers")
 
     [event] = registry.get("t").events
     assert event["type"] == "error"
@@ -270,16 +271,24 @@ def test_evaluate_starts_background_task(
     task = registry.get(task_id)
     assert task.status == "started"
     assert task.events[0]["type"] == "info"
-    spawn.assert_called_once_with(evaluation.run_task, services, task_id, payload, None)
+    spawn.assert_called_once_with(
+        evaluation.run_task,
+        services,
+        task_id,
+        payload,
+        Providers(services.ollama, services.ollama),
+    )
 
 
-def test_evaluate_accepts_the_ollama_cloud_judge(client, installed_models, spawn):
+def test_evaluate_accepts_the_ollama_cloud_judge(
+    client, services, installed_models, spawn
+):
     response = client.post(
         "/api/evaluate", json=_payload(judge_provider="ollama_cloud")
     )
 
     assert response.status_code == 202
-    assert spawn.call_args.args[4] is None
+    assert spawn.call_args.args[4].judge is services.ollama
 
 
 def _save_connection(services, **overrides):
@@ -300,8 +309,10 @@ def test_evaluate_gives_an_openai_judge_its_saved_connection(client, services, s
         response = client.post("/api/evaluate", json=payload)
 
     assert response.status_code == 202
-    task_id, sent, judge_provider = spawn.call_args.args[2:]
+    task_id, sent, providers = spawn.call_args.args[2:]
     assert (task_id, sent) == (response.get_json()["task_id"], payload)
+    assert providers.candidate is services.ollama
+    judge_provider = providers.judge
     assert isinstance(judge_provider, OpenAIClient)
     assert judge_provider.base_url == "https://api.example.com/v1"
     assert judge_provider.api_key == "sk-secret-1234"
@@ -1045,7 +1056,12 @@ def test_resume_starts_a_thread_with_the_saved_run(
     assert [event["type"] for event in task.events] == ["info", "reference_done"]
     assert not task.cancel.is_set()
     spawn.assert_called_once_with(
-        evaluation.run_task, services, RESUME_ID, None, None, saved
+        evaluation.run_task,
+        services,
+        RESUME_ID,
+        None,
+        Providers(services.ollama, services.ollama),
+        saved,
     )
 
 

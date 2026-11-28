@@ -12,8 +12,9 @@ from dataclasses import dataclass
 
 from flask import current_app
 
+from core.checkpoint import DATA_DIR
 from core.connection import ConnectionStore
-from core.evaluator import DATA_DIR, EvaluationPipeline
+from core.evaluator import EvaluationPipeline
 from core.ollama_client import OllamaClient
 
 from .run_store import RunStore
@@ -49,7 +50,7 @@ class Services:
 def build_services() -> Services:
     """The real objects: everything the server stores lives under DATA_DIR."""
     ollama = OllamaClient()
-    pipeline = EvaluationPipeline(ollama)
+    pipeline = EvaluationPipeline()
     return Services(
         ollama=ollama,
         pipeline=pipeline,

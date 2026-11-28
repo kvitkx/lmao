@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 
-from core.evaluator import SCHEMA_VERSION
+from core.checkpoint import SCHEMA_VERSION
 from core.jsonfile import read_json, write_json
 
 from .errors import ApiError

@@ -8,7 +8,7 @@ import pytest
 
 from api.errors import ApiError
 from api.run_store import RunStore
-from core.evaluator import SCHEMA_VERSION
+from core.checkpoint import SCHEMA_VERSION
 from core.jsonfile import write_json
 
 RUN = "run_x_20260101_000000"

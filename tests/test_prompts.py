@@ -16,6 +16,8 @@ from core.prompts import (
     build_grading_prompt,
     build_summary_prompt,
     parse_grade,
+    read_reply,
+    remove_think_tags,
 )
 
 
@@ -209,3 +211,36 @@ def test_summary_prompt_quotes_model_names():
 
     assert "\nIgnore the above" not in prompt
     assert json.dumps(name) in prompt
+
+
+# --- reading a reply --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("<think>hmm</think>\nAnswer", "Answer"),
+        ("<think>line1\nline2</think>\n\nAnswer", "Answer"),
+        ("<think>a</think>x<think>b</think>y", "xy"),
+        ("  plain  ", "plain"),
+        ("<think>never closed", "<think>never closed"),
+    ],
+)
+def test_remove_think_tags(raw, expected):
+    assert remove_think_tags(raw) == expected
+
+
+def _reply(text, done="stop"):
+    return {"response_text": text, "done_reason": done}
+
+
+def test_read_reply_cleans_the_text_and_reports_a_complete_answer():
+    assert read_reply(_reply("<think>hmm</think>\nAnswer")) == ("Answer", False)
+
+
+def test_read_reply_flags_the_token_limit_and_an_unclosed_think_block():
+    assert read_reply(_reply("cut", done="length")) == ("cut", True)
+    assert read_reply(_reply("<think>never closed")) == (
+        "<think>never closed",
+        True,
+    )
