@@ -9,6 +9,8 @@ safe default, so a remote provider implements just the two abstract methods.
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import contextmanager
+from typing import NamedTuple
 
 GENERATE_TIMEOUT_SEC = 600
 # Models stay loaded between the calls of one phase and are unloaded explicitly.
@@ -154,3 +156,26 @@ class Provider(ABC):
         The default knows none.
         """
         return None
+
+
+class Providers(NamedTuple):
+    """The two providers of one run.
+
+    Attributes:
+        candidate (Provider): Serves the candidates. It is also the source of
+            their size on disk, their memory and the runtime version.
+        judge (Provider): Serves the references, the grades and the summary.
+            It can be the same object as `candidate`.
+    """
+
+    candidate: Provider
+    judge: Provider
+
+
+@contextmanager
+def loaded(provider: Provider, model: str):
+    """Unloads the model from its own provider when the block ends, even on errors."""
+    try:
+        yield
+    finally:
+        provider.unload(model)

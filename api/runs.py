@@ -5,7 +5,7 @@ from datetime import datetime
 
 from flask import Blueprint, Response, jsonify, request
 
-from core.evaluator import RUN_COMPLETED, RUN_RUNNING, RUN_STOPPED
+from core.checkpoint import RUN_COMPLETED, RUN_RUNNING, RUN_STOPPED
 from core.export import to_csv, to_markdown
 
 from .errors import ApiError

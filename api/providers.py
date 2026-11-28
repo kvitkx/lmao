@@ -12,7 +12,13 @@ from flask import Blueprint, jsonify
 
 from core.budget import cost_of
 from core.openai_client import OpenAIClient
-from core.provider import JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI, Provider
+from core.provider import (
+    JUDGE_OLLAMA,
+    JUDGE_OLLAMA_CLOUD,
+    JUDGE_OPENAI,
+    Provider,
+    Providers,
+)
 
 from .errors import ApiError
 from .services import Services, get_services
@@ -60,8 +66,8 @@ class JudgeKind(ABC):
     leaves_machine: bool
 
     @abstractmethod
-    def provider(self, svc: Services) -> Provider | None:
-        """The provider that serves the judge; None: the local Ollama."""
+    def provider(self, svc: Services) -> Provider:
+        """The provider that serves the judge."""
 
     def required_models(self, judge: str, candidates: list) -> list[str]:
         """The models that must be installed in the local Ollama."""
@@ -79,8 +85,8 @@ class OllamaJudge(JudgeKind):
     name = JUDGE_OLLAMA
     leaves_machine = False
 
-    def provider(self, svc: Services) -> Provider | None:
-        return None
+    def provider(self, svc: Services) -> Provider:
+        return svc.ollama
 
 
 class OllamaCloudJudge(OllamaJudge):
@@ -132,27 +138,30 @@ def judge_kind(name: str) -> JudgeKind:
         raise ApiError(f"Unknown judge provider: {name}.") from None
 
 
-def resolve_judge(
+def resolve_providers(
     svc: Services, kind_name: str, judge: str, candidates: list
-) -> Provider | None:
-    """Finds the provider of the judge and checks the local models.
+) -> Providers:
+    """Finds the providers of a run and checks the local models.
+
+    The candidates are always served by the local Ollama. The judge is served
+    by the provider of its kind: the same object for a local judge.
 
     Returns:
-        Provider | None: The provider of the judge, or None for the local Ollama.
+        Providers: The provider of the candidates and the provider of the judge.
 
     Raises:
         ApiError: 400 if the provider needs a connection that is not saved, or a
             model that must be local is not installed.
     """
     kind = judge_kind(kind_name)
-    provider = kind.provider(svc)
+    providers = Providers(candidate=svc.ollama, judge=kind.provider(svc))
 
     installed = svc.ollama.get_models()
     required = dict.fromkeys(kind.required_models(judge, candidates))
     missing = [model for model in required if model not in installed]
     if missing:
         raise ApiError(f"Models are not installed: {', '.join(missing)}.")
-    return provider
+    return providers
 
 
 @bp.get("/api/models")

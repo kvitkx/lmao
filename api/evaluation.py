@@ -5,11 +5,11 @@ from datetime import datetime
 
 from flask import Blueprint, Response, current_app, jsonify, request
 
-from core.evaluator import RESUMABLE_RUNS, RUN_COMPLETED, replay_events
-from core.provider import JUDGE_OLLAMA, Provider
+from core.checkpoint import RESUMABLE_RUNS, RUN_COMPLETED, replay_events
+from core.provider import JUDGE_OLLAMA, Providers
 
 from .errors import ApiError
-from .providers import resolve_judge
+from .providers import resolve_providers
 from .run_store import NOT_FOUND
 from .services import Services, get_services
 from .tasks import FINAL_EVENTS, STARTED
@@ -22,7 +22,7 @@ def run_task(
     svc: Services,
     task_id: str,
     payload: dict | None,
-    judge_provider: Provider | None = None,
+    providers: Providers,
     saved: dict | None = None,
 ) -> None:
     """Runs the pipeline in a worker thread and reports a crash to the stream.
@@ -38,7 +38,7 @@ def run_task(
             task_id,
             payload,
             svc.registry.publish,
-            judge_provider,
+            providers,
             saved=saved,
             cancel=cancel,
         )
@@ -68,7 +68,7 @@ def start_evaluation():
     if svc.registry.active_id():
         raise ApiError("A run is already in progress.", 409)
 
-    judge_provider = resolve_judge(
+    providers = resolve_providers(
         svc,
         data.get("judge_provider", JUDGE_OLLAMA),
         data["judge"],
@@ -82,7 +82,7 @@ def start_evaluation():
     svc.registry.add(
         task_id, events=[{"type": "info", "message": "Task queued for execution."}]
     )
-    svc.spawn(run_task, svc, task_id, data, judge_provider)
+    svc.spawn(run_task, svc, task_id, data, providers)
 
     return jsonify({"task_id": task_id, "status": "started"}), 202
 
@@ -130,13 +130,13 @@ def resume_evaluation(task_id: str):
     if saved.get("status", RUN_COMPLETED) not in RESUMABLE_RUNS:
         raise ApiError("The run is already complete.", 409)
 
-    judge_provider = resolve_judge(
+    providers = resolve_providers(
         svc, saved["judge_provider"], saved["judge_model"], saved["candidates"]
     )
 
     events = [{"type": "info", "message": "Run resumed."}, *replay_events(saved)]
     svc.registry.add(task_id, events=events)
-    svc.spawn(run_task, svc, task_id, None, judge_provider, saved)
+    svc.spawn(run_task, svc, task_id, None, providers, saved)
 
     return jsonify({"task_id": task_id, "status": "started"}), 202
 
