@@ -1,0 +1,973 @@
+"""The store of one run: a SQLite database next to the project file.
+
+A run folder holds `project.jsonl` (what to run, see `core.project`) and
+`run.sqlite` (what happened). The database is written by one process: one
+connection behind one lock, WAL mode, one transaction per write. Readers (the
+web UI, a status command) open their own read-only connection.
+
+Results are rows that are only ever added, never changed: a reference, an
+answer, a grade, a call (every attempt, failures included), an analysis. The
+latest row of a kind wins (`latest_*` views), so regenerating an answer or a
+grade is an insert, and a grade of a superseded answer simply stops counting.
+Only the run state, the providers and the model footprints are updated in place.
+
+Which steps of a run are finished is not stored: a step is finished when its
+result row exists (`finished_steps`). A crash between two steps therefore needs
+no repair.
+
+`snapshot()` assembles everything the UI and the exports show in one dict.
+Run state (the list of finished steps) is deliberately not in it.
+
+Pure module apart from the database: no model calls.
+"""
+
+import json
+import os
+import sqlite3
+import threading
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from .candidate import add_metrics, empty_metrics
+from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
+from .project import (
+    Project,
+    ProjectError,
+    definition_sha256,
+    grading_profile_sha256,
+    layer_hashes,
+    parse_project,
+    resolved_params,
+    to_text,
+)
+from .provider import JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI
+from .run import (
+    PHASE_ANSWER,
+    PHASE_GRADING,
+    PHASE_REFERENCE,
+    PHASE_SUMMARY,
+    step_key,
+)
+from .scoring import (
+    STATUS_GENERATION_ERROR,
+    STATUS_JUDGE_ERROR,
+    recommend,
+    summarize_model,
+)
+
+FORMAT_VERSION = 5
+DB_NAME = "run.sqlite"
+PROJECT_NAME = "project.jsonl"
+
+KIND_REFERENCE = "reference"
+KIND_ANSWER = "answer"
+KIND_GRADE = "grade"
+KIND_SUMMARY = "summary"
+
+OUTCOME_OK = "ok"
+OUTCOME_ERROR = "error"
+
+MODES = ("local", "cloud")
+_RUN_STATES = (RUN_RUNNING, RUN_COMPLETED, RUN_STOPPED, RUN_ERROR)
+_MODEL_FIELDS = ("digest", "quantization", "size_bytes", "memory_bytes", "vram_bytes")
+
+# provider kind of a project -> judge_provider as the UI and the results name it
+_JUDGE_PROVIDER_NAMES = {
+    "ollama": JUDGE_OLLAMA,
+    "ollama_cloud": JUDGE_OLLAMA_CLOUD,
+    "openai_compat": JUDGE_OPENAI,
+}
+
+
+class StoreError(Exception):
+    """Raised when a run folder cannot be created or opened."""
+
+
+_SCHEMA = """
+CREATE TABLE run (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    run_id TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    lmao_version TEXT,
+    definition_sha256 TEXT NOT NULL,
+    answers_sha256 TEXT NOT NULL,
+    grading_sha256 TEXT NOT NULL,
+    scoring_sha256 TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('local', 'cloud')),
+    status TEXT NOT NULL,
+    error TEXT,
+    total_steps INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT
+);
+
+CREATE TABLE providers (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    runtime_name TEXT,
+    runtime_version TEXT
+);
+
+CREATE TABLE models (
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    digest TEXT,
+    quantization TEXT,
+    size_bytes INTEGER,
+    memory_bytes INTEGER,
+    vram_bytes INTEGER,
+    PRIMARY KEY (provider_id, model)
+);
+
+CREATE TABLE calls (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('reference', 'answer', 'grade', 'summary')),
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    runtime_version TEXT,
+    attempt INTEGER NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'error')),
+    error TEXT,
+    at TEXT NOT NULL,
+    load_sec REAL,
+    eval_sec REAL,
+    total_sec REAL,
+    prompt_tokens INTEGER,
+    output_tokens INTEGER,
+    tokens_per_second REAL,
+    concurrency INTEGER,
+    params TEXT NOT NULL
+);
+
+CREATE TABLE reference_answers (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    question_id TEXT NOT NULL,
+    text TEXT,
+    source TEXT NOT NULL CHECK (source IN ('generated', 'provided', 'none')),
+    call_id TEXT REFERENCES calls (id),
+    at TEXT NOT NULL
+);
+CREATE INDEX reference_answers_question ON reference_answers (question_id, seq);
+
+CREATE TABLE answers (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    question_id TEXT NOT NULL,
+    candidate_id TEXT NOT NULL,
+    input_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ok', 'truncated', 'generation_error')),
+    text TEXT NOT NULL,
+    done_reason TEXT,
+    error TEXT,
+    truncated INTEGER NOT NULL,
+    call_id TEXT REFERENCES calls (id),
+    at TEXT NOT NULL
+);
+CREATE INDEX answers_slot ON answers (candidate_id, question_id, seq);
+
+CREATE TABLE grading_profiles (
+    id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    params TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+
+CREATE TABLE grades (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    answer_id TEXT NOT NULL REFERENCES answers (id),
+    reference_id TEXT REFERENCES reference_answers (id),
+    profile_id TEXT NOT NULL REFERENCES grading_profiles (id),
+    status TEXT NOT NULL CHECK (status IN ('ok', 'judge_error')),
+    category TEXT,
+    score INTEGER,
+    comment TEXT NOT NULL,
+    error TEXT,
+    call_id TEXT REFERENCES calls (id),
+    at TEXT NOT NULL
+);
+CREATE INDEX grades_answer ON grades (answer_id, seq);
+
+CREATE TABLE analyses (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    profile_id TEXT NOT NULL REFERENCES grading_profiles (id),
+    scoring TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    call_id TEXT REFERENCES calls (id),
+    at TEXT NOT NULL
+);
+
+CREATE VIEW latest_references AS
+    SELECT r.* FROM reference_answers r
+    WHERE r.seq = (
+        SELECT MAX(s.seq) FROM reference_answers s WHERE s.question_id = r.question_id
+    );
+
+CREATE VIEW latest_answers AS
+    SELECT a.* FROM answers a
+    WHERE a.seq = (
+        SELECT MAX(b.seq) FROM answers b
+        WHERE b.candidate_id = a.candidate_id AND b.question_id = a.question_id
+    );
+
+CREATE VIEW latest_grades AS
+    SELECT g.* FROM grades g
+    WHERE g.seq = (SELECT MAX(h.seq) FROM grades h WHERE h.answer_id = g.answer_id);
+"""
+
+# An answer is graded when it has a grade row, or when there is nothing to grade.
+_GRADED = (
+    "(a.status = 'generation_error' "
+    "OR EXISTS (SELECT 1 FROM grades g WHERE g.answer_id = a.id))"
+)
+
+_ANSWERS_SQL = """
+SELECT a.id, a.question_id, a.candidate_id, a.status, a.text, a.done_reason,
+       a.error, a.truncated, c.load_sec, c.eval_sec, c.total_sec,
+       c.output_tokens, c.tokens_per_second
+FROM latest_answers a LEFT JOIN calls c ON c.id = a.call_id
+"""
+
+_GRADES_SQL = """
+SELECT g.answer_id, g.status, g.category, g.score, g.comment, g.error,
+       p.provider_id AS judge_provider, p.model AS judge_model
+FROM latest_grades g JOIN grading_profiles p ON p.id = g.profile_id
+"""
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _new_id() -> str:
+    """A time-ordered id that stays unique when runs from several machines merge."""
+    return str(uuid.uuid7())
+
+
+def total_steps(project: Project) -> int:
+    """Q * (1 + 2M) + 1: references, answers, grades and the summary."""
+    return len(project.questions) * (1 + 2 * len(project.candidates)) + 1
+
+
+def _write_text(path: str, text: str) -> None:
+    temporary = f"{path}.tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(temporary, path)
+
+
+def _connect(path: str, *, readonly: bool, durable: bool) -> sqlite3.Connection:
+    connection = sqlite3.connect(path, check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 5000")
+    # FULL: a committed step survives a power loss. NORMAL survives a crash of
+    # the process, which is enough for tests.
+    connection.execute(f"PRAGMA synchronous = {'FULL' if durable else 'NORMAL'}")
+    if readonly:
+        connection.execute("PRAGMA query_only = ON")
+    return connection
+
+
+# --- calls ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    """One attempt to call a model, whatever came of it.
+
+    Attributes:
+        provider_id (str): The provider of the project that served the call.
+        model (str): The model name as the provider knows it.
+        outcome (str): "ok" or "error".
+        attempt (int): 1 for the first try, more for retries.
+        runtime_version (str | None): The server version when the call was made.
+        params (dict): The parameters that were sent, as resolved.
+    """
+
+    provider_id: str
+    model: str
+    outcome: str = OUTCOME_OK
+    error: str | None = None
+    attempt: int = 1
+    runtime_version: str | None = None
+    load_sec: float | None = None
+    eval_sec: float | None = None
+    total_sec: float | None = None
+    prompt_tokens: int | None = None
+    output_tokens: int | None = None
+    tokens_per_second: float | None = None
+    concurrency: int | None = None
+    params: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_result(
+        cls,
+        provider_id: str,
+        model: str,
+        result: dict,
+        *,
+        attempt: int = 1,
+        params: dict | None = None,
+        runtime_version: str | None = None,
+        concurrency: int | None = None,
+    ) -> CallRecord:
+        """Builds the record from the result of `Provider.generate`."""
+        common = {
+            "attempt": attempt,
+            "params": params or {},
+            "runtime_version": runtime_version,
+            "concurrency": concurrency,
+        }
+        if not result["success"]:
+            return cls(
+                provider_id,
+                model,
+                outcome=OUTCOME_ERROR,
+                error=result.get("error"),
+                **common,
+            )
+        metrics = result["metrics"]
+        return cls(
+            provider_id,
+            model,
+            load_sec=metrics["load_time_sec"],
+            eval_sec=metrics["eval_time_sec"],
+            total_sec=metrics["total_time_sec"],
+            prompt_tokens=result["prompt_eval_count"],
+            output_tokens=metrics["tokens_generated"],
+            tokens_per_second=metrics["tokens_per_second"],
+            **common,
+        )
+
+
+# --- the store --------------------------------------------------------------
+
+
+class Store:
+    """The database of one run.
+
+    Attributes:
+        folder (str): The run folder.
+        project (Project): The definition of the run, read from `project.jsonl`.
+        profile_id (str): The id of the grading profile of this run.
+    """
+
+    def __init__(self, folder: str, project: Project, connection: sqlite3.Connection):
+        self.folder = folder
+        self.project = project
+        self.profile_id = grading_profile_sha256(project)
+        self._conn = connection
+        self._lock = threading.RLock()
+        self._question_ids = {q.id for q in project.questions}
+        self._candidate_ids = {c.id for c in project.candidates}
+
+    # --- create, open, close ------------------------------------------------
+
+    @classmethod
+    def create(
+        cls,
+        folder: str,
+        project: Project,
+        *,
+        run_id: str,
+        mode: str,
+        text: str | None = None,
+        lmao_version: str | None = None,
+        durable: bool = True,
+    ) -> Store:
+        """Starts a run folder: writes the project file and an empty database.
+
+        Args:
+            folder (str): The run folder. It is created if missing.
+            project (Project): The definition of the run.
+            run_id (str): The id of this execution.
+            mode (str): "local" or "cloud".
+            text (str, optional): The project file as it was given, kept byte for
+                byte. Defaults to the canonical text of `project`.
+            lmao_version (str, optional): The version that makes the run.
+            durable (bool, optional): False skips the fsync of every step.
+
+        Raises:
+            StoreError: If the folder already holds a run or `text` is not the
+                project.
+        """
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}.")
+        text = to_text(project) if text is None else text
+        try:
+            written = parse_project(text)
+        except ProjectError as e:
+            raise StoreError(f"the project text is not valid: {e}") from None
+        if definition_sha256(written) != definition_sha256(project):
+            raise StoreError("the project text is not the project.")
+
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, DB_NAME)
+        if os.path.exists(path):
+            raise StoreError("this folder already holds a run.")
+        _write_text(os.path.join(folder, PROJECT_NAME), text)
+
+        connection = _connect(path, readonly=False, durable=durable)
+        try:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript(_SCHEMA)
+            connection.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
+            layers = layer_hashes(project)
+            profile = project.judge
+            with connection:
+                connection.execute(
+                    "INSERT INTO run (id, run_id, schema_version, lmao_version, "
+                    "definition_sha256, answers_sha256, grading_sha256, "
+                    "scoring_sha256, mode, status, total_steps, created_at) "
+                    "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        FORMAT_VERSION,
+                        lmao_version,
+                        definition_sha256(project),
+                        layers["answers"],
+                        layers["grading"],
+                        layers["scoring"],
+                        mode,
+                        RUN_RUNNING,
+                        total_steps(project),
+                        _now(),
+                    ),
+                )
+                connection.executemany(
+                    "INSERT INTO providers (id, kind) VALUES (?, ?)",
+                    [(p.id, p.kind) for p in project.providers],
+                )
+                connection.execute(
+                    "INSERT INTO grading_profiles (id, provider_id, model, params, at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        grading_profile_sha256(project),
+                        profile.provider,
+                        profile.model,
+                        json.dumps(resolved_params(project, profile), sort_keys=True),
+                        _now(),
+                    ),
+                )
+        except BaseException:
+            connection.close()
+            for suffix in ("", "-wal", "-shm"):
+                if os.path.exists(path + suffix):
+                    os.remove(path + suffix)
+            raise
+        return cls(folder, project, connection)
+
+    @classmethod
+    def open(
+        cls, folder: str, *, readonly: bool = False, durable: bool = True
+    ) -> Store:
+        """Opens the run of a folder.
+
+        Args:
+            readonly (bool, optional): A connection that cannot write, for readers
+                that run beside the process that owns the run.
+
+        Raises:
+            StoreError: If the folder is not a run of this format, or its project
+                file was changed after the run started.
+        """
+        path = os.path.join(folder, DB_NAME)
+        project_path = os.path.join(folder, PROJECT_NAME)
+        if not (os.path.isfile(path) and os.path.isfile(project_path)):
+            raise StoreError("this folder does not hold a run.")
+
+        connection = None
+        try:
+            connection = _connect(path, readonly=readonly, durable=durable)
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version != FORMAT_VERSION:
+                raise StoreError(
+                    f"unsupported run format {version}: expected {FORMAT_VERSION}."
+                )
+            row = connection.execute("SELECT definition_sha256 FROM run").fetchone()
+        except sqlite3.DatabaseError as e:
+            if connection is not None:
+                connection.close()
+            raise StoreError(f"cannot read {DB_NAME}: {e}") from None
+        except StoreError:
+            connection.close()
+            raise
+
+        try:
+            with open(project_path, "r", encoding="utf-8") as f:
+                project = parse_project(f.read())
+        except (OSError, ProjectError) as e:
+            connection.close()
+            raise StoreError(f"cannot read {PROJECT_NAME}: {e}") from None
+        if row is None or row[0] != definition_sha256(project):
+            connection.close()
+            raise StoreError(f"{PROJECT_NAME} does not match this run.")
+        return cls(folder, project, connection)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # --- run state ----------------------------------------------------------
+
+    def status(self) -> dict:
+        """The run row: identity, hashes, state and the planned number of steps."""
+        with self._lock:
+            return dict(self._conn.execute("SELECT * FROM run").fetchone())
+
+    def set_status(
+        self, status: str, *, error: str | None = None, finished_at: str | None = None
+    ) -> None:
+        """Sets the state of the run. A running run has no end time and no error."""
+        if status not in _RUN_STATES:
+            raise ValueError(f"status must be one of {_RUN_STATES}.")
+        if status == RUN_RUNNING:
+            error, finished_at = None, None
+        else:
+            finished_at = finished_at or _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE run SET status = ?, error = ?, finished_at = ? WHERE id = 1",
+                (status, error, finished_at),
+            )
+
+    def set_runtime(self, provider_id: str, name: str | None, version: str | None):
+        """Records the engine and server version behind a provider."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE providers SET runtime_name = ?, runtime_version = ? "
+                "WHERE id = ?",
+                (name, version, provider_id),
+            )
+
+    def upsert_model(self, provider_id: str, model: str, **fields) -> None:
+        """Records what is known about a model: digest, quantization, size on
+        disk, memory and VRAM while loaded. A field that is not given (or None)
+        keeps its value."""
+        unknown = sorted(set(fields) - set(_MODEL_FIELDS))
+        if unknown:
+            raise ValueError(f"unknown model field '{unknown[0]}'.")
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO models (provider_id, model) VALUES (?, ?)",
+                (provider_id, model),
+            )
+            for name, value in fields.items():
+                if value is not None:
+                    # `name` is checked against _MODEL_FIELDS above.
+                    self._conn.execute(
+                        f"UPDATE models SET {name} = ? "
+                        "WHERE provider_id = ? AND model = ?",
+                        (value, provider_id, model),
+                    )
+
+    # --- results ------------------------------------------------------------
+
+    def _insert(self, table: str, **values) -> str:
+        """Adds an immutable row. Table and column names come from this module."""
+        row_id = _new_id()
+        columns = ["id", "at", *values]
+        marks = ", ".join("?" for _ in columns)
+        self._conn.execute(
+            f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({marks})",
+            [row_id, _now(), *values.values()],
+        )
+        return row_id
+
+    def add_call(self, kind: str, call: CallRecord) -> str:
+        """Records one attempt. Returns its id."""
+        with self._lock, self._conn:
+            return self._insert(
+                "calls",
+                kind=kind,
+                provider_id=call.provider_id,
+                model=call.model,
+                runtime_version=call.runtime_version,
+                attempt=call.attempt,
+                outcome=call.outcome,
+                error=call.error,
+                load_sec=call.load_sec,
+                eval_sec=call.eval_sec,
+                total_sec=call.total_sec,
+                prompt_tokens=call.prompt_tokens,
+                output_tokens=call.output_tokens,
+                tokens_per_second=call.tokens_per_second,
+                concurrency=call.concurrency,
+                params=json.dumps(call.params, sort_keys=True),
+            )
+
+    def add_reference(
+        self,
+        question_id: str,
+        text: str | None,
+        source: str,
+        call_id: str | None = None,
+    ) -> str:
+        """Records the reference of a question: generated, provided, or none (the
+        judge could not write one). It finishes the reference step."""
+        self._known_question(question_id)
+        with self._lock, self._conn:
+            return self._insert(
+                "reference_answers",
+                question_id=question_id,
+                text=text,
+                source=source,
+                call_id=call_id,
+            )
+
+    def add_answer(
+        self,
+        question_id: str,
+        candidate_id: str,
+        *,
+        status: str,
+        text: str,
+        done_reason: str | None,
+        error: str | None,
+        truncated: bool,
+        call_id: str | None,
+        input_sha256: str,
+    ) -> str:
+        """Records an answer. It finishes the answer step of its slot, and a new
+        answer for the same slot replaces the old one (and its grades)."""
+        self._known_question(question_id)
+        if candidate_id not in self._candidate_ids:
+            raise StoreError(f"unknown candidate '{candidate_id}'.")
+        with self._lock, self._conn:
+            return self._insert(
+                "answers",
+                question_id=question_id,
+                candidate_id=candidate_id,
+                input_sha256=input_sha256,
+                status=status,
+                text=text,
+                done_reason=done_reason,
+                error=error,
+                truncated=int(truncated),
+                call_id=call_id,
+            )
+
+    def add_grade(
+        self,
+        answer_id: str,
+        *,
+        status: str,
+        category: str | None,
+        score: int | None,
+        comment: str,
+        error: str | None,
+        call_id: str | None,
+    ) -> str:
+        """Records the judge's grade of an answer, or the failure to get one. It
+        finishes the grading step. The reference it was graded against is the
+        latest one of the question."""
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT r.id FROM answers a "
+                "LEFT JOIN latest_references r ON r.question_id = a.question_id "
+                "WHERE a.id = ?",
+                (answer_id,),
+            ).fetchone()
+            if row is None:
+                raise StoreError(f"unknown answer '{answer_id}'.")
+            return self._insert(
+                "grades",
+                answer_id=answer_id,
+                reference_id=row[0],
+                profile_id=self.profile_id,
+                status=status,
+                category=category,
+                score=score,
+                comment=comment,
+                error=error,
+                call_id=call_id,
+            )
+
+    def add_analysis(self, summary: dict, call_id: str | None = None) -> str:
+        """Records the final summary: aggregates, recommendation and the judge's
+        text. It finishes the summary step."""
+        with self._lock, self._conn:
+            return self._insert(
+                "analyses",
+                profile_id=self.profile_id,
+                scoring=json.dumps(self.project.scoring.as_dict()),
+                summary=json.dumps(summary),
+                call_id=call_id,
+            )
+
+    def _known_question(self, question_id: str) -> None:
+        if question_id not in self._question_ids:
+            raise StoreError(f"unknown question '{question_id}'.")
+
+    # --- what is finished ---------------------------------------------------
+
+    def finished_steps(self) -> set[str]:
+        """The keys of the finished steps, as the run counts them
+        (`phase:model:question`), derived from the result rows."""
+        judge = self.project.judge.model
+        labels = {c.id: c.label for c in self.project.candidates}
+        steps = set()
+        with self._lock:
+            for (question,) in self._conn.execute(
+                "SELECT question_id FROM latest_references"
+            ):
+                steps.add(step_key(PHASE_REFERENCE, judge, question))
+            for candidate, question in self._conn.execute(
+                "SELECT candidate_id, question_id FROM latest_answers"
+            ):
+                if candidate in labels:
+                    steps.add(step_key(PHASE_ANSWER, labels[candidate], question))
+            for candidate, question in self._conn.execute(
+                f"SELECT a.candidate_id, a.question_id FROM latest_answers a "
+                f"WHERE {_GRADED}"
+            ):
+                if candidate in labels:
+                    steps.add(step_key(PHASE_GRADING, labels[candidate], question))
+            if self._conn.execute("SELECT 1 FROM analyses LIMIT 1").fetchone():
+                steps.add(step_key(PHASE_SUMMARY, judge))
+        return steps
+
+    def done_count(self) -> int:
+        """How many steps are finished: `len(finished_steps())` without building
+        the keys, for listings."""
+        with self._lock:
+            one = self._conn.execute
+            return (
+                one("SELECT COUNT(*) FROM latest_references").fetchone()[0]
+                + one("SELECT COUNT(*) FROM latest_answers").fetchone()[0]
+                + one(
+                    f"SELECT COUNT(*) FROM latest_answers a WHERE {_GRADED}"
+                ).fetchone()[0]
+                + (1 if one("SELECT 1 FROM analyses LIMIT 1").fetchone() else 0)
+            )
+
+    # --- everything the UI and the exports show -----------------------------
+
+    def snapshot(self) -> dict:
+        """The run as one dict: the shape of the results API.
+
+        Entries are flat: the answer, its grade and its timings together, named
+        by the label of the candidate. Without a stored analysis (a stopped or
+        failed run) the summary is computed from what is graded so far. The list
+        of finished steps is not part of it.
+        """
+        project = self.project
+        with self._lock:
+            run = dict(self._conn.execute("SELECT * FROM run").fetchone())
+            references = {
+                row["question_id"]: (row["text"], row["source"])
+                for row in self._conn.execute(
+                    "SELECT question_id, text, source FROM latest_references"
+                )
+            }
+            answers = self._conn.execute(_ANSWERS_SQL).fetchall()
+            grades = {row["answer_id"]: row for row in self._conn.execute(_GRADES_SQL)}
+            models = {
+                (row["provider_id"], row["model"]): row
+                for row in self._conn.execute("SELECT * FROM models")
+            }
+            providers = self._conn.execute("SELECT * FROM providers").fetchall()
+            analysis = self._conn.execute(
+                "SELECT summary FROM analyses ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            done = self.done_count()
+
+        labels = [c.label for c in project.candidates]
+        slots = {(a["question_id"], a["candidate_id"]): a for a in answers}
+
+        questions = []
+        for question in project.questions:
+            provided = (
+                question.reference,
+                "provided" if question.reference else "none",
+            )
+            text, source = references.get(question.id, provided)
+            results = []
+            for candidate in project.candidates:
+                answer = slots.get((question.id, candidate.id))
+                if answer is not None:
+                    results.append(_entry(candidate, answer, grades.get(answer["id"])))
+            questions.append(
+                {
+                    "id": question.id,
+                    "tag": question.tag,
+                    "question": question.question,
+                    "specific_rationale": question.specific_rationale,
+                    "reference": {"text": text, "source": source},
+                    "no_reference": text is None,
+                    "results": results,
+                }
+            )
+
+        metrics = {label: empty_metrics() for label in labels}
+        by_id = {c.id: c.label for c in project.candidates}
+        for answer in answers:
+            if answer["status"] != STATUS_GENERATION_ERROR and (
+                answer["total_sec"] is not None
+            ):
+                add_metrics(
+                    metrics[by_id[answer["candidate_id"]]],
+                    {
+                        "total_time_sec": answer["total_sec"],
+                        "load_time_sec": answer["load_sec"] or 0,
+                        "eval_time_sec": answer["eval_sec"] or 0,
+                        "tokens_generated": answer["output_tokens"] or 0,
+                    },
+                )
+
+        limits = project.scoring.as_dict()
+        if analysis is not None:
+            summary = json.loads(analysis["summary"])
+        else:
+            footprints = {}
+            for candidate in project.candidates:
+                row = models.get((candidate.provider, candidate.model))
+                footprints[candidate.label] = {
+                    name: row[name] if row is not None else None
+                    for name in ("size_bytes", "memory_bytes", "vram_bytes")
+                }
+            stats = _models_summary(questions, labels, footprints, limits)
+            summary = {
+                "models": stats,
+                "recommendation": recommend(stats, limits),
+                "text": "",
+            }
+
+        judge = project.judge
+        judge_kind = project.provider(judge.provider).kind
+        return {
+            "schema_version": FORMAT_VERSION,
+            "task_id": run["run_id"],
+            "judge_model": judge.model,
+            "judge_provider": _JUDGE_PROVIDER_NAMES[judge_kind],
+            "mode": run["mode"],
+            "judge_is_candidate": judge_kind != "openai_compat"
+            and any(c.model == judge.model for c in project.candidates),
+            "status": run["status"],
+            "error": run["error"],
+            "progress": {"done": done, "total": run["total_steps"]},
+            "candidates": labels,
+            "base_rationale": project.criteria,
+            "thresholds": limits,
+            "finished_at": run["finished_at"],
+            "run": {
+                "started_at": run["created_at"],
+                "lmao_version": run["lmao_version"],
+                "providers": [
+                    {
+                        "id": row["id"],
+                        "kind": row["kind"],
+                        "runtime": {
+                            "name": row["runtime_name"],
+                            "version": row["runtime_version"],
+                        },
+                    }
+                    for row in providers
+                ],
+            },
+            "settings": {
+                "judge": resolved_params(project, judge),
+                "candidates": {
+                    c.label: resolved_params(project, c) for c in project.candidates
+                },
+            },
+            "questions_results": questions,
+            "summary": summary,
+            "metrics": metrics,
+        }
+
+
+def _entry(candidate, answer, grade) -> dict:
+    """One answer with its grade and timings, flat."""
+    text = answer["text"]
+    entry = {
+        "model_name": candidate.label,
+        "candidate_id": candidate.id,
+        "provider": candidate.provider,
+        "answer_id": answer["id"],
+        "answer": text,
+        "status": answer["status"],
+        "category": None,
+        "score": None,
+        "comment": "",
+        "truncated": bool(answer["truncated"]),
+        "done_reason": answer["done_reason"] or "",
+        "error": answer["error"],
+        "tps": None,
+        "cps": None,
+        "time_sec": None,
+        "tokens": None,
+        "chars": None,
+        "load_time_sec": None,
+        "eval_time_sec": None,
+        "total_time_sec": None,
+        "judge_provider": None,
+        "judge_model": None,
+    }
+    if answer["status"] != STATUS_GENERATION_ERROR:
+        total, load, evaluation = (
+            answer["total_sec"],
+            answer["load_sec"],
+            answer["eval_sec"],
+        )
+        entry.update(
+            tps=answer["tokens_per_second"],
+            tokens=answer["output_tokens"],
+            chars=len(text),
+            # Characters of the cleaned answer per second, not tokens: tokenizers
+            # differ between models.
+            cps=round(len(text) / evaluation, 2) if evaluation else None,
+            # Answer time without the model load.
+            time_sec=(
+                round(max(total - load, 0), 2)
+                if total is not None and load is not None
+                else None
+            ),
+            load_time_sec=load,
+            eval_time_sec=evaluation,
+            total_time_sec=total,
+        )
+    if grade is not None:
+        entry.update(
+            judge_provider=grade["judge_provider"], judge_model=grade["judge_model"]
+        )
+        if grade["status"] == STATUS_JUDGE_ERROR:
+            entry.update(status=STATUS_JUDGE_ERROR, error=grade["error"])
+        else:
+            entry.update(
+                category=grade["category"],
+                score=grade["score"],
+                comment=grade["comment"],
+            )
+    return entry
+
+
+def _models_summary(
+    questions: list, labels: list, footprints: dict, limits: dict
+) -> list[dict]:
+    """Per-model aggregates of the entries of a snapshot."""
+    entries = {label: [] for label in labels}
+    for question in questions:
+        for entry in question["results"]:
+            entries[entry["model_name"]].append(
+                {
+                    "status": entry["status"],
+                    "score": entry["score"],
+                    "no_reference": question["no_reference"],
+                    "tps": entry["tps"],
+                    "cps": entry["cps"],
+                    "time_sec": entry["time_sec"],
+                    "tokens": entry["tokens"],
+                    "chars": entry["chars"],
+                }
+            )
+    return [
+        summarize_model(label, entries[label], footprints[label], limits)
+        for label in labels
+    ]

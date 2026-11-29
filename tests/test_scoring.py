@@ -345,3 +345,37 @@ def test_a_run_with_nothing_graded_yet_recommends_nothing():
 
     assert stats[0]["n"] == 0
     assert recommend(stats)["rule"] == RULE_NONE_GRADED
+
+
+# --- limits of a project ----------------------------------------------------
+
+
+def test_custom_limits_move_the_buckets():
+    limits = {**thresholds(), "pass_min_score": 90, "critical_below": 50}
+
+    result = summarize_model("m", _scored(95, 80, 60, 40), limits=limits)
+
+    assert result["pass_rate"] == 0.25
+    assert (result["fails"], result["critical_fails"]) == (2, 1)
+
+
+def test_a_truncated_answer_is_capped_below_a_custom_pass_score():
+    limits = {**thresholds(), "pass_min_score": 90}
+
+    result = summarize_model(
+        "m", [_entry(status=STATUS_TRUNCATED, score=95)], limits=limits
+    )
+
+    assert result["median"] == 89
+    assert result["pass_rate"] == 0.0
+
+
+def test_recommend_uses_the_custom_pass_rate_and_question_count():
+    models = [_stats("a", n=3, pass_rate=0.5)]
+    limits = {**thresholds(), "pass_rate": 0.4, "min_questions": 3}
+
+    result = recommend(models, limits)
+
+    assert result["rule"] == RULE_FASTEST_ABOVE_THRESHOLD
+    assert result["confidence"] == CONFIDENCE_HIGH
+    assert recommend(models)["rule"] == RULE_HIGHEST_MEDIAN

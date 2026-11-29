@@ -477,6 +477,7 @@ def parse_project(text: str) -> Project:
     candidates: dict[str, tuple[int, Candidate]] = {}
     questions: dict[str, tuple[int, Question]] = {}
     single: dict[str, tuple[int, dict]] = {}
+    labels: set[str] = set()
 
     for line, record in entries[1:]:
         kind = record["type"]
@@ -499,6 +500,13 @@ def parse_project(text: str) -> Project:
             candidate = _candidate(record, line)
             if candidate.id in candidates:
                 raise ProjectError(f"duplicate candidate id '{candidate.id}'.", line)
+            if candidate.label in labels:
+                raise ProjectError(
+                    f"duplicate candidate label '{candidate.label}': "
+                    "give each candidate its own 'label'.",
+                    line,
+                )
+            labels.add(candidate.label)
             candidates[candidate.id] = (line, candidate)
         else:
             question = _question(record, line)
@@ -791,11 +799,13 @@ def build_project(
         Candidate(
             id=f"c{index}",
             provider="local",
-            model=model.strip(),
-            label=model.strip(),
+            model=model,
+            label=model,
             params=dict(candidate_params),
         )
-        for index, model in enumerate(dict.fromkeys(payload["candidates"]), 1)
+        for index, model in enumerate(
+            dict.fromkeys(name.strip() for name in payload["candidates"]), 1
+        )
     )
 
     questions = tuple(

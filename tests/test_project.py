@@ -654,3 +654,21 @@ def test_a_payload_without_urls_still_makes_a_project():
 def test_a_payload_that_cannot_be_a_project_is_refused(payload, kwargs, fragment):
     with pytest.raises(ProjectError, match=fragment):
         build_project(payload, **kwargs)
+
+
+# --- labels -----------------------------------------------------------------
+
+
+def test_two_candidates_may_not_share_a_label():
+    error = _error(_project({**CANDIDATE, "id": "c2"}))
+
+    assert "duplicate candidate label" in error.message
+    assert error.line == 6
+    # the same model twice is fine when each has its own label
+    parse_project(_project({**CANDIDATE, "id": "c2", "label": "m:1b at 16k"}))
+
+
+def test_a_payload_with_names_that_differ_by_blanks_has_one_candidate():
+    project = build_project(_payload(candidates=["m", " m "]))
+
+    assert [c.label for c in project.candidates] == ["m"]

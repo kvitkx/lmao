@@ -1,0 +1,561 @@
+"""
+Unit tests for the store of a run. Every test runs in a temporary directory.
+"""
+
+import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from core.project import parse_project, to_text
+from core.scoring import thresholds
+from core.store import (
+    DB_NAME,
+    KIND_ANSWER,
+    KIND_GRADE,
+    KIND_REFERENCE,
+    PROJECT_NAME,
+    CallRecord,
+    Store,
+    StoreError,
+    total_steps,
+)
+
+RUN_ID = "run_x_20260101_000000"
+HEADER = {"type": "lmao", "format": 1}
+PROVIDER = {"type": "provider", "id": "local", "kind": "ollama"}
+JUDGE = {"type": "judge", "provider": "local", "model": "j"}
+
+
+def _project(questions=2, candidates=("a", "b"), extra=()):
+    records = [
+        HEADER,
+        PROVIDER,
+        JUDGE,
+        *(
+            {"type": "candidate", "id": f"c{i}", "provider": "local", "model": model}
+            for i, model in enumerate(candidates, 1)
+        ),
+        *(
+            {"type": "question", "id": f"q{i}", "question": f"Q{i}"}
+            for i in range(1, questions + 1)
+        ),
+        *extra,
+    ]
+    return parse_project("\n".join(json.dumps(r) for r in records) + "\n")
+
+
+def _create(folder, project=None, **kwargs):
+    return Store.create(
+        str(folder),
+        project or _project(),
+        run_id=RUN_ID,
+        mode=kwargs.pop("mode", "local"),
+        durable=False,
+        **kwargs,
+    )
+
+
+@pytest.fixture
+def store(tmp_path):
+    opened = _create(tmp_path / "run")
+    yield opened
+    opened.close()
+
+
+def _call(model="a", **overrides):
+    values = {
+        "load_sec": 0.2,
+        "eval_sec": 0.5,
+        "total_sec": 1.0,
+        "prompt_tokens": 10,
+        "output_tokens": 100,
+        "tokens_per_second": 200.0,
+    }
+    values.update(overrides)
+    return CallRecord("local", model, **values)
+
+
+def _answer(
+    store, question, candidate, model, *, text="4", status="ok", error=None, call=None
+):
+    call_id = store.add_call(KIND_ANSWER, call or _call(model))
+    return store.add_answer(
+        question,
+        candidate,
+        status=status,
+        text=text,
+        done_reason="" if status == "generation_error" else "stop",
+        error=error,
+        truncated=status == "truncated",
+        call_id=call_id,
+        input_sha256="x",
+    )
+
+
+def _grade(
+    store,
+    answer_id,
+    *,
+    status="ok",
+    category="perfect",
+    score=90,
+    comment="fine",
+    error=None,
+):
+    call_id = store.add_call(KIND_GRADE, _call("j"))
+    return store.add_grade(
+        answer_id,
+        status=status,
+        category=category,
+        score=score,
+        comment=comment,
+        error=error,
+        call_id=call_id,
+    )
+
+
+# --- create and open --------------------------------------------------------
+
+
+def test_create_writes_the_project_and_the_database(tmp_path):
+    project = _project()
+    text = to_text(project) + "\n"  # kept byte for byte, also the blank line
+    folder = tmp_path / "run"
+
+    store = _create(folder, project, text=text, lmao_version="3.2.0")
+
+    assert (folder / PROJECT_NAME).read_text(encoding="utf-8") == text
+    assert (folder / DB_NAME).is_file()
+    state = store.status()
+    assert (state["run_id"], state["mode"], state["status"]) == (
+        RUN_ID,
+        "local",
+        "running",
+    )
+    assert state["total_steps"] == total_steps(project) == 11
+    assert (state["lmao_version"], state["error"], state["finished_at"]) == (
+        "3.2.0",
+        None,
+        None,
+    )
+    store.close()
+
+
+def test_open_reads_the_same_project_and_the_same_rows(tmp_path):
+    store = _create(tmp_path / "run")
+    store.add_reference("q1", "Four.", "provided")
+    store.close()
+
+    again = Store.open(str(tmp_path / "run"))
+
+    assert again.project == _project()
+    assert again.finished_steps() == {"reference:j:q1"}
+    again.close()
+
+
+def test_a_run_cannot_be_created_twice_or_with_a_wrong_text(tmp_path):
+    store = _create(tmp_path / "run")
+    store.close()
+
+    with pytest.raises(StoreError, match="already holds a run"):
+        _create(tmp_path / "run")
+    with pytest.raises(StoreError, match="not the project"):
+        _create(tmp_path / "other", text=to_text(_project(questions=3)))
+    with pytest.raises(StoreError, match="not valid"):
+        _create(tmp_path / "third", text="nonsense")
+    with pytest.raises(ValueError):
+        _create(tmp_path / "fourth", mode="remote")
+
+
+def test_a_folder_that_is_not_a_run_is_refused(tmp_path):
+    folder = tmp_path / "run"
+    folder.mkdir()
+    (folder / PROJECT_NAME).write_text(to_text(_project()), encoding="utf-8")
+    (folder / DB_NAME).write_bytes(b"this is not a database" * 50)
+
+    with pytest.raises(StoreError, match="does not hold a run"):
+        Store.open(str(tmp_path / "missing"))
+    with pytest.raises(StoreError, match="cannot read"):
+        Store.open(str(folder))
+
+
+def test_a_run_of_another_format_is_refused(tmp_path):
+    _create(tmp_path / "run").close()
+    database = sqlite3.connect(tmp_path / "run" / DB_NAME)
+    database.execute("PRAGMA user_version = 4")
+    database.commit()
+    database.close()
+
+    with pytest.raises(StoreError, match="unsupported run format 4"):
+        Store.open(str(tmp_path / "run"))
+
+
+def test_a_project_file_that_changed_is_refused(tmp_path):
+    _create(tmp_path / "run").close()
+    path = tmp_path / "run" / PROJECT_NAME
+    path.write_text(path.read_text(encoding="utf-8").replace("Q1", "Changed"))
+
+    with pytest.raises(StoreError, match="does not match"):
+        Store.open(str(tmp_path / "run"))
+
+
+def test_the_state_of_the_run_is_set_and_cleared(store):
+    store.set_status("stopped")
+    assert store.status()["status"] == "stopped"
+    assert store.status()["finished_at"]
+
+    store.set_status("error", error="boom", finished_at="2026-01-01T12:00:00")
+    assert (store.status()["error"], store.status()["finished_at"]) == (
+        "boom",
+        "2026-01-01T12:00:00",
+    )
+
+    store.set_status("running")
+    assert (store.status()["error"], store.status()["finished_at"]) == (None, None)
+    with pytest.raises(ValueError):
+        store.set_status("paused")
+
+
+# --- steps ------------------------------------------------------------------
+
+
+def test_a_step_is_finished_when_its_row_exists(store):
+    reference_call = store.add_call(KIND_REFERENCE, _call("j"))
+    store.add_reference("q1", "Four.", "generated", call_id=reference_call)
+    assert store.finished_steps() == {"reference:j:q1"}
+
+    first = _answer(store, "q1", "c1", "a")
+    assert store.finished_steps() == {"reference:j:q1", "answer:a:q1"}
+
+    _grade(store, first)
+    failed = _answer(
+        store,
+        "q1",
+        "c2",
+        "b",
+        text="",
+        status="generation_error",
+        error="oom",
+        call=CallRecord("local", "b", outcome="error", error="oom"),
+    )
+    assert failed
+    store.add_analysis({"models": [], "recommendation": {}, "text": "x"})
+
+    assert store.finished_steps() == {
+        "reference:j:q1",
+        "answer:a:q1",
+        "grading:a:q1",
+        "answer:b:q1",
+        "grading:b:q1",  # nothing to grade after a failed answer
+        "summary:j:",
+    }
+    assert store.done_count() == len(store.finished_steps()) == 6
+
+
+def test_a_new_answer_replaces_the_old_one_and_its_grade(store):
+    first = _answer(store, "q1", "c1", "a")
+    _grade(store, first)
+    assert "grading:a:q1" in store.finished_steps()
+
+    second = _answer(store, "q1", "c1", "a", text="four")
+
+    steps = store.finished_steps()
+    assert "answer:a:q1" in steps
+    assert "grading:a:q1" not in steps
+    entry = store.snapshot()["questions_results"][0]["results"][0]
+    assert (entry["answer_id"], entry["answer"], entry["score"]) == (
+        second,
+        "four",
+        None,
+    )
+
+
+def test_rows_of_unknown_things_are_refused(store):
+    with pytest.raises(StoreError, match="unknown question"):
+        store.add_reference("q9", "x", "generated")
+    with pytest.raises(StoreError, match="unknown candidate"):
+        _answer(store, "q1", "c9", "a")
+    with pytest.raises(StoreError, match="unknown answer"):
+        _grade(store, "nope")
+    with pytest.raises(ValueError, match="unknown model field"):
+        store.upsert_model("local", "a", colour="red")
+
+
+# --- snapshot ---------------------------------------------------------------
+
+
+def test_the_snapshot_assembles_answers_grades_and_timings(store):
+    store.add_reference(
+        "q1", "Four.", "generated", call_id=store.add_call(KIND_REFERENCE, _call("j"))
+    )
+    store.add_reference("q2", None, "none")
+    a1 = _answer(store, "q1", "c1", "a")
+    _grade(store, a1)
+    _answer(store, "q2", "c1", "a", status="truncated")
+    _answer(
+        store,
+        "q1",
+        "c2",
+        "b",
+        text="",
+        status="generation_error",
+        error="oom",
+        call=CallRecord("local", "b", outcome="error", error="oom"),
+    )
+    b2 = _answer(store, "q2", "c2", "b")
+    _grade(
+        store,
+        b2,
+        status="judge_error",
+        category=None,
+        score=None,
+        comment="",
+        error="bad json",
+    )
+    store.set_runtime("local", "ollama", "0.21.0")
+
+    data = store.snapshot()
+
+    assert data["schema_version"] == 5
+    assert data["task_id"] == RUN_ID
+    assert (data["judge_model"], data["judge_provider"], data["mode"]) == (
+        "j",
+        "ollama",
+        "local",
+    )
+    assert data["judge_is_candidate"] is False
+    assert data["candidates"] == ["a", "b"]
+    assert data["thresholds"] == thresholds()
+    assert data["progress"] == {"done": 9, "total": 11}
+    assert "finished_steps" not in data
+    assert data["run"]["providers"] == [
+        {
+            "id": "local",
+            "kind": "ollama",
+            "runtime": {"name": "ollama", "version": "0.21.0"},
+        }
+    ]
+    assert data["settings"] == {"judge": {}, "candidates": {"a": {}, "b": {}}}
+
+    first, second = data["questions_results"]
+    assert first["reference"] == {"text": "Four.", "source": "generated"}
+    assert first["no_reference"] is False
+    assert second["reference"] == {"text": None, "source": "none"}
+    assert second["no_reference"] is True
+
+    assert first["results"][0] == {
+        "model_name": "a",
+        "candidate_id": "c1",
+        "provider": "local",
+        "answer_id": a1,
+        "answer": "4",
+        "status": "ok",
+        "category": "perfect",
+        "score": 90,
+        "comment": "fine",
+        "truncated": False,
+        "done_reason": "stop",
+        "error": None,
+        "tps": 200.0,
+        "cps": 2.0,
+        "time_sec": 0.8,
+        "tokens": 100,
+        "chars": 1,
+        "load_time_sec": 0.2,
+        "eval_time_sec": 0.5,
+        "total_time_sec": 1.0,
+        "judge_provider": "local",
+        "judge_model": "j",
+    }
+    failed = first["results"][1]
+    assert (failed["status"], failed["error"], failed["answer"]) == (
+        "generation_error",
+        "oom",
+        "",
+    )
+    assert (failed["tps"], failed["cps"], failed["chars"]) == (None, None, None)
+    assert failed["judge_model"] is None
+    cut, judged = second["results"]
+    assert (cut["status"], cut["truncated"], cut["score"]) == ("truncated", True, None)
+    assert (judged["status"], judged["error"], judged["score"]) == (
+        "judge_error",
+        "bad json",
+        None,
+    )
+    assert judged["judge_model"] == "j"
+
+    assert data["metrics"]["a"] == {
+        "total_time_sec": 2.0,
+        "load_time_sec": 0.4,
+        "eval_time_sec": 1.0,
+        "tokens_generated": 200,
+        "tokens_per_second": 200.0,
+    }
+    assert data["metrics"]["b"]["total_time_sec"] == 1.0
+    assert json.dumps(data)  # plain data all the way down
+
+
+def test_without_a_stored_analysis_the_summary_is_computed_from_the_grades(store):
+    _grade(store, _answer(store, "q1", "c1", "a"))
+
+    summary = store.snapshot()["summary"]
+
+    assert [m["model"] for m in summary["models"]] == ["a", "b"]
+    assert summary["models"][0]["mean"] == 90
+    assert summary["recommendation"] == {
+        "model": "a",
+        "rule": "fastest_above_threshold",
+        "confidence": "low",
+    }
+    assert summary["text"] == ""
+
+
+def test_a_stored_analysis_is_what_the_snapshot_shows(store):
+    final = {
+        "models": [],
+        "recommendation": {"model": None, "rule": "none_graded", "confidence": "low"},
+        "text": "## Done",
+    }
+    store.add_analysis(final)
+
+    assert store.snapshot()["summary"] == final
+
+
+def test_the_project_scoring_decides_what_passes(tmp_path):
+    project = _project(extra=[{"type": "scoring", "pass_min_score": 95}])
+    store = _create(tmp_path / "run", project)
+    _grade(store, _answer(store, "q1", "c1", "a"), score=90)
+
+    stats = store.snapshot()["summary"]["models"][0]
+
+    assert (stats["pass_rate"], stats["fails"]) == (0.0, 1)
+    assert store.snapshot()["thresholds"]["pass_min_score"] == 95
+    store.close()
+
+
+def test_what_is_known_about_a_model_is_kept_and_reaches_the_summary(store):
+    store.upsert_model("local", "a", size_bytes=2_000_000_000, quantization="Q4_K_M")
+    store.upsert_model(
+        "local", "a", memory_bytes=3_000_000_000, vram_bytes=2_000_000_000
+    )
+
+    stats = store.snapshot()["summary"]["models"][0]
+
+    assert (stats["size_bytes"], stats["memory_bytes"], stats["vram_bytes"]) == (
+        2_000_000_000,
+        3_000_000_000,
+        2_000_000_000,
+    )
+    assert stats["score_per_gb"] is None  # nothing graded yet
+
+
+@pytest.mark.parametrize(
+    "candidates, judge_provider, expected",
+    [
+        (("j", "a"), "local", True),
+        (("a", "b"), "local", False),
+        (("j", "a"), "api", False),  # the judge lives at an API: not a local model
+    ],
+)
+def test_the_judge_is_a_candidate_only_when_it_is_a_local_model(
+    tmp_path, candidates, judge_provider, expected
+):
+    api = {
+        "type": "provider",
+        "id": "api",
+        "kind": "openai_compat",
+        "base_url": "https://api.example.com/v1",
+    }
+    project = _project(candidates=candidates, extra=[api])
+    project = parse_project(
+        to_text(project).replace(
+            '"provider": "local", "model": "j"',
+            f'"provider": "{judge_provider}", "model": "j"',
+            1,
+        )
+    )
+    store = _create(tmp_path / "run", project)
+
+    assert store.snapshot()["judge_is_candidate"] is expected
+    store.close()
+
+
+def test_call_records_are_built_from_provider_results():
+    ok = CallRecord.from_result(
+        "local",
+        "m",
+        {
+            "success": True,
+            "prompt_eval_count": 7,
+            "metrics": {
+                "load_time_sec": 0.1,
+                "eval_time_sec": 0.4,
+                "total_time_sec": 0.9,
+                "tokens_generated": 20,
+                "tokens_per_second": 50.0,
+            },
+        },
+        attempt=2,
+        params={"seed": 1},
+        concurrency=1,
+    )
+    failed = CallRecord.from_result("local", "m", {"success": False, "error": "boom"})
+
+    assert (ok.outcome, ok.attempt, ok.prompt_tokens, ok.output_tokens) == (
+        "ok",
+        2,
+        7,
+        20,
+    )
+    assert (ok.load_sec, ok.eval_sec, ok.total_sec) == (0.1, 0.4, 0.9)
+    assert (ok.params, ok.concurrency) == ({"seed": 1}, 1)
+    assert (failed.outcome, failed.error, failed.total_sec) == ("error", "boom", None)
+
+
+# --- readers, threads and size ----------------------------------------------
+
+
+def test_a_reader_sees_what_the_writer_committed_and_cannot_write(store):
+    reader = Store.open(store.folder, readonly=True)
+
+    store.add_reference("q1", "Four.", "provided")
+
+    assert reader.finished_steps() == {"reference:j:q1"}
+    with pytest.raises(sqlite3.OperationalError):
+        reader.add_reference("q2", "x", "provided")
+    reader.close()
+
+
+def test_threads_can_write_to_one_run_at_the_same_time(tmp_path):
+    store = _create(tmp_path / "run", _project(questions=40))
+    slots = [(f"q{q}", f"c{c}", "ab"[c - 1]) for q in range(1, 41) for c in (1, 2)]
+
+    def write(slot):
+        question, candidate, model = slot
+        _grade(store, _answer(store, question, candidate, model))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(write, slots))
+
+    assert store.done_count() == len(store.finished_steps()) == 160
+    store.close()
+
+
+def test_a_run_of_thousands_of_answers_assembles(tmp_path):
+    models = tuple(f"m{i}" for i in range(40))
+    project = _project(questions=60, candidates=models)
+    store = _create(tmp_path / "run", project)
+
+    for question in range(1, 61):
+        for index, model in enumerate(models, 1):
+            _grade(store, _answer(store, f"q{question}", f"c{index}", model))
+
+    data = store.snapshot()
+
+    assert sum(len(q["results"]) for q in data["questions_results"]) == 2400
+    assert data["progress"] == {"done": 4800, "total": total_steps(project)}
+    assert len(data["summary"]["models"]) == 40
+    assert len(store.finished_steps()) == 4800
+    store.close()
