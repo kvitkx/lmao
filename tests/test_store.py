@@ -398,6 +398,7 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
 
 
 def test_without_a_stored_analysis_the_summary_is_computed_from_the_grades(store):
+    store.add_reference("q1", "Four.", "provided")
     _grade(store, _answer(store, "q1", "c1", "a"))
 
     summary = store.snapshot()["summary"]
@@ -426,6 +427,7 @@ def test_a_stored_analysis_is_what_the_snapshot_shows(store):
 def test_the_project_scoring_decides_what_passes(tmp_path):
     project = _project(extra=[{"type": "scoring", "pass_min_score": 95}])
     store = _create(tmp_path / "run", project)
+    store.add_reference("q1", "Four.", "provided")
     _grade(store, _answer(store, "q1", "c1", "a"), score=90)
 
     stats = store.snapshot()["summary"]["models"][0]

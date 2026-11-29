@@ -351,7 +351,7 @@ def test_the_number_of_questions_and_candidates_is_limited(monkeypatch):
     monkeypatch.setattr("core.project.MAX_CANDIDATES", 1)
 
     questions = _error(_project({**QUESTION, "id": "q2"}))
-    candidates = _error(_project({**CANDIDATE, "id": "c2"}))
+    candidates = _error(_project({**CANDIDATE, "id": "c2", "label": "m:1b at 16k"}))
 
     assert "too many candidates" in candidates.message
     assert "too many questions" in questions.message
