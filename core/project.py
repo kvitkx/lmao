@@ -1,0 +1,843 @@
+"""The project file: the definition of a whole run, as typed JSONL.
+
+One JSON object per line. Line 1 is the header {"type": "lmao", "format": 1};
+every other line is a record that maps to one section of the setup form:
+`provider`, `judge`, `candidate` (one per model), `criteria`, `question` (one
+per line), `params`, `scoring` and `execution`. Records may come in any order
+and refer to each other by id. An unknown field is an error, except fields that
+start with `x-`: they are ignored (keep the original bytes of the file if they
+must survive).
+
+The file says what to run. Nothing about one execution is in it (run id, start
+time, versions): that belongs to the run. A secret is never in it: a provider
+names the environment variable that holds its key.
+
+The hashes (see `layer_hashes`) cover what changes a result and nothing else:
+renaming a provider, moving it to another URL or changing the number of workers
+leaves them as they are.
+
+Pure module: no I/O and no model calls. Callers read and write the file as
+UTF-8 text.
+"""
+
+import hashlib
+import json
+import re
+from dataclasses import asdict, dataclass, field
+
+from .connection import InvalidConnection, normalize_url
+from .judge import JUDGE_NUM_CTX, JUDGE_NUM_PREDICT, JUDGE_SEED
+from .prompts import (
+    GRADE_SCHEMA,
+    GRADER_SYSTEM,
+    REFERENCE_SYSTEM,
+    build_answer_prompt,
+    build_grading_prompt,
+)
+from .provider import JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI
+from .scoring import thresholds
+
+FORMAT = 1
+X_PREFIX = "x-"
+# A spec may only name variables with this prefix, so it cannot read the
+# environment in general (AWS keys, tokens of other tools).
+SECRET_PREFIX = "LMAO_SECRET_"
+PROVIDER_KINDS = ("ollama", "ollama_cloud", "openai_compat")
+
+MAX_QUESTIONS = 10_000
+MAX_CANDIDATES = 1_000
+MAX_TEXT_CHARS = 200_000
+MAX_NAME_CHARS = 200
+# How many tokens a candidate may write when the web UI sets no limit.
+CANDIDATE_MAX_OUTPUT_TOKENS = 1_000
+
+_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+_ENV_RE = re.compile(rf"{SECRET_PREFIX}[A-Z0-9_]+")
+
+
+class ProjectError(ValueError):
+    """Raised when a project file or a payload cannot become a project.
+
+    Attributes:
+        message (str): What is wrong.
+        line (int | None): The line of the file, or None for a problem of the
+            file as a whole.
+    """
+
+    def __init__(self, message: str, line: int | None = None):
+        super().__init__(f"line {line}: {message}" if line else message)
+        self.message = message
+        self.line = line
+
+
+# --- the project ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Provider:
+    """Where a model runs. The key is never here, only the name of its variable."""
+
+    id: str
+    kind: str
+    base_url: str | None = None
+    auth_env: str | None = None
+
+
+@dataclass(frozen=True)
+class Judge:
+    id: str
+    provider: str
+    model: str
+    params: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One model on one provider. The id is not the model name: the same weights
+    on two engines, or at two context lengths, are two candidates."""
+
+    id: str
+    provider: str
+    model: str
+    label: str
+    params: dict = field(default_factory=dict)
+    backend_options: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Question:
+    id: str
+    question: str
+    tag: str = ""
+    specific_rationale: str = ""
+    reference: str | None = None
+
+
+@dataclass(frozen=True)
+class Scoring:
+    """How the answers are counted. Same names as `scoring.thresholds()`."""
+
+    pass_min_score: int
+    critical_below: int
+    pass_rate: float
+    min_questions: int
+
+    @classmethod
+    def default(cls) -> Scoring:
+        return cls(**thresholds())
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Execution:
+    """How a run is carried out. Never part of a hash. None: not set."""
+
+    workers: int | None = None
+    timeout_s: int | None = None
+    retries: int | None = None
+
+
+@dataclass(frozen=True)
+class Project:
+    """A whole run, as it was defined.
+
+    Attributes:
+        params (dict): Defaults for every call; a judge or a candidate overrides
+            them with its own `params`.
+    """
+
+    title: str
+    providers: tuple[Provider, ...]
+    params: dict
+    judge: Judge
+    candidates: tuple[Candidate, ...]
+    criteria: str
+    scoring: Scoring
+    questions: tuple[Question, ...]
+    execution: Execution
+
+    def provider(self, provider_id: str) -> Provider:
+        for provider in self.providers:
+            if provider.id == provider_id:
+                return provider
+        raise KeyError(provider_id)
+
+
+def resolved_params(project: Project, owner: Judge | Candidate) -> dict:
+    """The parameters of a judge or a candidate: the defaults, then its own."""
+    return {**project.params, **owner.params}
+
+
+# --- parameters -------------------------------------------------------------
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value) -> bool:
+    return _is_int(value) or isinstance(value, float)
+
+
+# Neutral names: every provider maps them to its own (`num_predict` for Ollama).
+# Anything engine-specific goes into `backend_options` of a candidate.
+_PARAMS = {
+    "max_output_tokens": (lambda v: _is_int(v) and v >= 1, "an integer, 1 or more"),
+    "context_length": (lambda v: _is_int(v) and v >= 1, "an integer, 1 or more"),
+    "temperature": (lambda v: _is_number(v) and v >= 0, "a number, 0 or more"),
+    "top_p": (lambda v: _is_number(v) and 0 <= v <= 1, "a number from 0 to 1"),
+    "top_k": (lambda v: _is_int(v) and v >= 0, "an integer, 0 or more"),
+    "seed": (_is_int, "an integer"),
+}
+
+
+def _clean_params(values, line) -> dict:
+    if not isinstance(values, dict):
+        raise ProjectError("'params' must be an object.", line)
+    clean = {}
+    for name, value in values.items():
+        if name.startswith(X_PREFIX):
+            continue
+        rule = _PARAMS.get(name)
+        if rule is None:
+            raise ProjectError(f"unknown parameter '{name}'.", line)
+        check, what = rule
+        if not check(value):
+            raise ProjectError(f"parameter '{name}' must be {what}.", line)
+        clean[name] = value
+    return clean
+
+
+# --- parsing ----------------------------------------------------------------
+
+# record type -> (required fields, optional fields)
+_SHAPES = {
+    "lmao": ({"format"}, {"title"}),
+    "provider": ({"id", "kind"}, {"base_url", "auth"}),
+    "params": (set(), set(_PARAMS)),
+    "judge": ({"provider", "model"}, {"id", "params"}),
+    "candidate": (
+        {"id", "provider", "model"},
+        {"label", "params", "backend_options"},
+    ),
+    "criteria": ({"text"}, set()),
+    "scoring": (set(), set(thresholds())),
+    "question": ({"id", "question"}, {"tag", "specific_rationale", "reference"}),
+    "execution": (set(), {"workers", "timeout_s", "retries"}),
+}
+# At most one of these per file.
+_SINGLE = ("params", "judge", "criteria", "scoring", "execution")
+
+
+def _no_duplicates(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError(f"duplicate key '{key}'")
+        record[key] = value
+    return record
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is not allowed")
+
+
+def _read_lines(text) -> list[tuple[int, dict]]:
+    if not isinstance(text, str):
+        raise ProjectError("the file must be text.")
+    entries = []
+    for number, raw in enumerate(text.removeprefix("\ufeff").split("\n"), 1):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            record = json.loads(
+                raw, object_pairs_hook=_no_duplicates, parse_constant=_no_constant
+            )
+        except json.JSONDecodeError as e:
+            raise ProjectError(
+                f"invalid JSON: {e.msg} at column {e.colno}.", number
+            ) from None
+        except (ValueError, RecursionError) as e:
+            raise ProjectError(f"invalid JSON: {e}.", number) from None
+        if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+            raise ProjectError(
+                "every line must be a JSON object with a 'type'.", number
+            )
+        entries.append((number, record))
+    return entries
+
+
+def _check_keys(record: dict, kind: str, line) -> None:
+    required, optional = _SHAPES[kind]
+    keys = {k for k in record if k != "type" and not k.startswith(X_PREFIX)}
+    unknown = sorted(keys - required - optional)
+    if unknown:
+        raise ProjectError(f"unknown field '{unknown[0]}' in a {kind} record.", line)
+    missing = sorted(required - keys)
+    if missing:
+        raise ProjectError(f"{kind} record needs '{missing[0]}'.", line)
+
+
+def _text(value, name, line, *, blank=False, limit=MAX_TEXT_CHARS) -> str:
+    if not isinstance(value, str):
+        raise ProjectError(f"'{name}' must be a string.", line)
+    value = value.strip()
+    if not value and not blank:
+        raise ProjectError(f"'{name}' must not be empty.", line)
+    if len(value) > limit:
+        raise ProjectError(f"'{name}' is too long (max {limit}).", line)
+    return value
+
+
+def _ident(value, name, line) -> str:
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value):
+        raise ProjectError(
+            f"'{name}' must be an id: lowercase letters, digits, '.', '_' or '-', "
+            "up to 64 characters.",
+            line,
+        )
+    return value
+
+
+def _base_url(value, line) -> str | None:
+    if value is None:
+        return None
+    try:
+        return normalize_url(value)
+    except InvalidConnection as e:
+        raise ProjectError(str(e), line) from None
+
+
+def _auth(value, line) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"env"}:
+        raise ProjectError("'auth' must be an object with one field, 'env'.", line)
+    env = value["env"]
+    if not isinstance(env, str) or not _ENV_RE.fullmatch(env):
+        raise ProjectError(
+            f"'auth' env must be a name that starts with {SECRET_PREFIX} "
+            "(capital letters, digits and '_').",
+            line,
+        )
+    return env
+
+
+def _backend_options(value, line) -> dict:
+    if value is None:
+        return {}
+    ok = isinstance(value, dict) and all(
+        isinstance(name, str) and _ID_RE.fullmatch(name) and isinstance(options, dict)
+        for name, options in value.items()
+    )
+    if not ok:
+        raise ProjectError(
+            "'backend_options' must map an engine name to an object of options.", line
+        )
+    return value
+
+
+def _provider(record: dict, line) -> Provider:
+    kind = record["kind"]
+    if kind not in PROVIDER_KINDS:
+        raise ProjectError(
+            f"unknown provider kind {kind!r}. Use one of: {', '.join(PROVIDER_KINDS)}.",
+            line,
+        )
+    base_url = _base_url(record.get("base_url"), line)
+    if kind == "openai_compat" and base_url is None:
+        raise ProjectError(f"an {kind} provider needs 'base_url'.", line)
+    return Provider(
+        id=_ident(record["id"], "id", line),
+        kind=kind,
+        base_url=base_url,
+        auth_env=_auth(record.get("auth"), line),
+    )
+
+
+def _judge(record: dict, line) -> Judge:
+    return Judge(
+        id=_ident(record["id"], "id", line) if "id" in record else "judge",
+        provider=_ident(record["provider"], "provider", line),
+        model=_text(record["model"], "model", line, limit=MAX_NAME_CHARS),
+        params=_clean_params(record.get("params", {}), line),
+    )
+
+
+def _candidate(record: dict, line) -> Candidate:
+    model = _text(record["model"], "model", line, limit=MAX_NAME_CHARS)
+    label = model
+    if "label" in record:
+        label = _text(record["label"], "label", line, limit=MAX_NAME_CHARS)
+    return Candidate(
+        id=_ident(record["id"], "id", line),
+        provider=_ident(record["provider"], "provider", line),
+        model=model,
+        label=label,
+        params=_clean_params(record.get("params", {}), line),
+        backend_options=_backend_options(record.get("backend_options"), line),
+    )
+
+
+def _question(record: dict, line) -> Question:
+    reference = record.get("reference")
+    if reference is not None:
+        reference = _text(reference, "reference", line, blank=True) or None
+    return Question(
+        id=_ident(record["id"], "id", line),
+        question=_text(record["question"], "question", line),
+        tag=_text(record.get("tag", ""), "tag", line, blank=True, limit=MAX_NAME_CHARS),
+        specific_rationale=_text(
+            record.get("specific_rationale", ""), "specific_rationale", line, blank=True
+        ),
+        reference=reference,
+    )
+
+
+def _defaults(record: dict, line) -> dict:
+    return _clean_params({k: v for k, v in record.items() if k != "type"}, line)
+
+
+def _criteria(record: dict, line) -> str:
+    return _text(record["text"], "text", line)
+
+
+def _scoring(record: dict, line) -> Scoring:
+    given = {
+        k: v for k, v in record.items() if k != "type" and k in _SHAPES["scoring"][1]
+    }
+    values = {**thresholds(), **given}
+    high, low = values["pass_min_score"], values["critical_below"]
+    rate, minimum = values["pass_rate"], values["min_questions"]
+    if not (_is_int(high) and 0 <= high <= 100):
+        raise ProjectError("'pass_min_score' must be an integer from 0 to 100.", line)
+    if not (_is_int(low) and 0 <= low <= high):
+        raise ProjectError(
+            "'critical_below' must be an integer from 0 to 'pass_min_score'.", line
+        )
+    if not (_is_number(rate) and 0 <= rate <= 1):
+        raise ProjectError("'pass_rate' must be a number from 0 to 1.", line)
+    if not (_is_int(minimum) and minimum >= 1):
+        raise ProjectError("'min_questions' must be an integer, 1 or more.", line)
+    return Scoring(high, low, float(rate), minimum)
+
+
+def _execution(record: dict, line) -> Execution:
+    def number(key, low, high):
+        value = record.get(key)
+        if value is None:
+            return None
+        if not (_is_int(value) and low <= value <= high):
+            raise ProjectError(
+                f"'{key}' must be an integer from {low} to {high}.", line
+            )
+        return value
+
+    return Execution(
+        workers=number("workers", 1, 256),
+        timeout_s=number("timeout_s", 1, 86_400),
+        retries=number("retries", 0, 10),
+    )
+
+
+def parse_project(text: str) -> Project:
+    """Reads and validates a project file.
+
+    Args:
+        text (str): The content of the file.
+
+    Returns:
+        Project: The project. Optional parts take their defaults.
+
+    Raises:
+        ProjectError: On the first problem, with the line it is on.
+    """
+    entries = _read_lines(text)
+    if not entries:
+        raise ProjectError("the file is empty.")
+
+    line, head = entries[0]
+    if head["type"] != "lmao":
+        raise ProjectError(
+            f'the first record must be the header {{"type": "lmao", "format": {FORMAT}}}.',
+            line,
+        )
+    _check_keys(head, "lmao", line)
+    if not _is_int(head["format"]) or head["format"] != FORMAT:
+        raise ProjectError(
+            f"unsupported format {head['format']!r}: expected {FORMAT}.", line
+        )
+    title = _text(
+        head.get("title", ""), "title", line, blank=True, limit=MAX_NAME_CHARS
+    )
+
+    providers: dict[str, Provider] = {}
+    candidates: dict[str, tuple[int, Candidate]] = {}
+    questions: dict[str, tuple[int, Question]] = {}
+    single: dict[str, tuple[int, dict]] = {}
+    labels: set[str] = set()
+
+    for line, record in entries[1:]:
+        kind = record["type"]
+        if kind == "lmao":
+            raise ProjectError("the header can only be the first record.", line)
+        if kind not in _SHAPES:
+            raise ProjectError(f"unknown record type {kind!r}.", line)
+        _check_keys(record, kind, line)
+
+        if kind in _SINGLE:
+            if kind in single:
+                raise ProjectError(f"duplicate '{kind}' record.", line)
+            single[kind] = (line, record)
+        elif kind == "provider":
+            provider = _provider(record, line)
+            if provider.id in providers:
+                raise ProjectError(f"duplicate provider id '{provider.id}'.", line)
+            providers[provider.id] = provider
+        elif kind == "candidate":
+            candidate = _candidate(record, line)
+            if candidate.id in candidates:
+                raise ProjectError(f"duplicate candidate id '{candidate.id}'.", line)
+            if candidate.label in labels:
+                raise ProjectError(
+                    f"duplicate candidate label '{candidate.label}': "
+                    "give each candidate its own 'label'.",
+                    line,
+                )
+            labels.add(candidate.label)
+            candidates[candidate.id] = (line, candidate)
+        else:
+            question = _question(record, line)
+            if question.id in questions:
+                raise ProjectError(f"duplicate question id '{question.id}'.", line)
+            questions[question.id] = (line, question)
+
+    if "judge" not in single:
+        raise ProjectError("the file has no judge record.")
+    if not candidates:
+        raise ProjectError("the file has no candidate record.")
+    if not questions:
+        raise ProjectError("the file has no question record.")
+    if len(candidates) > MAX_CANDIDATES:
+        raise ProjectError(f"too many candidates (max {MAX_CANDIDATES}).")
+    if len(questions) > MAX_QUESTIONS:
+        raise ProjectError(f"too many questions (max {MAX_QUESTIONS}).")
+
+    judge_line, judge_record = single["judge"]
+    judge = _judge(judge_record, judge_line)
+    for owner_line, provider_id in [
+        (judge_line, judge.provider),
+        *((line, c.provider) for line, c in candidates.values()),
+    ]:
+        if provider_id not in providers:
+            raise ProjectError(f"unknown provider '{provider_id}'.", owner_line)
+
+    def one(kind, build, default):
+        if kind not in single:
+            return default
+        owner_line, record = single[kind]
+        return build(record, owner_line)
+
+    return Project(
+        title=title,
+        providers=tuple(providers.values()),
+        params=one("params", _defaults, {}),
+        judge=judge,
+        candidates=tuple(c for _, c in candidates.values()),
+        criteria=one("criteria", _criteria, ""),
+        scoring=one("scoring", _scoring, Scoring.default()),
+        questions=tuple(q for _, q in questions.values()),
+        execution=one("execution", _execution, Execution()),
+    )
+
+
+# --- writing ----------------------------------------------------------------
+
+
+def to_records(project: Project) -> list[dict]:
+    """The records of a project, header first. Defaults that were not set are
+    left out, so `parse_project(to_text(project)) == project`."""
+    header = {"type": "lmao", "format": FORMAT}
+    if project.title:
+        header["title"] = project.title
+    records = [header]
+
+    for provider in project.providers:
+        record = {"type": "provider", "id": provider.id, "kind": provider.kind}
+        if provider.base_url:
+            record["base_url"] = provider.base_url
+        if provider.auth_env:
+            record["auth"] = {"env": provider.auth_env}
+        records.append(record)
+
+    if project.params:
+        records.append({"type": "params", **project.params})
+
+    judge = project.judge
+    record = {"type": "judge", "id": judge.id, "provider": judge.provider}
+    record["model"] = judge.model
+    if judge.params:
+        record["params"] = judge.params
+    records.append(record)
+
+    for candidate in project.candidates:
+        record = {
+            "type": "candidate",
+            "id": candidate.id,
+            "provider": candidate.provider,
+            "model": candidate.model,
+        }
+        if candidate.label != candidate.model:
+            record["label"] = candidate.label
+        if candidate.params:
+            record["params"] = candidate.params
+        if candidate.backend_options:
+            record["backend_options"] = candidate.backend_options
+        records.append(record)
+
+    if project.criteria:
+        records.append({"type": "criteria", "text": project.criteria})
+    records.append({"type": "scoring", **project.scoring.as_dict()})
+
+    for question in project.questions:
+        record = {"type": "question", "id": question.id}
+        if question.tag:
+            record["tag"] = question.tag
+        record["question"] = question.question
+        if question.specific_rationale:
+            record["specific_rationale"] = question.specific_rationale
+        if question.reference is not None:
+            record["reference"] = question.reference
+        records.append(record)
+
+    execution = {k: v for k, v in asdict(project.execution).items() if v is not None}
+    if execution:
+        records.append({"type": "execution", **execution})
+    return records
+
+
+def to_text(project: Project) -> str:
+    """The project as the text of a file: one record per line."""
+    return "".join(
+        json.dumps(record, ensure_ascii=False) + "\n" for record in to_records(project)
+    )
+
+
+# --- hashes -----------------------------------------------------------------
+
+
+def _normalize(value):
+    """0 and 0.0 are the same parameter."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _normalize(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize(item) for item in value]
+    return value
+
+
+def _digest(value) -> str:
+    """SHA-256 of the canonical JSON of a value: sorted keys, no spaces, UTF-8."""
+    canonical = json.dumps(
+        _normalize(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _answer_template() -> str:
+    return build_answer_prompt("{question}")
+
+
+def _grading_templates() -> list:
+    return [
+        GRADER_SYSTEM,
+        REFERENCE_SYSTEM,
+        GRADE_SCHEMA,
+        _answer_template(),
+        build_grading_prompt(
+            "{question}", "{reference}", "{general}", "{specific}", "{answer}"
+        ),
+    ]
+
+
+def _judge_identity(project: Project) -> dict:
+    judge = project.judge
+    return {
+        "kind": project.provider(judge.provider).kind,
+        "model": judge.model,
+        "params": resolved_params(project, judge),
+    }
+
+
+def _candidate_identity(project: Project, candidate: Candidate) -> dict:
+    """What makes a candidate that candidate: the engine kind, never its URL."""
+    return {
+        "kind": project.provider(candidate.provider).kind,
+        "model": candidate.model,
+        "params": resolved_params(project, candidate),
+        "backend_options": candidate.backend_options,
+    }
+
+
+def answer_input_sha256(
+    project: Project, candidate: Candidate, question: Question
+) -> str:
+    """The identity of one answer task: what is asked, of what, with which
+    parameters and prompt. Ids and names are not in it, so adding a candidate
+    never repeats the work of the others."""
+    return _digest(
+        {
+            "template": _answer_template(),
+            "candidate": _candidate_identity(project, candidate),
+            "question": question.question,
+        }
+    )
+
+
+def grading_profile_sha256(project: Project) -> str:
+    """The identity of how answers are graded: the judge, its parameters, the
+    general criteria and the prompts. A question's own criteria and reference
+    belong to the grading task, not to the profile."""
+    return _digest(
+        {
+            "judge": _judge_identity(project),
+            "criteria": project.criteria,
+            "templates": _grading_templates(),
+        }
+    )
+
+
+def layer_hashes(project: Project) -> dict[str, str]:
+    """Three hashes with different reach.
+
+    - answers: what a candidate is asked. A change invalidates answers (and so
+      grades).
+    - grading: the judge, criteria, prompts, references. A change invalidates
+      grades only.
+    - scoring: how results are counted. A change invalidates only the analysis.
+
+    Order does not matter. Titles, tags, labels, provider ids, URLs, keys and
+    execution settings are not in any of them.
+    """
+    answers = {
+        "template": _answer_template(),
+        "candidates": {
+            c.id: _candidate_identity(project, c) for c in project.candidates
+        },
+        "questions": {q.id: q.question for q in project.questions},
+    }
+    grading = {
+        "profile": grading_profile_sha256(project),
+        "questions": {
+            q.id: [q.question, q.specific_rationale, q.reference]
+            for q in project.questions
+        },
+    }
+    return {
+        "answers": _digest(answers),
+        "grading": _digest(grading),
+        "scoring": _digest(project.scoring.as_dict()),
+    }
+
+
+def definition_sha256(project: Project) -> str:
+    """One hash of the whole definition. Two machines with the same value are
+    running the same project, whatever their URLs and worker counts."""
+    return _digest(layer_hashes(project))
+
+
+# --- from the web UI --------------------------------------------------------
+
+# judge_provider of /api/evaluate -> (provider id, provider kind)
+_JUDGE_PROVIDERS = {
+    JUDGE_OLLAMA: ("local", "ollama"),
+    JUDGE_OLLAMA_CLOUD: ("ollama-cloud", "ollama_cloud"),
+    JUDGE_OPENAI: ("openai", "openai_compat"),
+}
+
+
+def build_project(
+    payload: dict,
+    *,
+    ollama_url: str | None = None,
+    openai_url: str | None = None,
+) -> Project:
+    """Turns the validated payload of /api/evaluate into a project.
+
+    The candidates always run on the local Ollama. The generation parameters
+    the pipeline uses today are written into the project, so a resumed run does
+    not depend on what the code says later.
+
+    Args:
+        payload (dict): judge, candidates, base_rationale, test_cases and an
+            optional judge_provider.
+        ollama_url (str, optional): The base URL of the local Ollama.
+        openai_url (str, optional): The base URL of the saved connection, for an
+            OpenAI judge. No key: the caller supplies it when the run starts.
+
+    Raises:
+        ProjectError: If a URL is not acceptable or the judge provider is unknown.
+    """
+    ollama_url = _base_url(ollama_url, None)
+    judge_kind = payload.get("judge_provider", JUDGE_OLLAMA)
+    if judge_kind not in _JUDGE_PROVIDERS:
+        raise ProjectError(f"unknown judge provider {judge_kind!r}.")
+    judge_provider, provider_kind = _JUDGE_PROVIDERS[judge_kind]
+
+    providers = [Provider("local", "ollama", ollama_url)]
+    if judge_provider != "local":
+        url = _base_url(openai_url, None) if judge_kind == JUDGE_OPENAI else ollama_url
+        if provider_kind == "openai_compat" and url is None:
+            raise ProjectError("the OpenAI judge needs a base URL.")
+        providers.append(Provider(judge_provider, provider_kind, url))
+
+    candidate_params = {"max_output_tokens": CANDIDATE_MAX_OUTPUT_TOKENS}
+    candidates = tuple(
+        Candidate(
+            id=f"c{index}",
+            provider="local",
+            model=model,
+            label=model,
+            params=dict(candidate_params),
+        )
+        for index, model in enumerate(
+            dict.fromkeys(name.strip() for name in payload["candidates"]), 1
+        )
+    )
+
+    questions = tuple(
+        Question(
+            id=f"q{index}",
+            question=case["question"].strip(),
+            tag=(case.get("tag") or "").strip() or f"Q{index}",
+            specific_rationale=(case.get("specific_rationale") or "").strip(),
+            reference=(case.get("reference") or "").strip() or None,
+        )
+        for index, case in enumerate(payload["test_cases"], 1)
+    )
+
+    return Project(
+        title="",
+        providers=tuple(providers),
+        params={},
+        judge=Judge(
+            id="judge",
+            provider=judge_provider,
+            model=payload["judge"].strip(),
+            params={
+                "temperature": 0,
+                "seed": JUDGE_SEED,
+                "context_length": JUDGE_NUM_CTX,
+                "max_output_tokens": JUDGE_NUM_PREDICT,
+            },
+        ),
+        candidates=candidates,
+        criteria=(payload.get("base_rationale") or "").strip(),
+        scoring=Scoring.default(),
+        questions=questions,
+        execution=Execution(),
+    )

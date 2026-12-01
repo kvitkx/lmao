@@ -5,7 +5,7 @@ from datetime import datetime
 
 from flask import Blueprint, Response, jsonify, request
 
-from core.checkpoint import RUN_COMPLETED, RUN_RUNNING, RUN_STOPPED
+from core.checkpoint import RUN_RUNNING, RUN_STOPPED
 from core.export import to_csv, to_markdown
 
 from .errors import ApiError
@@ -44,10 +44,9 @@ def _parse_task_id(task_id: str) -> tuple[str, str]:
     return tag_name, moment.strftime("%Y-%m-%d %H:%M")
 
 
-def _run_status(data: dict) -> str:
-    """The status of a saved run. A file that says "running" with no live task
-    belongs to a run whose server died: it counts as stopped."""
-    status = data.get("status", RUN_COMPLETED)
+def _run_status(status: str) -> str:
+    """The status of a saved run. A run that says "running" with no live task
+    belongs to a server that died: it counts as stopped."""
     return RUN_STOPPED if status == RUN_RUNNING else status
 
 
@@ -66,8 +65,8 @@ def get_history():
         # The run in progress is shown on the running screen, not in the archive.
         if svc.registry.is_running(task_id):
             continue
-        data = svc.runs.read(task_id)
-        if data is None:
+        info = svc.runs.summary(task_id)
+        if info is None:
             continue
 
         tag_name, timestamp = _parse_task_id(task_id)
@@ -76,11 +75,11 @@ def get_history():
                 "task_id": task_id,
                 "tag_name": svc.runs.title(task_id) or tag_name,
                 "timestamp": timestamp,
-                "models_tested": len(data["summary"]["models"]),
-                "questions_count": len(data["questions_results"]),
-                "judge_model": data["judge_model"],
-                "status": _run_status(data),
-                "progress": data.get("progress"),
+                "models_tested": info["models"],
+                "questions_count": info["questions"],
+                "judge_model": info["judge_model"],
+                "status": _run_status(info["status"]),
+                "progress": info["progress"],
             }
         )
 
@@ -171,7 +170,7 @@ def rename_run(task_id: str):
     title = " ".join(title.split())
     if len(title) > MAX_TITLE_LENGTH:
         raise ApiError(f"Field 'title' is too long (max {MAX_TITLE_LENGTH}).")
-    if svc.runs.read(task_id) is None:
+    if svc.runs.summary(task_id) is None:
         raise ApiError(NOT_FOUND, 404)
 
     svc.runs.set_title(task_id, title)

@@ -68,6 +68,10 @@ class Run:
         providers (Providers): The candidate and the judge provider of the run.
         finished (set[str]): Keys of the finished steps. A resumed run starts
             with the keys of the saved run.
+        store (Store): The store of the run: every result is saved there
+            before its step is reported. None in tests of the bare state.
+        project (Project): The definition of the run.
+        versions (dict): Server version by provider id, written on every call.
     """
 
     def __init__(
@@ -79,6 +83,9 @@ class Run:
         cancel: threading.Event | None = None,
         finished=(),
         on_step: Callable | None = None,
+        store=None,
+        project=None,
+        versions: dict | None = None,
     ):
         self.task_id = task_id
         self.callback = callback
@@ -87,6 +94,12 @@ class Run:
         self.cancel = cancel or threading.Event()
         self.finished = set(finished)
         self.on_step = on_step
+        self.store = store
+        self.project = project
+        self.versions = versions or {}
+        self.project_questions = (
+            {q.id: q for q in project.questions} if project is not None else {}
+        )
         self._lock = threading.Lock()
 
     @property

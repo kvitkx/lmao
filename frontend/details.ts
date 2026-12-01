@@ -6,6 +6,8 @@ import type {
     ApiResults,
     Entry,
     ModelStats,
+    Params,
+    ProviderInfo,
     Question,
     Thresholds,
 } from "../types/results.js";
@@ -532,44 +534,81 @@ const JUDGE_WHERE: Record<string, string> = {
     openai: "openai api",
 };
 
-function candidateParams(params: Record<string, number | boolean>): string {
-    const parts: string[] = [];
-    if (!("temperature" in params) && !("seed" in params)) {
-        parts.push("temperature and seed are model defaults");
-    }
-    for (const key of ["temperature", "seed", "num_ctx", "num_predict"]) {
-        if (key in params) parts.push(`${key} ${params[key]}`);
-    }
-    if (params.think === false) parts.push("thinking off");
-    return parts.join(" · ");
+const KIND_LABELS: Record<string, string> = {
+    ollama: "ollama",
+    ollama_cloud: "ollama cloud",
+    openai_compat: "openai-compatible api",
+};
+
+// What a provider is, in words: the engine and its version when the run found
+// them out, otherwise the kind the project declares.
+function backendText(provider: ProviderInfo): string {
+    const name = provider.runtime.name ?? KIND_LABELS[provider.kind] ?? provider.kind;
+    return provider.runtime.version ? `${name} ${provider.runtime.version}` : name;
 }
 
-function judgeParams(params: Record<string, number | boolean>): string {
-    return ["temperature", "seed", "num_ctx", "num_predict"]
-        .filter((key) => key in params)
+// 'backend ollama 0.21.0', or 'backends ollama 0.21.0 + openai-compatible api'.
+function backends(providers: ProviderInfo[]): string {
+    const names = [...new Set(providers.map(backendText))];
+    if (!names.length) return "";
+    return `${names.length === 1 ? "backend" : "backends"} ${names.join(" + ")}`;
+}
+
+// The known parameters first, in this order; every other key after them, so a
+// new parameter shows up here without an edit.
+const PARAM_ORDER = [
+    "temperature",
+    "seed",
+    "top_p",
+    "top_k",
+    "context_length",
+    "max_output_tokens",
+];
+
+function paramsText(params: Params): string {
+    const rank = (key: string) => {
+        const index = PARAM_ORDER.indexOf(key);
+        return index < 0 ? PARAM_ORDER.length : index;
+    };
+    return Object.keys(params)
+        .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
         .map((key) => `${key} ${params[key]}`)
         .join(" · ");
 }
 
-// Up to two lines: the facts of the run, and the generation parameters. A run
-// saved before the `run` block existed has only what the results themselves say.
+function candidateParams(candidates: Record<string, Params>): string {
+    const all = Object.values(candidates);
+    const texts = new Set(all.map(paramsText));
+    if (!texts.size) return "";
+    if (texts.size > 1) return "parameters differ between candidates";
+    const first = all[0];
+    const defaults =
+        !("temperature" in first) && !("seed" in first)
+            ? "temperature and seed are model defaults"
+            : "";
+    return [defaults, paramsText(first)].filter(Boolean).join(" · ");
+}
+
+// Up to two lines: the facts of the run, and the generation parameters the
+// project set.
 export function buildRunLines(data: ApiResults): string[] {
     const info = data.run;
     const candidates = data.summary?.models?.length ?? 0;
     const questions = data.questions_results?.length ?? 0;
     const parts: string[] = [];
 
-    if (info?.started_at) parts.push(`started ${stamp(info.started_at)}`);
+    if (info.started_at) parts.push(`started ${stamp(info.started_at)}`);
     if (data.finished_at) {
-        const sameDay = info?.started_at?.slice(0, 10) === data.finished_at.slice(0, 10);
+        const sameDay = info.started_at?.slice(0, 10) === data.finished_at.slice(0, 10);
         parts.push(`finished ${sameDay ? data.finished_at.slice(11, 16) : stamp(data.finished_at)}`);
     }
-    if (info?.started_at && data.finished_at) {
+    if (info.started_at && data.finished_at) {
         const took = (Date.parse(data.finished_at) - Date.parse(info.started_at)) / 1000;
         if (Number.isFinite(took) && took >= 0) parts.push(`took ${duration(took)}`);
     }
-    if (info?.ollama_version) parts.push(`ollama ${info.ollama_version}`);
-    if (info?.lmao_version) parts.push(`lmao v${info.lmao_version}`);
+    const backend = backends(info.providers ?? []);
+    if (backend) parts.push(backend);
+    if (info.lmao_version) parts.push(`lmao v${info.lmao_version}`);
     if (data.judge_model) {
         const where = JUDGE_WHERE[data.judge_provider] ?? (data.mode === "cloud" ? "cloud" : "local");
         parts.push(`judge ${data.judge_model} (${where})`);
@@ -579,10 +618,12 @@ export function buildRunLines(data: ApiResults): string[] {
     parts.push(plural(totalSteps(questions, candidates), "step"));
 
     const lines = [parts.join(" · ")];
-    if (info) {
-        lines.push(
-            `candidates: ${candidateParams(info.candidate_params)} | judge: ${judgeParams(info.judge_params)}`,
-        );
-    }
+    const candidateText = candidateParams(data.settings.candidates);
+    const judgeText = paramsText(data.settings.judge);
+    const settings = [
+        candidateText && `candidates: ${candidateText}`,
+        judgeText && `judge: ${judgeText}`,
+    ].filter(Boolean);
+    if (settings.length) lines.push(settings.join(" | "));
     return lines;
 }

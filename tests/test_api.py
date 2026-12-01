@@ -18,10 +18,11 @@ import pytest
 
 from api import evaluation
 from api.validation import sanitize_tag
-from core.checkpoint import SCHEMA_VERSION
 from core.openai_client import OpenAIClient
+from core.project import build_project
 from core.prompts import GRADE_SCHEMA
 from core.provider import Providers
+from core.store import KIND_ANSWER, CallRecord
 
 
 def _write_json(path, data):
@@ -36,22 +37,6 @@ def _parse_sse(response):
         for line in body.splitlines()
         if line.startswith("data: ")
     ]
-
-
-def _run(judge="judge-model", models=("m1", "m2"), questions=2):
-    """The parts of a current-schema evaluation_results.json the API reads."""
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "judge_model": judge,
-        "questions_results": [
-            {"id": f"q{number}", "results": []} for number in range(1, questions + 1)
-        ],
-        "summary": {
-            "models": [{"model": model} for model in models],
-            "recommendation": {},
-            "text": "",
-        },
-    }
 
 
 def _payload(**overrides):
@@ -151,15 +136,19 @@ def test_publish_ignores_unknown_task(registry):
 
 def test_run_task_runs_the_pipeline(services):
     with patch.object(services.pipeline, "run_evaluation") as run_evaluation:
-        evaluation.run_task(services, "t", {"judge": "j"}, "provider")
+        evaluation.run_task(services, "t", "project", "provider")
 
     run_evaluation.assert_called_once_with(
-        "t",
-        {"judge": "j"},
-        services.registry.publish,
-        "provider",
-        saved=None,
-        cancel=None,
+        "t", "project", services.registry.publish, "provider", cancel=None
+    )
+
+
+def test_run_task_without_a_project_resumes_the_saved_run(services):
+    with patch.object(services.pipeline, "resume_evaluation") as resume_evaluation:
+        evaluation.run_task(services, "t", None, "provider")
+
+    resume_evaluation.assert_called_once_with(
+        "t", services.registry.publish, "provider", cancel=None
     )
 
 
@@ -173,7 +162,7 @@ def test_run_task_reports_a_crash_to_the_stream(services, registry):
 
     [event] = registry.get("t").events
     assert event["type"] == "error"
-    assert "boom" in event["message"]
+    assert event["message"] == "Evaluation failed: RuntimeError."
     assert registry.get("t").status == "error"
 
 
@@ -275,7 +264,7 @@ def test_evaluate_starts_background_task(
         evaluation.run_task,
         services,
         task_id,
-        payload,
+        build_project(payload, ollama_url=services.ollama.base_url),
         Providers(services.ollama, services.ollama),
     )
 
@@ -309,8 +298,12 @@ def test_evaluate_gives_an_openai_judge_its_saved_connection(client, services, s
         response = client.post("/api/evaluate", json=payload)
 
     assert response.status_code == 202
-    task_id, sent, providers = spawn.call_args.args[2:]
-    assert (task_id, sent) == (response.get_json()["task_id"], payload)
+    task_id, project, providers = spawn.call_args.args[2:]
+    assert task_id == response.get_json()["task_id"]
+    assert (project.judge.provider, project.judge.model) == ("openai", "gpt-4.1-mini")
+    assert project.provider("openai").kind == "openai_compat"
+    assert project.provider("openai").base_url == "https://api.example.com/v1"
+    assert project.provider("openai").auth_env is None
     assert providers.candidate is services.ollama
     judge_provider = providers.judge
     assert isinstance(judge_provider, OpenAIClient)
@@ -698,10 +691,13 @@ def test_history_is_empty_without_history_directory(client):
     assert response.get_json() == []
 
 
-def test_history_lists_run_metadata(client):
-    _write_json(
-        Path("data/history/run_python_test_20260101_120000/evaluation_results.json"),
-        _run(),
+def test_history_lists_run_metadata(client, make_run):
+    make_run(
+        "run_python_test_20260101_120000",
+        judge="judge-model",
+        models=("m1", "m2"),
+        questions=2,
+        status="completed",
     )
 
     response = client.get("/api/history")
@@ -715,14 +711,14 @@ def test_history_lists_run_metadata(client):
             "questions_count": 2,
             "judge_model": "judge-model",
             "status": "completed",
-            "progress": None,
+            "progress": {"done": 0, "total": 11},
         }
     ]
 
 
-def test_history_is_sorted_newest_first(client):
+def test_history_is_sorted_newest_first(client, make_run):
     for task_id in ("run_a_20260101_000000", "run_a_20260102_000000"):
-        _write_json(Path("data/history") / task_id / "evaluation_results.json", _run())
+        make_run(task_id)
 
     response = client.get("/api/history")
 
@@ -732,11 +728,9 @@ def test_history_is_sorted_newest_first(client):
     ]
 
 
-def test_history_copes_with_oddly_named_runs(client):
-    _write_json(Path("data/history/weird/evaluation_results.json"), _run())
-    _write_json(
-        Path("data/history/run_x_notadate_nottime/evaluation_results.json"), _run()
-    )
+def test_history_copes_with_oddly_named_runs(client, make_run):
+    make_run("run_x_notadate_nottime")
+    _write_json(Path("data/history/weird/evaluation_results.json"), {})
 
     runs = {run["task_id"]: run for run in client.get("/api/history").get_json()}
 
@@ -745,18 +739,15 @@ def test_history_copes_with_oddly_named_runs(client):
     assert runs["run_x_notadate_nottime"]["timestamp"] == "notadate nottime"
 
 
-def test_history_skips_legacy_corrupted_and_incomplete_entries(client):
+def test_history_skips_old_corrupted_and_incomplete_entries(client):
     _write_json(
         Path("data/history/run_old_20260101_000000/evaluation_results.json"),
         {"questions_results": []},
     )
-    _write_json(
-        Path("data/history/run_v1_20260101_000000/evaluation_results.json"),
-        {**_run(), "schema_version": 2},
-    )
-    broken = Path("data/history/run_broken_20260101_000000/evaluation_results.json")
+    broken = Path("data/history/run_broken_20260101_000000/run.sqlite")
     broken.parent.mkdir(parents=True)
-    broken.write_text("{not json", encoding="utf-8")
+    broken.write_bytes(b"this is not a database" * 50)
+    (broken.parent / "project.jsonl").write_text("{}", encoding="utf-8")
     Path("data/history/run_empty_20260101_000000").mkdir()
     Path("data/history/readme.txt").write_text("not a run", encoding="utf-8")
 
@@ -783,36 +774,21 @@ def test_results_returns_404_when_run_is_missing(client):
     assert response.get_json() == {"error": "Results not found or not ready"}
 
 
-def test_results_returns_the_run_with_metrics(client):
+def test_results_returns_the_run_with_its_metrics(client, make_run):
     task_id = "run_x_20260101_000000"
-    run_dir = Path("data/history") / task_id
-    data = _run()
-    _write_json(run_dir / "evaluation_results.json", data)
-    _write_json(
-        run_dir / "technical_metrics.json",
-        {"task_id": task_id, "metrics": {"m1": {"tokens_per_second": 10.0}}},
-    )
+    store = make_run(task_id, models=("m1",))
 
     response = client.get(f"/api/results/{task_id}")
 
     assert response.status_code == 200
-    assert response.get_json() == {
-        **data,
-        "metrics": {"m1": {"tokens_per_second": 10.0}},
-    }
+    body = response.get_json()
+    assert body == json.loads(json.dumps(store.snapshot()))
+    assert "finished_steps" not in body
+    assert body["candidates"] == ["m1"]
+    assert body["metrics"]["m1"]["tokens_generated"] == 0
 
 
-def test_results_work_without_technical_metrics(client):
-    task_id = "run_x_20260101_000000"
-    _write_json(Path("data/history") / task_id / "evaluation_results.json", _run())
-
-    response = client.get(f"/api/results/{task_id}")
-
-    assert response.status_code == 200
-    assert response.get_json()["metrics"] == {}
-
-
-def test_results_hide_legacy_runs(client):
+def test_results_hide_old_runs(client):
     task_id = "run_x_20260101_000000"
     _write_json(
         Path("data/history") / task_id / "evaluation_results.json",
@@ -827,29 +803,41 @@ def test_results_hide_legacy_runs(client):
 # --- /api/results/<id>/export -----------------------------------------------
 
 
-def _save_run(task_id="run_x_20260101_000000"):
-    run = _run()
-    # The pipeline always writes these two next to the fields _run() has.
-    run["task_id"] = task_id
-    run["mode"] = "local"
-    run["questions_results"][0]["tag"] = "=SUM(1+1)"
-    run["questions_results"][0]["results"] = [
-        {
-            "model_name": "m1",
-            "answer": "4",
-            "status": "ok",
-            "category": "perfect",
-            "score": 95,
-            "tps": 10.0,
-            "cps": 50.0,
-            "time_sec": 1.0,
-        }
-    ]
-    run_dir = Path("data/history") / task_id
-    _write_json(run_dir / "evaluation_results.json", run)
-    _write_json(
-        run_dir / "technical_metrics.json",
-        {"task_id": task_id, "metrics": {"m1": {"tokens_per_second": 10.0}}},
+def _save_run(make_run, task_id="run_x_20260101_000000"):
+    store = make_run(task_id, models=("m1",), questions=1, tag="=SUM(1+1)")
+    store.add_reference("q1", "Four.", "provided")
+    call_id = store.add_call(
+        KIND_ANSWER,
+        CallRecord(
+            "local",
+            "m1",
+            load_sec=0.0,
+            eval_sec=0.02,
+            total_sec=1.0,
+            prompt_tokens=10,
+            output_tokens=20,
+            tokens_per_second=10.0,
+        ),
+    )
+    answer_id = store.add_answer(
+        "q1",
+        "c1",
+        status="ok",
+        text="4",
+        done_reason="stop",
+        error=None,
+        truncated=False,
+        call_id=call_id,
+        input_sha256="x",
+    )
+    store.add_grade(
+        answer_id,
+        status="ok",
+        category="perfect",
+        score=95,
+        comment="fine",
+        error=None,
+        call_id=None,
     )
     return task_id
 
@@ -862,8 +850,8 @@ def _save_run(task_id="run_x_20260101_000000"):
         ("md", "text/markdown"),
     ],
 )
-def test_export_sends_an_attachment(client, fmt, mimetype):
-    task_id = _save_run()
+def test_export_sends_an_attachment(client, make_run, fmt, mimetype):
+    task_id = _save_run(make_run)
 
     response = client.get(f"/api/results/{task_id}/export?format={fmt}")
 
@@ -875,8 +863,8 @@ def test_export_sends_an_attachment(client, fmt, mimetype):
     assert response.headers["X-Content-Type-Options"] == "nosniff"
 
 
-def test_export_json_matches_the_results_endpoint(client):
-    task_id = _save_run()
+def test_export_json_matches_the_results_endpoint(client, make_run):
+    task_id = _save_run(make_run)
 
     exported = client.get(f"/api/results/{task_id}/export?format=json")
     results = client.get(f"/api/results/{task_id}")
@@ -884,8 +872,8 @@ def test_export_json_matches_the_results_endpoint(client):
     assert exported.get_json() == results.get_json()
 
 
-def test_export_csv_has_one_row_per_answer_and_defuses_formulas(client):
-    task_id = _save_run()
+def test_export_csv_has_one_row_per_answer_and_defuses_formulas(client, make_run):
+    task_id = _save_run(make_run)
 
     body = client.get(f"/api/results/{task_id}/export?format=csv").get_data(
         as_text=True
@@ -895,12 +883,12 @@ def test_export_csv_has_one_row_per_answer_and_defuses_formulas(client):
     assert lines[0] == (
         "question,tag,model,score,category,status,tps,cps,time_sec,tokens,chars"
     )
-    assert lines[1] == "q1,'=SUM(1+1),m1,95,perfect,ok,10.0,50.0,1.0,,"
+    assert lines[1] == "q1,'=SUM(1+1),m1,95,perfect,ok,10.0,50.0,1.0,20,1"
     assert len(lines) == 2
 
 
-def test_export_markdown_contains_the_report(client):
-    task_id = _save_run()
+def test_export_markdown_contains_the_report(client, make_run):
+    task_id = _save_run(make_run)
 
     body = client.get(f"/api/results/{task_id}/export?format=md").get_data(as_text=True)
 
@@ -909,8 +897,8 @@ def test_export_markdown_contains_the_report(client):
 
 
 @pytest.mark.parametrize("query", ["", "?format=", "?format=xml", "?format=CSV"])
-def test_export_rejects_a_missing_or_unknown_format(client, query):
-    task_id = _save_run()
+def test_export_rejects_a_missing_or_unknown_format(client, make_run, query):
+    task_id = _save_run(make_run)
 
     response = client.get(f"/api/results/{task_id}/export{query}")
 
@@ -925,7 +913,7 @@ def test_export_rejects_unsafe_task_id(client):
     assert response.get_json() == {"error": "Invalid task_id"}
 
 
-def test_export_returns_404_for_missing_and_legacy_runs(client):
+def test_export_returns_404_for_missing_and_old_runs(client):
     task_id = "run_old_20260101_000000"
     _write_json(
         Path("data/history") / task_id / "evaluation_results.json",
@@ -933,11 +921,11 @@ def test_export_returns_404_for_missing_and_legacy_runs(client):
     )
 
     missing = client.get("/api/results/run_x_20260101_000000/export?format=csv")
-    legacy = client.get(f"/api/results/{task_id}/export?format=csv")
+    old = client.get(f"/api/results/{task_id}/export?format=csv")
 
     assert missing.status_code == 404
-    assert legacy.status_code == 404
-    assert legacy.get_json() == {"error": "Results not found or not ready"}
+    assert old.status_code == 404
+    assert old.get_json() == {"error": "Results not found or not ready"}
 
 
 # --- stop and resume --------------------------------------------------------
@@ -945,39 +933,10 @@ def test_export_returns_404_for_missing_and_legacy_runs(client):
 RESUME_ID = "run_x_20260101_000000"
 
 
-def _partial_run(status="stopped"):
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "task_id": RESUME_ID,
-        "judge_model": "j",
-        "judge_provider": "ollama",
-        "mode": "local",
-        "judge_is_candidate": False,
-        "status": status,
-        "progress": {"done": 1, "total": 4},
-        "finished_steps": ["reference:j:q1"],
-        "candidates": ["m"],
-        "base_rationale": "",
-        "finished_at": None,
-        "questions_results": [
-            {
-                "id": "q1",
-                "tag": "t",
-                "question": "Q",
-                "specific_rationale": "",
-                "reference": {"text": "R", "source": "generated"},
-                "no_reference": False,
-                "results": [],
-            }
-        ],
-        "summary": {"models": [{"model": "m"}], "recommendation": {}, "text": ""},
-    }
-
-
-def _save_partial(status="stopped"):
-    data = _partial_run(status)
-    _write_json(Path("data/history") / RESUME_ID / "evaluation_results.json", data)
-    return data
+def _save_partial(make_run, status="stopped", **kwargs):
+    store = make_run(RESUME_ID, status=status, **kwargs)
+    store.add_reference("q1", "R", "generated")
+    return store
 
 
 def test_cancel_sets_the_flag_and_announces_it(client, registry):
@@ -1043,9 +1002,9 @@ def test_evaluate_is_refused_while_another_run_is_in_progress(
 
 
 def test_resume_starts_a_thread_with_the_saved_run(
-    client, services, registry, installed_models, spawn
+    client, services, registry, installed_models, spawn, make_run
 ):
-    saved = _save_partial()
+    _save_partial(make_run)
 
     response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
 
@@ -1061,23 +1020,22 @@ def test_resume_starts_a_thread_with_the_saved_run(
         RESUME_ID,
         None,
         Providers(services.ollama, services.ollama),
-        saved,
     )
 
 
 @pytest.mark.parametrize("status", ["stopped", "error", "running"])
 def test_resume_accepts_every_unfinished_status(
-    client, installed_models, spawn, status
+    client, installed_models, spawn, make_run, status
 ):
-    _save_partial(status)
+    _save_partial(make_run, status)
 
     response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
 
     assert response.status_code == 202
 
 
-def test_resume_a_complete_run_is_409(client, installed_models):
-    _save_partial("completed")
+def test_resume_a_complete_run_is_409(client, installed_models, make_run):
+    _save_partial(make_run, "completed")
 
     response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
 
@@ -1086,9 +1044,9 @@ def test_resume_a_complete_run_is_409(client, installed_models):
 
 
 def test_resume_is_refused_while_another_run_is_in_progress(
-    client, registry, installed_models
+    client, registry, installed_models, make_run
 ):
-    _save_partial()
+    _save_partial(make_run)
     registry.add("live")
 
     response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
@@ -1108,8 +1066,10 @@ def test_resume_rejects_unknown_and_unsafe_ids(client):
     assert unsafe.get_json() == {"error": "Invalid task_id"}
 
 
-def test_resume_checks_that_the_models_are_still_installed(client, services, registry):
-    _save_partial()
+def test_resume_checks_that_the_models_are_still_installed(
+    client, services, registry, make_run
+):
+    _save_partial(make_run)
 
     with patch.object(services.ollama, "get_models", return_value=["j"]):
         response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
@@ -1119,10 +1079,8 @@ def test_resume_checks_that_the_models_are_still_installed(client, services, reg
     assert registry.get(RESUME_ID) is None
 
 
-def test_resume_of_an_openai_judge_needs_the_saved_connection(client):
-    data = _partial_run()
-    data["judge_provider"] = "openai"
-    _write_json(Path("data/history") / RESUME_ID / "evaluation_results.json", data)
+def test_resume_of_an_openai_judge_needs_the_saved_connection(client, make_run):
+    _save_partial(make_run, judge_provider="openai")
 
     response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
 
@@ -1132,21 +1090,19 @@ def test_resume_of_an_openai_judge_needs_the_saved_connection(client):
     }
 
 
-def test_history_marks_a_dead_run_as_stopped_and_hides_a_live_one(client, registry):
-    dead = {**_run(), "status": "running", "progress": {"done": 2, "total": 9}}
-    live = {**_run(), "status": "running"}
-    _write_json(
-        Path("data/history/run_a_20260101_000000/evaluation_results.json"), dead
-    )
-    _write_json(
-        Path("data/history/run_b_20260102_000000/evaluation_results.json"), live
-    )
+def test_history_marks_a_dead_run_as_stopped_and_hides_a_live_one(
+    client, registry, make_run
+):
+    dead = make_run("run_a_20260101_000000", questions=2)
+    dead.add_reference("q1", "R", "provided")
+    dead.add_reference("q2", "R", "provided")
+    make_run("run_b_20260102_000000")
     registry.add("run_b_20260102_000000")
 
     runs = client.get("/api/history").get_json()
 
     assert [(r["task_id"], r["status"], r["progress"]) for r in runs] == [
-        ("run_a_20260101_000000", "stopped", {"done": 2, "total": 9})
+        ("run_a_20260101_000000", "stopped", {"done": 2, "total": 7})
     ]
 
 
@@ -1219,8 +1175,8 @@ def test_run_path_stays_inside_the_history_directory(services):
 # --- delete and rename ------------------------------------------------------
 
 
-def test_delete_removes_the_run_folder(client):
-    task_id = _save_run()
+def test_delete_removes_the_run_folder(client, make_run):
+    task_id = _save_run(make_run)
 
     response = client.delete(f"/api/results/{task_id}")
 
@@ -1230,8 +1186,8 @@ def test_delete_removes_the_run_folder(client):
     assert client.get("/api/history").get_json() == []
 
 
-def test_delete_refuses_a_run_in_progress(client, registry):
-    task_id = _save_run()
+def test_delete_refuses_a_run_in_progress(client, registry, make_run):
+    task_id = _save_run(make_run)
     registry.add(task_id)
 
     response = client.delete(f"/api/results/{task_id}")
@@ -1247,8 +1203,8 @@ def test_delete_rejects_unknown_and_unsafe_ids(client):
     assert unsafe.get_json() == {"error": "Invalid task_id"}
 
 
-def test_delete_works_for_a_stopped_run(client):
-    _save_partial()
+def test_delete_works_for_a_stopped_run(client, make_run):
+    _save_partial(make_run)
 
     response = client.delete(f"/api/results/{RESUME_ID}")
 
@@ -1256,8 +1212,8 @@ def test_delete_works_for_a_stopped_run(client):
     assert not Path("data/history", RESUME_ID).exists()
 
 
-def test_rename_sets_the_title_shown_in_the_archive(client):
-    task_id = _save_run()
+def test_rename_sets_the_title_shown_in_the_archive(client, make_run):
+    task_id = _save_run(make_run)
 
     response = client.put(f"/api/results/{task_id}/title", json={"title": "  my  run "})
 
@@ -1267,8 +1223,8 @@ def test_rename_sets_the_title_shown_in_the_archive(client):
     assert run["tag_name"] == "my run"
 
 
-def test_an_empty_title_restores_the_default_name(client):
-    task_id = _save_run()
+def test_an_empty_title_restores_the_default_name(client, make_run):
+    task_id = _save_run(make_run)
     client.put(f"/api/results/{task_id}/title", json={"title": "mine"})
 
     response = client.put(f"/api/results/{task_id}/title", json={"title": " "})
@@ -1279,8 +1235,8 @@ def test_an_empty_title_restores_the_default_name(client):
 
 
 @pytest.mark.parametrize("body", [{}, {"title": 5}, {"title": "x" * 81}, [1]])
-def test_rename_rejects_a_bad_title(client, body):
-    task_id = _save_run()
+def test_rename_rejects_a_bad_title(client, make_run, body):
+    task_id = _save_run(make_run)
 
     response = client.put(f"/api/results/{task_id}/title", json=body)
 

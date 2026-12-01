@@ -21,6 +21,7 @@ from core.scoring import (
     STATUS_TRUNCATED,
     recommend,
     summarize_model,
+    summarize_questions,
     thresholds,
 )
 
@@ -345,3 +346,62 @@ def test_a_run_with_nothing_graded_yet_recommends_nothing():
 
     assert stats[0]["n"] == 0
     assert recommend(stats)["rule"] == RULE_NONE_GRADED
+
+
+# --- limits of a project ----------------------------------------------------
+
+
+def test_custom_limits_move_the_buckets():
+    limits = {**thresholds(), "pass_min_score": 90, "critical_below": 50}
+
+    result = summarize_model("m", _scored(95, 80, 60, 40), limits=limits)
+
+    assert result["pass_rate"] == 0.25
+    assert (result["fails"], result["critical_fails"]) == (2, 1)
+
+
+def test_a_truncated_answer_is_capped_below_a_custom_pass_score():
+    limits = {**thresholds(), "pass_min_score": 90}
+
+    result = summarize_model(
+        "m", [_entry(status=STATUS_TRUNCATED, score=95)], limits=limits
+    )
+
+    assert result["median"] == 89
+    assert result["pass_rate"] == 0.0
+
+
+def test_recommend_uses_the_custom_pass_rate_and_question_count():
+    models = [_stats("a", n=3, pass_rate=0.5)]
+    limits = {**thresholds(), "pass_rate": 0.4, "min_questions": 3}
+
+    result = recommend(models, limits)
+
+    assert result["rule"] == RULE_FASTEST_ABOVE_THRESHOLD
+    assert result["confidence"] == CONFIDENCE_HIGH
+    assert recommend(models)["rule"] == RULE_HIGHEST_MEDIAN
+
+
+def test_summarize_questions_groups_the_entries_of_every_label():
+    questions = [
+        {
+            "no_reference": False,
+            "results": [
+                {**_entry(score=90), "model_name": "a"},
+                {**_entry(score=50), "model_name": "b"},
+            ],
+        },
+        {
+            "no_reference": False,
+            "results": [{**_entry(score=70), "model_name": "a"}],
+        },
+    ]
+    footprints = {"a": {"size_bytes": 2_000_000_000}, "b": {}, "c": {}}
+
+    result = summarize_questions(questions, ["a", "b", "c"], footprints)
+
+    assert [m["model"] for m in result] == ["a", "b", "c"]
+    assert (result[0]["n"], result[0]["mean"]) == (2, 80.0)
+    assert result[0]["score_per_gb"] == 40.0
+    assert result[1]["n"] == 1
+    assert result[2]["n"] == 0

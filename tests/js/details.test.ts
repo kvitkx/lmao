@@ -290,6 +290,8 @@ test("hardest questions: a truncated answer cannot pass, and the list is cut", (
     assert.equal(details.buildHardest(many, same, ranks, THRESHOLDS, 2).length, 2);
 });
 
+const LOCAL = { id: "local", kind: "ollama", runtime: { name: "ollama", version: "0.21.0" } };
+
 function runData(extra: Record<string, unknown> = {}): any {
     return {
         judge_model: "j",
@@ -297,7 +299,6 @@ function runData(extra: Record<string, unknown> = {}): any {
         mode: "local",
         status: "completed",
         progress: { done: 16, total: 16 },
-        finished_steps: [],
         candidates: ["a", "b"],
         base_rationale: "",
         finished_at: "2026-10-31T20:09:00",
@@ -306,9 +307,11 @@ function runData(extra: Record<string, unknown> = {}): any {
         run: {
             started_at: "2026-10-31T17:42:00",
             lmao_version: "2.4.0",
-            ollama_version: "0.21.0",
-            candidate_params: { think: false, num_predict: 1000 },
-            judge_params: { temperature: 0, seed: 42, num_ctx: 8192, num_predict: 1000 },
+            providers: [LOCAL],
+        },
+        settings: {
+            judge: { temperature: 0, seed: 42, context_length: 8192, max_output_tokens: 1000 },
+            candidates: { a: { max_output_tokens: 1000 }, b: { max_output_tokens: 1000 } },
         },
         ...extra,
     };
@@ -316,16 +319,8 @@ function runData(extra: Record<string, unknown> = {}): any {
 
 test("buildRunLines: the facts of the run and its generation parameters", () => {
     assert.deepEqual(details.buildRunLines(runData()), [
-        "started 2026-10-31 17:42 · finished 20:09 · took 2 h 27 min · ollama 0.21.0 · lmao v2.4.0 · judge j (local) · 2 candidates · 3 questions · 16 steps",
-        "candidates: temperature and seed are model defaults · num_predict 1000 · thinking off | judge: temperature 0 · seed 42 · num_ctx 8192 · num_predict 1000",
-    ]);
-});
-
-test("buildRunLines: a run without the run block has one shorter line", () => {
-    const lines = details.buildRunLines(runData({ run: undefined }));
-
-    assert.deepEqual(lines, [
-        "finished 2026-10-31 20:09 · judge j (local) · 2 candidates · 3 questions · 16 steps",
+        "started 2026-10-31 17:42 · finished 20:09 · took 2 h 27 min · backend ollama 0.21.0 · lmao v2.4.0 · judge j (local) · 2 candidates · 3 questions · 16 steps",
+        "candidates: temperature and seed are model defaults · max_output_tokens 1000 | judge: temperature 0 · seed 42 · context_length 8192 · max_output_tokens 1000",
     ]);
 });
 
@@ -342,6 +337,55 @@ test("buildRunLines: judge places, singular nouns and short durations", () => {
     assert.ok(line.includes("took 45 s"));
     assert.ok(line.includes("judge j (openai api)"));
     assert.ok(line.endsWith("1 candidate · 1 question · 4 steps"));
+});
+
+test("buildRunLines names the backend of every provider, once", () => {
+    const run = (providers: unknown[]) => ({ started_at: "2026-10-31T17:42:00", lmao_version: null, providers });
+    const text = (providers: unknown[]) => details.buildRunLines(runData({ run: run(providers) }))[0];
+
+    // an openai-compatible judge reports no engine: the declared kind is named
+    assert.ok(
+        text([LOCAL, { id: "openai", kind: "openai_compat", runtime: { name: null, version: null } }]).includes(
+            "backends ollama 0.21.0 + openai-compatible api",
+        ),
+    );
+    // the same engine behind two providers is one backend
+    assert.ok(
+        text([LOCAL, { id: "ollama-cloud", kind: "ollama_cloud", runtime: { name: "ollama", version: "0.21.0" } }]).includes(
+            "backend ollama 0.21.0 ·",
+        ),
+    );
+    // no version: just the engine
+    assert.ok(text([{ id: "local", kind: "ollama", runtime: { name: "ollama", version: null } }]).includes("backend ollama ·"));
+    assert.ok(!text([]).includes("backend"));
+});
+
+test("buildRunLines lists every parameter, the known ones first", () => {
+    const data = runData({
+        settings: {
+            judge: { top_k: 40, min_p: 0.05, temperature: 0 },
+            candidates: { a: { temperature: 0.2, seed: 7 }, b: { temperature: 0.2, seed: 7 } },
+        },
+    });
+
+    assert.equal(
+        details.buildRunLines(data)[1],
+        "candidates: temperature 0.2 · seed 7 | judge: temperature 0 · top_k 40 · min_p 0.05",
+    );
+});
+
+test("buildRunLines: candidates with different parameters are said to differ", () => {
+    const data = runData({
+        settings: {
+            judge: { temperature: 0 },
+            candidates: { a: { max_output_tokens: 1000 }, b: { max_output_tokens: 2000, top_k: 40 } },
+        },
+    });
+
+    assert.equal(
+        details.buildRunLines(data)[1],
+        "candidates: parameters differ between candidates | judge: temperature 0",
+    );
 });
 
 test("disk size: GB on disk, lower is better, a cloud model is a dash", () => {

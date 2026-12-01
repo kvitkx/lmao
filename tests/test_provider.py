@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from core.ollama_client import OllamaClient
-from core.provider import Provider
+from core.provider import Provider, generate_options
 
 
 class _Minimal(Provider):
@@ -69,3 +69,28 @@ def test_default_streaming_does_not_call_the_model_once_cancelled():
     result = _Minimal().generate_stream("m", "hi", cancel=cancel)
 
     assert result == {"success": False, "cancelled": True, "error": "Cancelled."}
+
+
+def test_neutral_parameters_become_the_option_names_of_generate():
+    params = {
+        "max_output_tokens": 5,
+        "context_length": 9,
+        "temperature": 0,
+        "seed": 1,
+        "top_p": 0.5,
+        "top_k": 3,
+    }
+
+    assert generate_options(params) == {
+        "num_predict": 5,
+        "num_ctx": 9,
+        "temperature": 0,
+        "seed": 1,
+        "top_p": 0.5,
+        "top_k": 3,
+    }
+
+
+def test_only_a_local_ollama_names_its_runtime():
+    assert OllamaClient().runtime_name == "ollama"
+    assert _Minimal().runtime_name is None

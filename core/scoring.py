@@ -60,7 +60,10 @@ def _mean(values: list, digits: int):
 
 
 def summarize_model(
-    model: str, entries: list[dict], footprint: dict | None = None
+    model: str,
+    entries: list[dict],
+    footprint: dict | None = None,
+    limits: dict | None = None,
 ) -> dict:
     """Aggregates the answers of one model.
 
@@ -73,6 +76,8 @@ def summarize_model(
             chars (generated tokens and length of the cleaned answer).
         footprint (dict, optional): size_bytes (on disk), memory_bytes and
             vram_bytes (while loaded). Missing values stay None.
+        limits (dict, optional): Pass and critical limits in the form of
+            `thresholds()`. Defaults to the constants of this module.
 
     Returns:
         dict: model, n (answers counted in the score), mean, median,
@@ -82,6 +87,9 @@ def summarize_model(
             passed answer), score_per_gb, size_bytes, memory_bytes and
             vram_bytes.
     """
+    limits = limits or thresholds()
+    pass_min = limits["pass_min_score"]
+    critical = limits["critical_below"]
     scores = []
     errors = judge_errors = n_no_reference = 0
 
@@ -98,13 +106,13 @@ def summarize_model(
         elif entry["no_reference"]:
             n_no_reference += 1
         elif status == STATUS_TRUNCATED:
-            scores.append(min(entry["score"], PASS_MIN_SCORE - 1))
+            scores.append(min(entry["score"], pass_min - 1))
         else:
             scores.append(entry["score"])
 
     answered = [e for e in entries if e["status"] != STATUS_GENERATION_ERROR]
     n = len(scores)
-    passed = sum(1 for score in scores if score >= PASS_MIN_SCORE)
+    passed = sum(1 for score in scores if score >= pass_min)
     mean = _mean(scores, 1)
 
     footprint = footprint or {}
@@ -118,8 +126,8 @@ def summarize_model(
         "mean": mean,
         "median": _median(scores, 1),
         "pass_rate": round(passed / n, 2) if n else None,
-        "fails": sum(1 for s in scores if CRITICAL_BELOW <= s < PASS_MIN_SCORE),
-        "critical_fails": sum(1 for s in scores if s < CRITICAL_BELOW),
+        "fails": sum(1 for s in scores if critical <= s < pass_min),
+        "critical_fails": sum(1 for s in scores if s < critical),
         "errors": errors,
         "judge_errors": judge_errors,
         "n_no_reference": n_no_reference,
@@ -139,15 +147,18 @@ def summarize_model(
     }
 
 
-def recommend(models: list[dict]) -> dict:
+def recommend(models: list[dict], limits: dict | None = None) -> dict:
     """Picks the model to recommend.
 
     Args:
         models (list[dict]): Results of `summarize_model` for every model.
+        limits (dict, optional): As in `summarize_model`; `pass_rate` and
+            `min_questions` are used here.
 
     Returns:
         dict: model (or None), rule and confidence.
     """
+    limits = limits or thresholds()
     graded = [m for m in models if m["n"] > 0]
     if not graded:
         return {
@@ -156,7 +167,7 @@ def recommend(models: list[dict]) -> dict:
             "confidence": CONFIDENCE_LOW,
         }
 
-    qualified = [m for m in graded if m["pass_rate"] >= PASS_RATE_THRESHOLD]
+    qualified = [m for m in graded if m["pass_rate"] >= limits["pass_rate"]]
     if qualified:
         rule = RULE_FASTEST_ABOVE_THRESHOLD
         best = min(
@@ -176,5 +187,47 @@ def recommend(models: list[dict]) -> dict:
             key=lambda m: (-m["median"], -m["pass_rate"], m["model"]),
         )
 
-    confidence = CONFIDENCE_LOW if best["n"] < MIN_QUESTIONS else CONFIDENCE_HIGH
+    confidence = (
+        CONFIDENCE_LOW if best["n"] < limits["min_questions"] else CONFIDENCE_HIGH
+    )
     return {"model": best["model"], "rule": rule, "confidence": confidence}
+
+
+def summarize_questions(
+    questions: list,
+    labels: list,
+    footprints: dict,
+    limits: dict | None = None,
+) -> list[dict]:
+    """Per-model aggregates of the entries of a run's questions.
+
+    Args:
+        questions (list): Question dicts with `no_reference` and `results`, the
+            entries of which carry model_name, status, score, tps, cps,
+            time_sec, tokens and chars.
+        labels (list): The models to summarize, in the order of the result.
+        footprints (dict): Label to footprint (see `summarize_model`).
+        limits (dict, optional): As in `summarize_model`.
+
+    Returns:
+        list[dict]: One `summarize_model` result per label.
+    """
+    entries = {label: [] for label in labels}
+    for question in questions:
+        for entry in question["results"]:
+            entries[entry["model_name"]].append(
+                {
+                    "status": entry["status"],
+                    "score": entry["score"],
+                    "no_reference": question["no_reference"],
+                    "tps": entry["tps"],
+                    "cps": entry["cps"],
+                    "time_sec": entry["time_sec"],
+                    "tokens": entry["tokens"],
+                    "chars": entry["chars"],
+                }
+            )
+    return [
+        summarize_model(label, entries[label], footprints[label], limits)
+        for label in labels
+    ]

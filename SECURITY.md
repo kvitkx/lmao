@@ -21,7 +21,7 @@ lmao is a local tool for one trusted user. It has no authentication: anyone who 
 - **Ollama cloud judge (off by default):** questions, criteria, reference answers and all candidate answers are sent to Ollama's cloud service. Do not use it with confidential data.
 - **OpenAI-compatible judge (off by default):** the same data goes to the API you configure. The key is saved on the server in `data/connection.json` (mode `0600`) as plain text, because the app has no secret to encrypt it with. It is never returned to the browser and never written to logs or run results. Changing the base URL requires entering the key again, so a request cannot send a saved key to another host.
 - **Page assets:** the page loads no scripts, styles or fonts from other hosts. The browser talks only to the app.
-- **History:** every run is saved as JSON in `data/history/` (the `app_data` Docker volume in prod) with your questions and the model answers. `make reset` removes the prod volume.
+- **History:** every run is a folder in `data/history/` (the `app_data` Docker volume in prod): `project.jsonl`, the definition of the run with your questions, criteria and parameters, and `run.sqlite` with the model answers, the judge's grades and every call. A project file never holds a secret: a provider names an environment variable that must start with `LMAO_SECRET_`, and a URL with credentials is rejected. `make reset` removes the prod volume.
 
 ## Untrusted model output
 

@@ -23,6 +23,7 @@ from core.judge import (
     JUDGE_SEED,
     judge_kwargs,
 )
+from core.project import build_project
 from core.prompts import (
     CATEGORIES,
     GRADE_SCHEMA,
@@ -33,6 +34,7 @@ from core.prompts import (
 )
 from core.provider import Provider, Providers
 from core.scoring import thresholds
+from core.store import Store
 from core.version import lmao_version
 
 TASK_ID = "run_test_20260101_000000"
@@ -217,21 +219,26 @@ class Pipeline(EvaluationPipeline):
     """The pipeline bound to a candidate provider, as most tests build it.
 
     The judge is the same provider unless a test gives another one. The real
-    signature (a Providers pair) is used directly in the test of the two
-    providers below.
+    signature (a project and a Providers pair) is used directly in the test of
+    the two providers below. Tests give the payload of the web UI.
     """
 
     def __init__(self, candidate):
-        super().__init__()
+        super().__init__(durable=False)
         self.candidate = candidate
 
     def run_evaluation(
-        self, task_id, payload, update_status_cb, judge=None, saved=None, cancel=None
+        self, task_id, payload, update_status_cb, judge=None, cancel=None
     ):
         providers = Providers(self.candidate, judge or self.candidate)
+        project = build_project(payload, openai_url="https://api.example.com/v1")
         super().run_evaluation(
-            task_id, payload, update_status_cb, providers, saved=saved, cancel=cancel
+            task_id, project, update_status_cb, providers, cancel=cancel
         )
+
+    def resume_evaluation(self, task_id, update_status_cb, judge=None, cancel=None):
+        providers = Providers(self.candidate, judge or self.candidate)
+        super().resume_evaluation(task_id, update_status_cb, providers, cancel=cancel)
 
 
 def make_payload(**overrides):
@@ -251,11 +258,11 @@ def make_payload(**overrides):
     return payload
 
 
-def run(pipeline, payload=None, judge_provider=None):
+def run(pipeline, payload=None, judge_provider=None, task_id=TASK_ID):
     """Runs the pipeline and returns the emitted events."""
     events = []
     pipeline.run_evaluation(
-        TASK_ID,
+        task_id,
         payload if payload is not None else make_payload(),
         lambda task_id, event: events.append(event),
         judge_provider,
@@ -263,9 +270,47 @@ def run(pipeline, payload=None, judge_provider=None):
     return events
 
 
+def saved(pipeline, task_id=TASK_ID):
+    """The snapshot of a saved run, as the results API shows it."""
+    store = Store.open(str(Path(pipeline.history_dir) / task_id), readonly=True)
+    try:
+        return store.snapshot()
+    finally:
+        store.close()
+
+
+def finished_steps(pipeline, task_id=TASK_ID):
+    store = Store.open(str(Path(pipeline.history_dir) / task_id), readonly=True)
+    try:
+        return store.finished_steps()
+    finally:
+        store.close()
+
+
 def load(pipeline, name):
-    path = Path(pipeline.history_dir) / TASK_ID / name
-    return json.loads(path.read_text(encoding="utf-8"))
+    data = saved(pipeline)
+    if name == "technical_metrics.json":
+        return {
+            "judge_model": data["judge_model"],
+            "mode": data["mode"],
+            "metrics": data["metrics"],
+        }
+    return data
+
+
+def stable(questions, *drop):
+    """The entries without the ids and fields that differ between two runs."""
+    drop = ("answer_id", *drop)
+    return [
+        {
+            **question,
+            "results": [
+                {k: v for k, v in entry.items() if k not in drop}
+                for entry in question["results"]
+            ],
+        }
+        for question in questions
+    ]
 
 
 def results_by_model(pipeline, question=0):
@@ -321,14 +366,16 @@ def test_full_run_emits_events_and_saves_results():
     assert events[-2]["progress"] == {"done": 6, "total": 6}
 
     results = load(pipeline, "evaluation_results.json")
-    assert results["schema_version"] == 4
+    assert results["schema_version"] == 5
+    assert "finished_steps" not in results
     assert results["thresholds"] == thresholds()
     assert results["task_id"] == TASK_ID
     assert results["judge_model"] == "judge"
     assert results["mode"] == "local"
     assert results["judge_provider"] == "ollama"
     assert results["judge_is_candidate"] is False
-    assert "finished_at" in results
+    assert results["status"] == "completed"
+    assert results["finished_at"] is not None
 
     [question] = results["questions_results"]
     assert question["id"] == "q1"
@@ -336,8 +383,9 @@ def test_full_run_emits_events_and_saves_results():
     assert question["specific_rationale"] == "Must say 4."
     assert question["reference"] == {"text": "reference answer", "source": "generated"}
     assert question["no_reference"] is False
-    assert question["results"][0] == {
+    expected = {
         "model_name": "cand-a",
+        "provider": "local",
         "answer": "answer",
         "status": "ok",
         "category": "perfect",
@@ -351,7 +399,15 @@ def test_full_run_emits_events_and_saves_results():
         "time_sec": 0.8,
         "tokens": 100,
         "chars": 6,
+        "load_time_sec": 0.2,
+        "eval_time_sec": 0.5,
+        "total_time_sec": 1.0,
+        "judge_provider": "local",
+        "judge_model": "judge",
     }
+    first = question["results"][0]
+    assert {key: first[key] for key in expected} == expected
+    assert first["answer_id"]
     assert question["results"][1]["category"] == "instruction_violation"
 
     summary = results["summary"]
@@ -722,19 +778,19 @@ def test_failed_summary_is_stored_as_message():
 def test_cloud_mode_gives_the_same_results_as_local_mode():
     local = Pipeline(FakeOllama())
     run(local, two_questions())
-    local_results = load(local, "evaluation_results.json")
-    local_metrics = load(local, "technical_metrics.json")
+    local_results = saved(local)
 
     cloud = Pipeline(FakeOllama())
-    run(cloud, two_questions(judge_provider="ollama_cloud"))
-    cloud_results = load(cloud, "evaluation_results.json")
-    cloud_metrics = load(cloud, "technical_metrics.json")
+    cloud_id = "run_cloud_20260101_000000"
+    run(cloud, two_questions(judge_provider="ollama_cloud"), task_id=cloud_id)
+    cloud_results = saved(cloud, cloud_id)
 
     assert (local_results["mode"], cloud_results["mode"]) == ("local", "cloud")
-    assert cloud_metrics["mode"] == "cloud"
-    assert cloud_results["questions_results"] == local_results["questions_results"]
+    assert stable(cloud_results["questions_results"], "judge_provider") == stable(
+        local_results["questions_results"], "judge_provider"
+    )
     assert cloud_results["summary"] == local_results["summary"]
-    assert cloud_metrics["metrics"] == local_metrics["metrics"]
+    assert cloud_results["metrics"] == local_results["metrics"]
 
 
 def test_cloud_mode_grades_while_candidates_are_still_generating():
@@ -758,7 +814,11 @@ def test_cloud_mode_only_unloads_local_candidates():
 def test_cloud_mode_reports_the_same_events_with_ordered_progress():
     local_events = run(Pipeline(FakeOllama()), two_questions())
 
-    events = run(Pipeline(FakeOllama()), two_questions(judge_provider="ollama_cloud"))
+    events = run(
+        Pipeline(FakeOllama()),
+        two_questions(judge_provider="ollama_cloud"),
+        task_id="run_cloud_20260101_000000",
+    )
 
     assert Counter(e["type"] for e in events) == Counter(
         e["type"] for e in local_events
@@ -961,18 +1021,24 @@ def test_results_describe_how_the_run_was_made():
 
     run(pipeline)
 
-    results = load(pipeline, "evaluation_results.json")
-    info = results["run"]
-    assert info["started_at"] <= results["finished_at"]
+    data = saved(pipeline)
+    info = data["run"]
+    assert info["started_at"] <= data["finished_at"]
     assert info["lmao_version"] == lmao_version()
-    assert info["ollama_version"] == "0.0.0-test"
-    assert info["candidate_params"] == {"think": False, "num_predict": 1000}
-    assert info["judge_params"] == {
+    assert info["providers"] == [
+        {
+            "id": "local",
+            "kind": "ollama",
+            "runtime": {"name": None, "version": "0.0.0-test"},
+        }
+    ]
+    assert data["settings"]["judge"] == {
         "temperature": 0,
         "seed": JUDGE_SEED,
-        "num_ctx": JUDGE_NUM_CTX,
-        "num_predict": JUDGE_NUM_PREDICT,
+        "context_length": JUDGE_NUM_CTX,
+        "max_output_tokens": JUDGE_NUM_PREDICT,
     }
+    assert data["settings"]["candidates"]["cand-a"] == {"max_output_tokens": 1000}
 
 
 # --- stop and resume --------------------------------------------------------
@@ -1004,16 +1070,20 @@ class StopAfter(FakeOllama):
         return result
 
 
-def run_with(pipeline, payload, **kwargs):
+def run_with(pipeline, payload, task_id=TASK_ID, **kwargs):
     events = []
     pipeline.run_evaluation(
-        TASK_ID, payload, lambda task_id, event: events.append(event), **kwargs
+        task_id, payload, lambda task_id, event: events.append(event), **kwargs
     )
     return events
 
 
-def saved_run(pipeline):
-    return load(pipeline, "evaluation_results.json")
+def resume_with(pipeline, task_id=TASK_ID, **kwargs):
+    events = []
+    pipeline.resume_evaluation(
+        task_id, lambda task_id, event: events.append(event), **kwargs
+    )
+    return events
 
 
 def test_a_stopped_run_is_saved_and_unloads_its_models():
@@ -1025,19 +1095,19 @@ def test_a_stopped_run_is_saved_and_unloads_its_models():
 
     assert events[-1]["type"] == "cancelled"
     assert events[-1]["progress"] == {"done": 3, "total": 11}
-    saved = saved_run(pipeline)
-    assert (saved["status"], saved["progress"]) == (
+    data = saved(pipeline)
+    assert (data["status"], data["progress"]) == (
         "stopped",
         {"done": 3, "total": 11},
     )
-    assert saved["finished_at"] is not None
-    assert sorted(saved["finished_steps"]) == [
+    assert data["finished_at"] is not None
+    assert sorted(finished_steps(pipeline)) == [
         "answer:cand-a:q1",
         "reference:judge:q1",
         "reference:judge:q2",
     ]
-    assert saved["summary"]["text"] == ""
-    assert [m["model"] for m in saved["summary"]["models"]] == ["cand-a", "cand-b"]
+    assert data["summary"]["text"] == ""
+    assert [m["model"] for m in data["summary"]["models"]] == ["cand-a", "cand-b"]
     assert ollama.loaded == set()
     assert ollama.grading_calls == []
 
@@ -1053,7 +1123,7 @@ def test_a_run_stopped_before_its_first_step_does_nothing():
     assert [e["type"] for e in events] == ["cancelled"]
     assert ollama.reference_calls == []
     assert ollama.candidate_calls == []
-    assert saved_run(pipeline)["finished_steps"] == []
+    assert finished_steps(pipeline) == set()
 
 
 def test_the_run_is_saved_after_every_step():
@@ -1062,8 +1132,8 @@ def test_the_run_is_saved_after_every_step():
 
     def on_event(task_id, event):
         if event["type"] in ("reference_done", "answer_done"):
-            saved = saved_run(pipeline)
-            seen.append((event["type"], saved["status"], saved["progress"]["done"]))
+            data = saved(pipeline)
+            seen.append((event["type"], data["status"], data["progress"]["done"]))
 
     pipeline.run_evaluation(TASK_ID, make_payload(), on_event)
 
@@ -1078,27 +1148,26 @@ def test_the_run_is_saved_after_every_step():
 def test_a_resumed_run_equals_an_uninterrupted_one(provider):
     extra = {"judge_provider": provider} if provider else {}
     whole = Pipeline(FakeOllama())
-    run_with(whole, two_questions(**extra))
-    expected = saved_run(whole)
-    expected_metrics = load(whole, "technical_metrics.json")["metrics"]
+    whole_id = "run_whole_20260101_000000"
+    run_with(whole, two_questions(**extra), task_id=whole_id)
+    expected = saved(whole, whole_id)
 
     cancel = threading.Event()
     first = Pipeline(StopAfter(cancel))
     run_with(first, two_questions(**extra), cancel=cancel)
-    stopped = saved_run(first)
-    assert stopped["status"] == "stopped"
+    assert saved(first)["status"] == "stopped"
 
     resumed_ollama = FakeOllama()
     resumed = Pipeline(resumed_ollama)
-    events = run_with(resumed, None, saved=stopped)
+    events = resume_with(resumed)
 
-    result = saved_run(resumed)
+    result = saved(resumed)
     assert events[-1]["type"] == "completed"
     assert result["status"] == "completed"
     assert result["progress"] == {"done": 11, "total": 11}
-    assert result["questions_results"] == expected["questions_results"]
+    assert stable(result["questions_results"]) == stable(expected["questions_results"])
     assert result["summary"] == expected["summary"]
-    assert load(resumed, "technical_metrics.json")["metrics"] == expected_metrics
+    assert result["metrics"] == expected["metrics"]
     assert resumed_ollama.candidate_calls  # something was left to answer
     assert len(resumed_ollama.candidate_calls) < 4
 
@@ -1109,7 +1178,7 @@ def test_resume_does_not_reload_a_judge_with_nothing_left_to_do():
     run_with(first, two_questions(), cancel=cancel)
     resumed_ollama = FakeOllama()
 
-    run_with(Pipeline(resumed_ollama), None, saved=saved_run(first))
+    resume_with(Pipeline(resumed_ollama))
 
     # References were done: the judge is loaded once, for grading and the summary.
     assert resumed_ollama.reference_calls == []
@@ -1122,13 +1191,14 @@ def test_a_run_that_failed_can_be_resumed():
     with pytest.raises(RuntimeError):
         run_with(pipeline, make_payload())
 
-    saved = saved_run(pipeline)
-    assert saved["status"] == "error"
-    assert saved["progress"] == {"done": 1, "total": 6}
+    data = saved(pipeline)
+    assert data["status"] == "error"
+    assert data["error"] == "RuntimeError."
+    assert data["progress"] == {"done": 1, "total": 6}
     resumed = Pipeline(FakeOllama())
-    events = run_with(resumed, None, saved=saved)
+    events = resume_with(resumed)
     assert events[-1]["type"] == "completed"
-    assert saved_run(resumed)["status"] == "completed"
+    assert saved(resumed)["status"] == "completed"
 
 
 def test_replay_events_rebuild_the_stream_of_a_stopped_run():
@@ -1136,7 +1206,7 @@ def test_replay_events_rebuild_the_stream_of_a_stopped_run():
     pipeline = Pipeline(StopAfter(cancel))
     run_with(pipeline, two_questions(), cancel=cancel)
 
-    events = replay_events(saved_run(pipeline))
+    events = replay_events(saved(pipeline), finished_steps(pipeline))
 
     assert [(e["type"], e["model"], e["question"]) for e in events] == [
         ("reference_done", "judge", "q1"),
@@ -1155,7 +1225,7 @@ def test_replay_counts_a_skipped_grading_without_an_event():
     pipeline = Pipeline(FakeOllama(answers={"cand-b": fail("oom")}))
     run_with(pipeline, make_payload())
 
-    events = replay_events(saved_run(pipeline))
+    events = replay_events(saved(pipeline), finished_steps(pipeline))
 
     assert [e["type"] for e in events] == [
         "reference_done",
@@ -1181,13 +1251,12 @@ def test_a_resumed_run_keeps_how_it_was_made():
     cancel = threading.Event()
     first = Pipeline(StopAfter(cancel))
     run_with(first, two_questions(), cancel=cancel)
-    stopped = saved_run(first)
-    assert stopped["run"]["started_at"]
+    stopped = saved(first)
 
     resumed = Pipeline(FakeOllama())
-    run_with(resumed, None, saved=stopped)
+    resume_with(resumed)
 
-    assert saved_run(resumed)["run"] == stopped["run"]
+    assert saved(resumed)["run"]["started_at"] == stopped["run"]["started_at"]
 
 
 # --- streaming and cutting an answer off ------------------------------------
@@ -1231,20 +1300,20 @@ def test_a_run_cut_off_in_the_middle_of_an_answer_saves_no_partial_answer():
     assert events[-1]["type"] == "cancelled"
     assert events[-1]["progress"] == {"done": 2, "total": 11}
     assert "answer_done" not in [e["type"] for e in events]
-    saved = saved_run(pipeline)
-    assert saved["status"] == "stopped"
-    assert sorted(saved["finished_steps"]) == [
+    data = saved(pipeline)
+    assert data["status"] == "stopped"
+    assert sorted(finished_steps(pipeline)) == [
         "reference:judge:q1",
         "reference:judge:q2",
     ]
-    assert [q["results"] for q in saved["questions_results"]] == [[], []]
+    assert [q["results"] for q in data["questions_results"]] == [[], []]
     assert "cand-a" in ollama.unloaded
 
     resumed = Pipeline(FakeOllama())
-    events = run_with(resumed, None, saved=saved)
+    events = resume_with(resumed)
 
     assert events[-1]["type"] == "completed"
-    done = saved_run(resumed)
+    done = saved(resumed)
     assert all(len(q["results"]) == 2 for q in done["questions_results"])
 
 
@@ -1256,9 +1325,9 @@ def test_each_phase_uses_its_own_provider_and_unloads_from_it():
     judge = FakeOllama()
     events = []
 
-    EvaluationPipeline().run_evaluation(
+    EvaluationPipeline(durable=False).run_evaluation(
         TASK_ID,
-        make_payload(),
+        build_project(make_payload()),
         lambda task_id, event: events.append(event),
         Providers(candidate, judge),
     )

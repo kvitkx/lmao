@@ -29,12 +29,27 @@ def cancelled_result() -> dict:
     return {"success": False, "cancelled": True, "error": "Cancelled."}
 
 
+# Neutral parameter name (see `core.project`) -> the option name that
+# `Provider.generate` takes. Providers translate those they know.
+_OPTION_NAMES = {
+    "max_output_tokens": "num_predict",
+    "context_length": "num_ctx",
+}
+
+
+def generate_options(params: dict) -> dict:
+    """The `options` of `Provider.generate` for neutral parameters."""
+    return {_OPTION_NAMES.get(name, name): value for name, value in params.items()}
+
+
 class Provider(ABC):
     """Base class of every model provider."""
 
     # True if the provider silently cuts a prompt that does not fit the context
     # window (a local Ollama does). A remote API rejects such a prompt instead.
     truncates_prompts = False
+    # Name of the engine behind the provider ("ollama"), or None.
+    runtime_name: str | None = None
 
     @abstractmethod
     def get_models(self) -> list:

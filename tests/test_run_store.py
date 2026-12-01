@@ -8,86 +8,95 @@ import pytest
 
 from api.errors import ApiError
 from api.run_store import RunStore
-from core.checkpoint import SCHEMA_VERSION
-from core.jsonfile import write_json
 
 RUN = "run_x_20260101_000000"
 
 
 @pytest.fixture
-def store(tmp_path):
+def runs(tmp_path):
     return RunStore(str(tmp_path / "history"))
 
 
-def _save(store, task_id=RUN, **fields):
-    folder = os.path.join(store.history_dir, task_id)
-    os.makedirs(folder)
-    write_json(
-        os.path.join(folder, "evaluation_results.json"),
-        {"schema_version": SCHEMA_VERSION, **fields},
-    )
-    return folder
-
-
-def test_there_are_no_ids_without_a_history_directory(store):
-    assert store.ids() == []
+def test_there_are_no_ids_without_a_history_directory(runs):
+    assert runs.ids() == []
 
 
 @pytest.mark.parametrize(
     "task_id", ["nope", ".hidden", "run_", "run_a/../../x", "run_a\n", None, 5]
 )
-def test_an_id_that_is_not_a_run_id_is_a_400(store, task_id):
-    assert store.path(task_id) is None
+def test_an_id_that_is_not_a_run_id_is_a_400(runs, task_id):
+    assert runs.path(task_id) is None
     with pytest.raises(ApiError) as error:
-        store.folder(task_id)
+        runs.folder(task_id)
 
     assert (error.value.message, error.value.status) == ("Invalid task_id", 400)
 
 
-def test_read_returns_a_run_in_the_current_schema_only(store):
-    _save(store, RUN, judge_model="j")
-    _save(store, "run_old_20260101_000000", schema_version=SCHEMA_VERSION - 1)
+def test_read_returns_a_saved_run_and_none_for_anything_else(runs, make_run):
+    make_run(RUN, history=runs.history_dir, judge="j")
+    old = os.path.join(runs.history_dir, "run_old_20260101_000000")
+    os.makedirs(old)
+    with open(os.path.join(old, "evaluation_results.json"), "w", encoding="utf-8") as f:
+        f.write("{}")
 
-    assert store.read(RUN)["judge_model"] == "j"
-    assert store.read("run_old_20260101_000000") is None
-    assert store.read("run_missing_20260101_000000") is None
-    assert store.read("nope") is None
+    assert runs.read(RUN)["judge_model"] == "j"
+    assert runs.read("run_old_20260101_000000") is None
+    assert runs.read("run_missing_20260101_000000") is None
+    assert runs.read("nope") is None
 
 
-def test_load_adds_the_metrics_and_names_what_is_wrong(store):
-    folder = _save(store)
-    write_json(
-        os.path.join(folder, "technical_metrics.json"),
-        {"metrics": {"m": {"tokens_per_second": 1.0}}},
+def test_summary_names_the_run_without_reading_an_answer(runs, make_run):
+    store = make_run(
+        RUN, history=runs.history_dir, judge="j", models=("a", "b"), questions=3
     )
+    store.add_reference("q1", "R", "provided")
 
-    assert store.load(RUN)["metrics"] == {"m": {"tokens_per_second": 1.0}}
+    assert runs.summary(RUN) == {
+        "status": "running",
+        "progress": {"done": 1, "total": 16},
+        "judge_model": "j",
+        "judge_provider": "ollama",
+        "candidates": ["a", "b"],
+        "models": 2,
+        "questions": 3,
+    }
+    assert runs.summary("nope") is None
+
+
+def test_load_returns_the_snapshot_and_names_what_is_wrong(runs, make_run):
+    make_run(RUN, history=runs.history_dir, models=("m",))
+
+    data = runs.load(RUN)
+
+    assert data["candidates"] == ["m"]
+    assert data["metrics"]["m"]["tokens_generated"] == 0
+    assert "finished_steps" not in data
     with pytest.raises(ApiError) as missing:
-        store.load("run_missing_20260101_000000")
+        runs.load("run_missing_20260101_000000")
     assert missing.value.status == 404
     with pytest.raises(ApiError) as invalid:
-        store.load("nope")
+        runs.load("nope")
     assert invalid.value.status == 400
 
 
-def test_a_title_is_stored_and_an_empty_one_restores_the_default(store):
-    folder = _save(store)
+def test_a_title_is_stored_and_an_empty_one_restores_the_default(runs, make_run):
+    make_run(RUN, history=runs.history_dir)
 
-    store.set_title(RUN, "mine")
-    assert store.title(RUN) == "mine"
-    store.set_title(RUN, "")
+    runs.set_title(RUN, "mine")
+    assert runs.title(RUN) == "mine"
+    runs.set_title(RUN, "")
 
-    assert store.title(RUN) is None
-    assert not os.path.exists(os.path.join(folder, "meta.json"))
-    assert store.title("nope") is None
+    assert runs.title(RUN) is None
+    assert not os.path.exists(os.path.join(runs.path(RUN), "meta.json"))
+    assert runs.title("nope") is None
 
 
-def test_delete_removes_the_folder_and_a_missing_run_is_a_404(store):
-    folder = _save(store)
+def test_delete_removes_the_folder_and_a_missing_run_is_a_404(runs, make_run):
+    make_run(RUN, history=runs.history_dir)
 
-    store.delete(RUN)
+    runs.delete(RUN)
 
-    assert not os.path.exists(folder)
+    assert not os.path.exists(os.path.join(runs.history_dir, RUN))
     with pytest.raises(ApiError) as error:
-        store.delete(RUN)
+        runs.delete(RUN)
     assert error.value.status == 404
