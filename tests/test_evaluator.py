@@ -814,7 +814,11 @@ def test_cloud_mode_only_unloads_local_candidates():
 def test_cloud_mode_reports_the_same_events_with_ordered_progress():
     local_events = run(Pipeline(FakeOllama()), two_questions())
 
-    events = run(Pipeline(FakeOllama()), two_questions(judge_provider="ollama_cloud"))
+    events = run(
+        Pipeline(FakeOllama()),
+        two_questions(judge_provider="ollama_cloud"),
+        task_id="run_cloud_20260101_000000",
+    )
 
     assert Counter(e["type"] for e in events) == Counter(
         e["type"] for e in local_events
