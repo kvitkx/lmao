@@ -162,7 +162,7 @@ def test_run_task_reports_a_crash_to_the_stream(services, registry):
 
     [event] = registry.get("t").events
     assert event["type"] == "error"
-    assert "boom" in event["message"]
+    assert event["message"] == "Evaluation failed: RuntimeError."
     assert registry.get("t").status == "error"
 
 

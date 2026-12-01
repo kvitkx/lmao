@@ -157,7 +157,10 @@ class EvaluationPipeline:
                 )
                 return
             except Exception as e:
-                store.set_status(RUN_ERROR, error=str(e))
+                # The text of an exception of a model SDK can name the request
+                # and its URL; only its class reaches the results. The traceback
+                # keeps the detail in the server log.
+                store.set_status(RUN_ERROR, error=f"{type(e).__name__}.")
                 raise
 
             store.set_status(RUN_COMPLETED)

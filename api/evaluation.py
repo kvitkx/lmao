@@ -43,8 +43,11 @@ def run_task(
                 task_id, project, svc.registry.publish, providers, cancel=cancel
             )
     except Exception as e:
+        # Only the class of the failure reaches the stream; the traceback is in
+        # the server log.
         svc.registry.publish(
-            task_id, {"type": "error", "message": f"Evaluation failed: {e}"}
+            task_id,
+            {"type": "error", "message": f"Evaluation failed: {type(e).__name__}."},
         )
 
 

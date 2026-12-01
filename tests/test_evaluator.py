@@ -1193,7 +1193,7 @@ def test_a_run_that_failed_can_be_resumed():
 
     data = saved(pipeline)
     assert data["status"] == "error"
-    assert data["error"] == "boom"
+    assert data["error"] == "RuntimeError."
     assert data["progress"] == {"done": 1, "total": 6}
     resumed = Pipeline(FakeOllama())
     events = resume_with(resumed)
