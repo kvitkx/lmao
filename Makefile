@@ -109,7 +109,7 @@ reset: ##> Clean + remove containers, prod history and the saved connection (mod
 
 ##@ Release
 
-bump: ##> Bump the version and open the release PR.
+bump: models-volume ##> Bump the version and open the release PR.
 	scripts/dev/bump.sh $(PART)
 
 release-plan: ##> Show the tag the current version would release.
