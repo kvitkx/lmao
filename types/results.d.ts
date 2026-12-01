@@ -1,6 +1,6 @@
-// Shape of evaluation_results.json (schema_version 4) and of /api/results/<id>.
-// Written by core/evaluator.py and core/scoring.py, read by frontend/report.ts.
-// Keep it in step with SCHEMA_VERSION in core/evaluator.py.
+// Shape of /api/results/<id> (schema_version 5): the snapshot of a run store.
+// Written by core/store.py (Store.snapshot), read by frontend/report.ts.
+// Keep it in step with FORMAT_VERSION in core/store.py.
 
 export type Category =
     | "perfect"
@@ -14,15 +14,21 @@ export type ReferenceSource = "generated" | "provided" | "none";
 export type Mode = "local" | "cloud";
 export type RunStatus = "running" | "completed" | "stopped" | "error";
 export type JudgeProvider = "ollama" | "ollama_cloud" | "openai";
+export type ProviderKind = "ollama" | "ollama_cloud" | "openai_compat";
 export type Confidence = "high" | "low";
 export type RecommendationRule =
     | "fastest_above_threshold"
     | "highest_median"
     | "none_graded";
 
-/** One answer of one model to one question. */
+/** One answer of one model to one question, with its grade and timings. */
 export interface Entry {
+    /** The label of the candidate. */
     model_name: string;
+    candidate_id: string;
+    /** Id of the provider (in the project) that served the answer. */
+    provider: string;
+    answer_id: string;
     answer: string;
     status: Status;
     category: Category | null;
@@ -41,6 +47,13 @@ export interface Entry {
     tokens: number | null;
     /** Length of the cleaned answer in characters. */
     chars: number | null;
+    /** Raw timings of the answer call, seconds. */
+    load_time_sec: number | null;
+    eval_time_sec: number | null;
+    total_time_sec: number | null;
+    /** The judge of the grade: its provider id and model. Null until graded. */
+    judge_provider: string | null;
+    judge_model: string | null;
 }
 
 export interface Reference {
@@ -101,7 +114,7 @@ export interface Summary {
     text: string;
 }
 
-/** The limits the aggregates were computed with (core/scoring.py). */
+/** The limits the aggregates were computed with (the `scoring` of the project). */
 export interface Thresholds {
     /** A score at or above it passes. */
     pass_min_score: number;
@@ -113,43 +126,59 @@ export interface Thresholds {
     min_questions: number;
 }
 
-/** How a run was made. Runs saved before this block existed have none. */
+/** Generation parameters by their neutral names (core/project.py). */
+export type Params = Record<string, number>;
+
+/** A place where models run, and the engine behind it. */
+export interface ProviderInfo {
+    id: string;
+    /** What the project declares. */
+    kind: ProviderKind;
+    /** What the run found out: the engine and its server version. */
+    runtime: { name: string | null; version: string | null };
+}
+
+/** How a run was made. */
 export interface RunInfo {
     started_at: string;
     lmao_version: string | null;
-    ollama_version: string | null;
-    /** Options the candidates were called with (`think`, `num_predict`). */
-    candidate_params: Record<string, number | boolean>;
-    /** Options the judge was called with (temperature, seed, context). */
-    judge_params: Record<string, number | boolean>;
+    providers: ProviderInfo[];
 }
 
-/** Content of evaluation_results.json. */
+/** The parameters the calls were made with, resolved from the project. */
+export interface Settings {
+    judge: Params;
+    /** By candidate label. */
+    candidates: Record<string, Params>;
+}
+
+/** The snapshot of a run store. */
 export interface Results {
-    schema_version: 4;
+    schema_version: 5;
     task_id: string;
     judge_model: string;
     /** Where the judge ran. `mode` is "cloud" for every value but "ollama". */
     judge_provider: JudgeProvider;
     mode: Mode;
     judge_is_candidate: boolean;
-    /** "running" in a file means the server died mid-run: treat it as stopped. */
+    /** "running" in a saved run means the server died mid-run: treat it as stopped. */
     status: RunStatus;
+    error: string | null;
     progress: { done: number; total: number };
-    /** Keys phase:model:question of the finished steps; a resumed run skips them. */
-    finished_steps: string[];
+    /** The labels of the candidates. */
     candidates: string[];
     base_rationale: string;
     /** How the summary was counted. */
     thresholds: Thresholds;
     /** null while the run is in progress. */
     finished_at: string | null;
-    run?: RunInfo;
+    run: RunInfo;
+    settings: Settings;
     questions_results: Question[];
     summary: Summary;
 }
 
-/** Content of technical_metrics.json for one model; times in seconds. */
+/** Totals of the calls of one model; times in seconds. */
 export interface ModelMetrics {
     total_time_sec: number;
     load_time_sec: number;

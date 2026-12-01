@@ -34,6 +34,7 @@ Pick a judge model, the candidates and your own questions. lmao runs every candi
 - Your own questions with optional reference answers, import and export as JSON
 - Stop a run at any time and resume it later, also after a restart
 - Run archive, export to JSON, CSV and Markdown
+- A run is a folder: `project.jsonl` (what to run: judge, candidates, criteria, questions and parameters, as plain JSONL) and `run.sqlite` (answers, grades and every call)
 - Local judge by default; an Ollama cloud or OpenAI-compatible judge is optional
 
 The judge grades every answer from 0 to 100 in five bands; 70+ is a pass. The recommendation is the fastest model that passes at least 70% of its answers, otherwise the one with the best median.

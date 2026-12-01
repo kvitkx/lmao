@@ -135,9 +135,12 @@ function modelStats(model: string, mean: number): ModelStats {
     };
 }
 
-function answerEntry(model: string, score: number): Entry {
+function answerEntry(model: string, score: number, index: number): Entry {
     return {
         model_name: model,
+        candidate_id: `c${index + 1}`,
+        provider: "local",
+        answer_id: `answer-${index + 1}`,
         answer: "4",
         status: "ok",
         category: "perfect",
@@ -151,6 +154,11 @@ function answerEntry(model: string, score: number): Entry {
         time_sec: 1,
         tokens: 40,
         chars: 120,
+        load_time_sec: 0.2,
+        eval_time_sec: 0.5,
+        total_time_sec: 1,
+        judge_provider: "local",
+        judge_model: JUDGE,
     };
 }
 
@@ -174,28 +182,34 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         specific_rationale: "",
         reference: { text: "Four.", source: "generated" },
         no_reference: false,
-        results: candidates.map((model, i) => answerEntry(model, 95 - 20 * i)),
+        results: candidates.map((model, i) => answerEntry(model, 95 - 20 * i, i)),
     };
     return {
-        schema_version: 4,
+        schema_version: 5,
         task_id: taskId,
         judge_model: JUDGE,
         judge_provider: "ollama",
         mode: "local",
         judge_is_candidate: false,
         status: "completed",
+        error: null,
         progress: { done: total, total },
-        finished_steps: [],
         candidates,
         base_rationale: "",
         thresholds: { pass_min_score: 70, critical_below: 40, pass_rate: 0.7, min_questions: 5 },
         finished_at: "2026-01-01T12:00:30",
         run: {
             started_at: "2026-01-01T12:00:00",
-            lmao_version: "3.0.1",
-            ollama_version: "0.0.0-test",
-            candidate_params: { think: false, num_predict: 1000 },
-            judge_params: { temperature: 0, seed: 42, num_ctx: 8192, num_predict: 1000 },
+            lmao_version: "3.2.0",
+            providers: [
+                { id: "local", kind: "ollama", runtime: { name: "ollama", version: "0.0.0-test" } },
+            ],
+        },
+        settings: {
+            judge: { temperature: 0, seed: 42, context_length: 8192, max_output_tokens: 1000 },
+            candidates: Object.fromEntries(
+                candidates.map((model) => [model, { max_output_tokens: 1000 }]),
+            ),
         },
         questions_results: [question],
         summary: {
