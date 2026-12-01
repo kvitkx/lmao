@@ -148,6 +148,8 @@ test("buildOverview builds the table and the chart of one run", () => {
             recommendation: { model: "a", rule: "highest_median", confidence: "high" },
             text: "",
         },
+        run: { started_at: "2026-10-31T17:42:00", lmao_version: null, providers: [] },
+        settings: { judge: {}, candidates: {} },
     };
 
     const built = overview.buildOverview(data);
