@@ -5,7 +5,7 @@ multi-ecosystem-groups:
     schedule:
       interval: "weekly"
       day: "monday"
-      time: "09:00"
+      time: "03:00"
       timezone: "UTC"
     commit-message:
       prefix: "chore(deps)"
@@ -15,7 +15,7 @@ multi-ecosystem-groups:
   ci-tooling:
     schedule:
       interval: "monthly"
-      time: "09:00"
+      time: "03:00"
       timezone: "UTC"
     commit-message:
       prefix: "chore(ci)"

@@ -14,8 +14,8 @@ name: Auto bump
 
 on:
   schedule:
-    # Mondays 12:00 UTC: after the runtime group PR (09:00) and its CI.
-    - cron: "0 12 * * 1"
+    # Mondays 05:46 UTC: after the runtime group PR (03:00) and its CI.
+    - cron: "46 5 * * 1"
   workflow_dispatch:
     inputs:
       dry-run:

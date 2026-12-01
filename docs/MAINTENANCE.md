@@ -9,7 +9,7 @@ Dependabot (`.github/dependabot.yml`) opens two grouped pull requests:
 
 | Group | Schedule | Covers |
 |---|---|---|
-| `runtime` | weekly, Monday 09:00 UTC | uv, `Dockerfile`, Compose, npm |
+| `runtime` | weekly, Monday 03:00 UTC | uv, `Dockerfile`, Compose, npm |
 | `ci-tooling` | monthly | GitHub Actions, `docker/tools.Dockerfile` |
 
 Version updates wait out a 7-day cooldown. Security updates and the `python`
@@ -26,7 +26,7 @@ count as minor; CI is the safeguard.
 
 ## Alerts
 
-A failed run of `security.yml` (daily, 04:00 UTC), `release.yml` or
+A failed run of `security.yml` (daily, 01:34 UTC), `release.yml` or
 `auto-bump.yml` opens or updates one issue labelled `maintenance`. The next
 green run closes it.
 Runs on branches other than `main` never touch these issues.
@@ -48,7 +48,7 @@ Every push to `main` builds and verifies the image, but publishes only when
 `pyproject.toml` has an untagged version. Dependabot merges therefore do not
 publish.
 
-`auto-bump.yml` runs Mondays 12:00 UTC and opens the patch release PR
+`auto-bump.yml` runs Mondays 05:46 UTC and opens the patch release PR
 (`make bump PART=patch`) when every commit since the newest tag is `fix`,
 `ci` or `docs` (any scope), `chore(deps)` or `chore(ci)` (the Dependabot
 prefixes) — nothing else. `feat`, a `!` suffix, `refactor`, `test`, `perf`
