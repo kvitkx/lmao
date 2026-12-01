@@ -25,7 +25,6 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 
-from .candidate import CANDIDATE_OPTIONS
 from .connection import InvalidConnection, normalize_url
 from .judge import JUDGE_NUM_CTX, JUDGE_NUM_PREDICT, JUDGE_SEED
 from .prompts import (
@@ -49,6 +48,8 @@ MAX_QUESTIONS = 10_000
 MAX_CANDIDATES = 1_000
 MAX_TEXT_CHARS = 200_000
 MAX_NAME_CHARS = 200
+# How many tokens a candidate may write when the web UI sets no limit.
+CANDIDATE_MAX_OUTPUT_TOKENS = 1_000
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _ENV_RE = re.compile(rf"{SECRET_PREFIX}[A-Z0-9_]+")
@@ -794,7 +795,7 @@ def build_project(
             raise ProjectError("the OpenAI judge needs a base URL.")
         providers.append(Provider(judge_provider, provider_kind, url))
 
-    candidate_params = {"max_output_tokens": CANDIDATE_OPTIONS["num_predict"]}
+    candidate_params = {"max_output_tokens": CANDIDATE_MAX_OUTPUT_TOKENS}
     candidates = tuple(
         Candidate(
             id=f"c{index}",

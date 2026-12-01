@@ -19,6 +19,7 @@ from core.store import (
     CallRecord,
     Store,
     StoreError,
+    judge_provider_name,
     total_steps,
 )
 
@@ -561,3 +562,16 @@ def test_a_run_of_thousands_of_answers_assembles(tmp_path):
     assert len(data["summary"]["models"]) == 40
     assert len(store.finished_steps()) == 4800
     store.close()
+
+
+def test_footprints_name_every_candidate(store):
+    store.upsert_model("local", "a", size_bytes=1, memory_bytes=3, vram_bytes=2)
+
+    assert store.footprints() == {
+        "a": {"size_bytes": 1, "memory_bytes": 3, "vram_bytes": 2},
+        "b": {"size_bytes": None, "memory_bytes": None, "vram_bytes": None},
+    }
+
+
+def test_the_judge_provider_is_named_as_the_ui_names_it(store):
+    assert judge_provider_name(store.project) == "ollama"

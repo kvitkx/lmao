@@ -1,15 +1,15 @@
 """The saved runs on disk.
 
 The one place that knows the layout of a run folder and the one rule for what
-a run id is. Plain Python apart from `ApiError`, so it is tested without HTTP.
+a run id is. A run is read through its `Store`.
 """
 
 import os
 import re
 import shutil
 
-from core.checkpoint import SCHEMA_VERSION
 from core.jsonfile import read_json, write_json
+from core.store import Store, StoreError, judge_provider_name
 
 from .errors import ApiError
 
@@ -60,30 +60,67 @@ class RunStore:
             return []
         return os.listdir(self.history_dir)
 
-    def read(self, task_id) -> dict | None:
-        """The results of a run, or None if it is missing, not a run id or not
-        in the current schema."""
+    def open(self, task_id) -> Store | None:
+        """A read-only store of a run, or None if the id is not a run id or the
+        folder does not hold a run of this format. The caller closes it."""
         folder = self.path(task_id)
         if folder is None:
             return None
-        data = read_json(os.path.join(folder, "evaluation_results.json"))
-        if data is None or data.get("schema_version") != SCHEMA_VERSION:
+        try:
+            return Store.open(folder, readonly=True)
+        except StoreError:
             return None
-        return data
+
+    def summary(self, task_id) -> dict | None:
+        """What a listing needs, without reading any answer.
+
+        Returns:
+            dict | None: status, progress, judge_model, judge_provider,
+                candidates (model names), models, questions; None for anything
+                that is not a run.
+        """
+        store = self.open(task_id)
+        if store is None:
+            return None
+        try:
+            state = store.status()
+            project = store.project
+            return {
+                "status": state["status"],
+                "progress": {
+                    "done": store.done_count(),
+                    "total": state["total_steps"],
+                },
+                "judge_model": project.judge.model,
+                "judge_provider": judge_provider_name(project),
+                "candidates": [c.model for c in project.candidates],
+                "models": len(project.candidates),
+                "questions": len(project.questions),
+            }
+        finally:
+            store.close()
+
+    def read(self, task_id) -> dict | None:
+        """The snapshot of a run (see `Store.snapshot`), or None."""
+        store = self.open(task_id)
+        if store is None:
+            return None
+        try:
+            return store.snapshot()
+        finally:
+            store.close()
 
     def load(self, task_id) -> dict:
-        """The results of a run together with its technical metrics.
+        """The snapshot of a run.
 
         Raises:
             ApiError: 400 for an invalid id, 404 for a missing run.
         """
-        folder = self.folder(task_id)
+        self.folder(task_id)
         data = self.read(task_id)
         if data is None:
             raise ApiError(NOT_FOUND, 404)
-        metrics_path = os.path.join(folder, "technical_metrics.json")
-        metrics = (read_json(metrics_path) or {}).get("metrics", {})
-        return {**data, "metrics": metrics}
+        return data
 
     def title(self, task_id) -> str | None:
         """The name a run was given, or None for the default one."""

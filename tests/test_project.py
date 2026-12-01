@@ -8,9 +8,9 @@ from dataclasses import replace
 
 import pytest
 
-from core.candidate import CANDIDATE_OPTIONS
 from core.judge import JUDGE_NUM_CTX, JUDGE_NUM_PREDICT, JUDGE_SEED
 from core.project import (
+    CANDIDATE_MAX_OUTPUT_TOKENS,
     FORMAT,
     ProjectError,
     answer_input_sha256,
@@ -594,7 +594,7 @@ def test_a_payload_becomes_a_project_with_the_parameters_of_today():
         "context_length": JUDGE_NUM_CTX,
         "max_output_tokens": JUDGE_NUM_PREDICT,
     }
-    expected = {"max_output_tokens": CANDIDATE_OPTIONS["num_predict"]}
+    expected = {"max_output_tokens": CANDIDATE_MAX_OUTPUT_TOKENS}
     assert [
         (c.id, c.provider, c.model, c.label, c.params) for c in project.candidates
     ] == [

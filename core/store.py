@@ -29,7 +29,6 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .candidate import add_metrics, empty_metrics
 from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
 from .project import (
     Project,
@@ -53,7 +52,7 @@ from .scoring import (
     STATUS_GENERATION_ERROR,
     STATUS_JUDGE_ERROR,
     recommend,
-    summarize_model,
+    summarize_questions,
 )
 
 FORMAT_VERSION = 5
@@ -252,6 +251,38 @@ def _new_id() -> str:
 def total_steps(project: Project) -> int:
     """Q * (1 + 2M) + 1: references, answers, grades and the summary."""
     return len(project.questions) * (1 + 2 * len(project.candidates)) + 1
+
+
+def judge_provider_name(project: Project) -> str:
+    """The judge provider as the UI and the results name it."""
+    return _JUDGE_PROVIDER_NAMES[project.provider(project.judge.provider).kind]
+
+
+_SUMMED_METRICS = (
+    "total_time_sec",
+    "load_time_sec",
+    "eval_time_sec",
+    "tokens_generated",
+)
+
+
+def empty_metrics() -> dict:
+    return {
+        "total_time_sec": 0,
+        "load_time_sec": 0,
+        "eval_time_sec": 0,
+        "tokens_generated": 0,
+        "tokens_per_second": 0,
+    }
+
+
+def add_metrics(total: dict, metrics: dict) -> None:
+    for key in _SUMMED_METRICS:
+        total[key] = round(total[key] + metrics[key], 2)
+    if total["eval_time_sec"] > 0:
+        total["tokens_per_second"] = round(
+            total["tokens_generated"] / total["eval_time_sec"], 2
+        )
 
 
 def _write_text(path: str, text: str) -> None:
@@ -747,6 +778,23 @@ class Store:
                 + (1 if one("SELECT 1 FROM analyses LIMIT 1").fetchone() else 0)
             )
 
+    def footprints(self) -> dict[str, dict]:
+        """What is known about the size of every candidate, by label: size on
+        disk, memory and VRAM while loaded. None where it is not known."""
+        with self._lock:
+            rows = {
+                (row["provider_id"], row["model"]): row
+                for row in self._conn.execute("SELECT * FROM models")
+            }
+        footprints = {}
+        for candidate in self.project.candidates:
+            row = rows.get((candidate.provider, candidate.model))
+            footprints[candidate.label] = {
+                name: row[name] if row is not None else None
+                for name in ("size_bytes", "memory_bytes", "vram_bytes")
+            }
+        return footprints
+
     # --- everything the UI and the exports show -----------------------------
 
     def snapshot(self) -> dict:
@@ -832,7 +880,7 @@ class Store:
                     name: row[name] if row is not None else None
                     for name in ("size_bytes", "memory_bytes", "vram_bytes")
                 }
-            stats = _models_summary(questions, labels, footprints, limits)
+            stats = summarize_questions(questions, labels, footprints, limits)
             summary = {
                 "models": stats,
                 "recommendation": recommend(stats, limits),
@@ -946,28 +994,3 @@ def _entry(candidate, answer, grade) -> dict:
                 comment=grade["comment"],
             )
     return entry
-
-
-def _models_summary(
-    questions: list, labels: list, footprints: dict, limits: dict
-) -> list[dict]:
-    """Per-model aggregates of the entries of a snapshot."""
-    entries = {label: [] for label in labels}
-    for question in questions:
-        for entry in question["results"]:
-            entries[entry["model_name"]].append(
-                {
-                    "status": entry["status"],
-                    "score": entry["score"],
-                    "no_reference": question["no_reference"],
-                    "tps": entry["tps"],
-                    "cps": entry["cps"],
-                    "time_sec": entry["time_sec"],
-                    "tokens": entry["tokens"],
-                    "chars": entry["chars"],
-                }
-            )
-    return [
-        summarize_model(label, entries[label], footprints[label], limits)
-        for label in labels
-    ]

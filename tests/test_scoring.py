@@ -21,6 +21,7 @@ from core.scoring import (
     STATUS_TRUNCATED,
     recommend,
     summarize_model,
+    summarize_questions,
     thresholds,
 )
 
@@ -379,3 +380,28 @@ def test_recommend_uses_the_custom_pass_rate_and_question_count():
     assert result["rule"] == RULE_FASTEST_ABOVE_THRESHOLD
     assert result["confidence"] == CONFIDENCE_HIGH
     assert recommend(models)["rule"] == RULE_HIGHEST_MEDIAN
+
+
+def test_summarize_questions_groups_the_entries_of_every_label():
+    questions = [
+        {
+            "no_reference": False,
+            "results": [
+                {**_entry(score=90), "model_name": "a"},
+                {**_entry(score=50), "model_name": "b"},
+            ],
+        },
+        {
+            "no_reference": False,
+            "results": [{**_entry(score=70), "model_name": "a"}],
+        },
+    ]
+    footprints = {"a": {"size_bytes": 2_000_000_000}, "b": {}, "c": {}}
+
+    result = summarize_questions(questions, ["a", "b", "c"], footprints)
+
+    assert [m["model"] for m in result] == ["a", "b", "c"]
+    assert (result[0]["n"], result[0]["mean"]) == (2, 80.0)
+    assert result[0]["score_per_gb"] == 40.0
+    assert result[1]["n"] == 1
+    assert result[2]["n"] == 0

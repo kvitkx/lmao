@@ -50,6 +50,7 @@ class OllamaClient(Provider):
     """
 
     truncates_prompts = True
+    runtime_name = "ollama"
 
     def __init__(self):
         """Initializes the OllamaClient using environment variables if present."""

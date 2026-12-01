@@ -191,3 +191,43 @@ def recommend(models: list[dict], limits: dict | None = None) -> dict:
         CONFIDENCE_LOW if best["n"] < limits["min_questions"] else CONFIDENCE_HIGH
     )
     return {"model": best["model"], "rule": rule, "confidence": confidence}
+
+
+def summarize_questions(
+    questions: list,
+    labels: list,
+    footprints: dict,
+    limits: dict | None = None,
+) -> list[dict]:
+    """Per-model aggregates of the entries of a run's questions.
+
+    Args:
+        questions (list): Question dicts with `no_reference` and `results`, the
+            entries of which carry model_name, status, score, tps, cps,
+            time_sec, tokens and chars.
+        labels (list): The models to summarize, in the order of the result.
+        footprints (dict): Label to footprint (see `summarize_model`).
+        limits (dict, optional): As in `summarize_model`.
+
+    Returns:
+        list[dict]: One `summarize_model` result per label.
+    """
+    entries = {label: [] for label in labels}
+    for question in questions:
+        for entry in question["results"]:
+            entries[entry["model_name"]].append(
+                {
+                    "status": entry["status"],
+                    "score": entry["score"],
+                    "no_reference": question["no_reference"],
+                    "tps": entry["tps"],
+                    "cps": entry["cps"],
+                    "time_sec": entry["time_sec"],
+                    "tokens": entry["tokens"],
+                    "chars": entry["chars"],
+                }
+            )
+    return [
+        summarize_model(label, entries[label], footprints[label], limits)
+        for label in labels
+    ]
