@@ -305,7 +305,7 @@ export function answerBlocks(result: { answer?: string }): MdBlock[] {
 // Longest first, so a name that contains another one is replaced as a whole.
 export function shortenNames(blocks: MdBlock[], names: Record<string, string>): MdBlock[] {
     const pairs = Object.entries(names)
-        .filter(([full, short]) => full !== short)
+        .filter(([full, short]) => full && full !== short)
         .sort((a, b) => b[0].length - a[0].length);
     if (!pairs.length) return blocks;
     const byFull = new Map(pairs);

@@ -80,7 +80,6 @@ interface RunState {
     questions: number;
     active: number; // the question in progress (0-based), the anchor of the matrix window
     matrix: MatrixRow[];
-    mctx: MatrixContext | null; // the shared matrix context, see nextMatrix()
     current: NowRow[]; // the calls in flight
 }
 
@@ -96,6 +95,7 @@ interface TopStatus {
 let source: EventSource | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let loadWatch: Step[] = []; // rows that may still show the load notice
+let mctx: MatrixContext | null = null; // shared matrix context, see nextMatrix()
 
 const SLOW_LOAD_MS = 8000;
 
@@ -137,7 +137,6 @@ export const freshRun = (): RunState => ({
     questions: 0,
     active: 0,
     matrix: [],
-    mctx: null,
     current: [],
 });
 
@@ -268,16 +267,16 @@ export function runSlice() {
             const display = (m: string) => this.label(m);
             if (
                 !event ||
-                !run.mctx ||
-                run.mctx.steps !== run.steps ||
-                run.mctx.ids.length !== run.questions ||
-                run.mctx.cloud !== run.cloud ||
-                run.mctx.stopped !== stopped
+                !mctx ||
+                mctx.steps !== run.steps ||
+                mctx.ids.length !== run.questions ||
+                mctx.cloud !== run.cloud ||
+                mctx.stopped !== stopped
             ) {
-                run.mctx = matrixContext(run.steps, run.questions, display, run.cloud, stopped);
+                mctx = matrixContext(run.steps, run.questions, display, run.cloud, stopped);
                 return buildMatrix(run.steps, run.questions, display, run.cloud, stopped);
             }
-            return patchMatrix(run.matrix, run.mctx, event.phase ?? "", event.model);
+            return patchMatrix(run.matrix, mctx, event.phase ?? "", event.model);
         },
 
         observeMatrix(el: HTMLElement): void {
@@ -471,6 +470,7 @@ export function runSlice() {
         stopStream(): void {
             if (source) source.close();
             source = null;
+            mctx = null;
             reconnectSince = 0;
             this.run.reconnecting = false;
             if (timer) clearInterval(timer);
