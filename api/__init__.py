@@ -11,6 +11,7 @@ from flask import Flask
 
 from . import connection, estimate, evaluation, providers, runs, system
 from .errors import register_error_handlers
+from .guard import parse_allowed_hosts, register_guard
 from .services import Services, build_services
 
 # The templates and the static files live next to `api/`, not inside it.
@@ -35,6 +36,7 @@ def create_app(services: Services | None = None) -> Flask:
     app.config["HEARTBEAT_SEC"] = HEARTBEAT_SEC
     app.extensions["lmao"] = services or build_services()
     register_error_handlers(app)
+    register_guard(app, parse_allowed_hosts(os.environ.get("LMAO_ALLOWED_HOSTS")))
     for module in (system, providers, evaluation, runs, connection, estimate):
         app.register_blueprint(module.bp)
     return app

@@ -1388,3 +1388,110 @@ def test_the_tokens_of_a_finished_answer_are_dropped_but_the_slots_stay(registry
         "answer_token",
         "answer_done",
     ]
+
+
+# --- Host and Origin guard --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/", "/health", "/api/models", "/static/favicon.svg", "/api/connection"],
+)
+def test_foreign_host_is_rejected_with_403_json(client, path):
+    response = client.get(path, headers={"Host": "evil.example:5000"})
+
+    assert response.status_code == 403
+    assert response.is_json
+    body = response.get_json()
+    assert set(body) == {"error"}
+    assert "evil.example" not in body["error"]
+
+
+def test_cancel_with_foreign_origin_is_refused_and_leaves_task_running(
+    client, registry
+):
+    task = registry.add("x")
+
+    response = client.post(
+        "/api/evaluate/x/cancel",
+        headers={"Origin": "http://evil.example"},
+    )
+
+    assert response.status_code == 403
+    assert response.is_json
+    body = response.get_json()
+    assert set(body) == {"error"}
+    assert "evil.example" not in body["error"]
+    assert not task.cancel.is_set()
+
+
+def test_cancel_with_matching_origin_is_accepted(client, registry):
+    task = registry.add("x")
+
+    response = client.post(
+        "/api/evaluate/x/cancel",
+        headers={"Origin": "http://localhost"},
+    )
+
+    assert response.status_code == 202
+    assert task.cancel.is_set()
+
+
+def test_put_connection_with_foreign_origin_leaves_saved_connection_unchanged(
+    client, services
+):
+    _save_connection(services)
+
+    response = client.put(
+        "/api/connection",
+        json={"base_url": "https://attacker.example/v1", "api_key": "sk-new"},
+        headers={"Origin": "http://evil.example"},
+    )
+
+    assert response.status_code == 403
+    assert "evil.example" not in response.get_json()["error"]
+    saved = services.connection_store.load()
+    assert saved["base_url"] == "https://api.example.com/v1"
+    assert saved["api_key"] == "sk-secret-1234"
+
+
+def test_delete_connection_with_foreign_origin_leaves_saved_connection_unchanged(
+    client, services
+):
+    _save_connection(services)
+
+    response = client.delete(
+        "/api/connection",
+        headers={"Origin": "http://evil.example"},
+    )
+
+    assert response.status_code == 403
+    assert "evil.example" not in response.get_json()["error"]
+    assert services.connection_store.load() is not None
+
+
+def test_allowed_hosts_env_permits_configured_host(monkeypatch):
+    from api import create_app
+
+    monkeypatch.setenv("LMAO_ALLOWED_HOSTS", "lmao.lan, my-vm")
+    custom_app = create_app()
+    custom_app.config["TESTING"] = True
+    custom_client = custom_app.test_client()
+
+    ok = custom_client.get("/health", headers={"Host": "lmao.lan:2866"})
+    bad = custom_client.get("/health", headers={"Host": "other.lan:2866"})
+
+    assert ok.status_code == 200
+    assert bad.status_code == 403
+
+
+def test_sec_fetch_site_is_ignored_when_host_and_origin_match(client, registry):
+    task = registry.add("x")
+
+    response = client.post(
+        "/api/evaluate/x/cancel",
+        headers={"Origin": "http://localhost", "Sec-Fetch-Site": "cross-site"},
+    )
+
+    assert response.status_code == 202
+    assert task.cancel.is_set()

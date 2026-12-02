@@ -38,6 +38,7 @@ services:
       - "127.0.0.1:5000:5000"
     environment:
       - OLLAMA_BASE_URL=http://ollama:11434
+      # - LMAO_ALLOWED_HOSTS=lmao.lan  # needed when reached via a hostname or reverse proxy
     volumes:
       - lmao_data:/app/data
     depends_on:
@@ -99,7 +100,7 @@ gh attestation verify oci://docker.io/kvitkx/lmao:latest --repo kvitkx/lmao
 
 ## Security
 
-lmao is a local tool for one trusted user and has no authentication. Do not expose its port to a network, which is why the examples bind to `127.0.0.1`. Details and how to report a vulnerability: [SECURITY.md](https://github.com/kvitkx/lmao/blob/main/SECURITY.md).
+lmao is a local tool for one trusted user and has no authentication. Do not expose its port to a network, which is why the examples bind to `127.0.0.1`. Reaching the app through a hostname or reverse proxy needs `LMAO_ALLOWED_HOSTS`. Details and how to report a vulnerability: [SECURITY.md](https://github.com/kvitkx/lmao/blob/main/SECURITY.md).
 
 ## License
 
