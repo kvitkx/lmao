@@ -5,20 +5,10 @@ estimate and the connection check all read these values from here, so none of
 them has to import the evaluation pipeline.
 """
 
-from .provider import KEEP_ALIVE, generate_options
+from .provider import KEEP_ALIVE, split_params
+from .settings import SCOPE_JUDGE, scope_defaults
 
-JUDGE_NUM_CTX = 8192
-JUDGE_NUM_PREDICT = 1000
-JUDGE_SEED = 42
-
-# The parameters of a judge call by their neutral names (see `core.project`):
-# what the web UI writes into a project, and what the preview and the checks use.
-JUDGE_PARAMS = {
-    "temperature": 0,
-    "seed": JUDGE_SEED,
-    "context_length": JUDGE_NUM_CTX,
-    "max_output_tokens": JUDGE_NUM_PREDICT,
-}
+JUDGE_PARAMS = scope_defaults(SCOPE_JUDGE)
 
 
 def judge_options(attempt: int = 0, params: dict | None = None) -> dict:
@@ -30,7 +20,7 @@ def judge_options(attempt: int = 0, params: dict | None = None) -> dict:
         params (dict, optional): The parameters of the judge of a project.
             Defaults to `JUDGE_PARAMS`.
     """
-    options = generate_options(JUDGE_PARAMS if params is None else params)
+    _, options = split_params(JUDGE_PARAMS if params is None else params)
     if "seed" in options:
         options["seed"] += attempt
     return options
@@ -46,10 +36,11 @@ def judge_kwargs(
 
     One place for the run and for the request preview, so they cannot drift.
     """
+    think, _ = split_params(JUDGE_PARAMS if params is None else params)
     return {
         "system_prompt": system_prompt,
         "format": format,
-        "think": False,
+        "think": False if think is None else think,
         "options": judge_options(attempt, params),
         "keep_alive": KEEP_ALIVE,
     }

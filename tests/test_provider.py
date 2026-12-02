@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from core.ollama_client import OllamaClient
-from core.provider import Provider, generate_options
+from core.provider import Provider, ProviderResolver, generate_options, split_params
 
 
 class _Minimal(Provider):
@@ -94,3 +94,22 @@ def test_neutral_parameters_become_the_option_names_of_generate():
 def test_only_a_local_ollama_names_its_runtime():
     assert OllamaClient().runtime_name == "ollama"
     assert _Minimal().runtime_name is None
+
+
+def test_split_params_separates_think_from_options():
+    think, options = split_params({"max_output_tokens": 1000, "think": False})
+
+    assert think is False
+    assert options == {"num_predict": 1000}
+
+
+def test_provider_resolver_maps_ids_and_rejects_unknown():
+    local = _Minimal()
+    remote = _Minimal()
+    resolver = ProviderResolver({"local": local, "remote": remote})
+
+    assert resolver.ids == ("local", "remote")
+    assert resolver.get("local") is local
+    assert resolver.get("remote") is remote
+    with pytest.raises(KeyError, match="missing"):
+        resolver.get("missing")

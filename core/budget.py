@@ -8,7 +8,6 @@ so the estimate follows them when they change.
 
 import math
 
-from .judge import JUDGE_NUM_PREDICT
 from .prompts import (
     GRADER_SYSTEM,
     MAX_ANSWER_WORDS,
@@ -18,13 +17,14 @@ from .prompts import (
     build_grading_prompt,
     build_summary_prompt,
 )
+from .settings import SCOPE_JUDGE, default_of
 
 # A rough rule of thumb; real tokenizers differ.
 CHARS_PER_TOKEN = 4
 # Length of an answer or a generated reference: (short, at the word limit).
 TEXT_CHARS = (200, MAX_ANSWER_WORDS * 6)
 # Tokens the judge writes per call: (low, high).
-REFERENCE_OUTPUT_TOKENS = (100, JUDGE_NUM_PREDICT)
+REFERENCE_OUTPUT_TOKENS = (100, default_of(SCOPE_JUDGE, "max_output_tokens"))
 GRADE_OUTPUT_TOKENS = (60, 300)
 SUMMARY_OUTPUT_TOKENS = (150, 600)
 

@@ -10,9 +10,10 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import contextmanager
-from typing import NamedTuple
 
-GENERATE_TIMEOUT_SEC = 600
+from .settings import SCOPE_EXECUTION, default_of
+
+DEFAULT_TIMEOUT_S = default_of(SCOPE_EXECUTION, "timeout_s")
 # Models stay loaded between the calls of one phase and are unloaded explicitly.
 KEEP_ALIVE = "10m"
 
@@ -39,7 +40,16 @@ _OPTION_NAMES = {
 
 def generate_options(params: dict) -> dict:
     """The `options` of `Provider.generate` for neutral parameters."""
-    return {_OPTION_NAMES.get(name, name): value for name, value in params.items()}
+    return {
+        _OPTION_NAMES.get(name, name): value
+        for name, value in params.items()
+        if name != "think"
+    }
+
+
+def split_params(params: dict) -> tuple[bool | None, dict]:
+    """Splits neutral params into `(think, options)` for `Provider.generate`."""
+    return params.get("think"), generate_options(params)
 
 
 class Provider(ABC):
@@ -69,7 +79,7 @@ class Provider(ABC):
         think: bool | None = None,
         options: dict | None = None,
         keep_alive: int | str = 0,
-        timeout: int = GENERATE_TIMEOUT_SEC,
+        timeout: int = DEFAULT_TIMEOUT_S,
     ) -> dict:
         """Generates a text response from a specific model.
 
@@ -105,7 +115,7 @@ class Provider(ABC):
         think: bool | None = None,
         options: dict | None = None,
         keep_alive: int | str = 0,
-        timeout: int = GENERATE_TIMEOUT_SEC,
+        timeout: int = DEFAULT_TIMEOUT_S,
         on_token: Callable[[str], None] | None = None,
         cancel: threading.Event | None = None,
     ) -> dict:
@@ -173,18 +183,26 @@ class Provider(ABC):
         return None
 
 
-class Providers(NamedTuple):
-    """The two providers of one run.
+class ProviderResolver:
+    """Maps a provider id from a project to its `Provider` instance."""
 
-    Attributes:
-        candidate (Provider): Serves the candidates. It is also the source of
-            their size on disk, their memory and the runtime version.
-        judge (Provider): Serves the references, the grades and the summary.
-            It can be the same object as `candidate`.
-    """
+    def __init__(self, clients: dict[str, Provider]):
+        self._clients = dict(clients)
 
-    candidate: Provider
-    judge: Provider
+    def get(self, provider_id: str) -> Provider:
+        """Returns the provider for `provider_id`, or raises `KeyError`."""
+        try:
+            return self._clients[provider_id]
+        except KeyError:
+            raise KeyError(f"Unknown provider id: {provider_id!r}") from None
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        """The provider ids this resolver knows."""
+        return tuple(self._clients)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ProviderResolver) and self._clients == other._clients
 
 
 @contextmanager

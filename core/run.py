@@ -8,8 +8,10 @@ callback and the providers are given.
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 
-from .provider import Providers
+from .provider import Provider, ProviderResolver
+from .settings import ResolvedExecution, resolve_execution
 
 PHASE_REFERENCE = "reference"
 PHASE_ANSWER = "answer"
@@ -65,9 +67,9 @@ class Run:
     progress.
 
     Attributes:
-        providers (Providers): The candidate and the judge provider of the run.
-        finished (set[str]): Keys of the finished steps. A resumed run starts
-            with the keys of the saved run.
+        resolver (ProviderResolver): Maps provider ids to `Provider` instances.
+        done (int): Count of finished steps. A resumed run starts from
+            `store.done_count()`.
         store (Store): The store of the run: every result is saved there
             before its step is reported. None in tests of the bare state.
         project (Project): The definition of the run.
@@ -79,45 +81,60 @@ class Run:
         task_id: str,
         callback: Callable,
         total: int,
-        providers: Providers,
+        resolver: ProviderResolver,
         cancel: threading.Event | None = None,
-        finished=(),
+        done: int = 0,
         on_step: Callable | None = None,
         store=None,
         project=None,
         versions: dict | None = None,
+        execution: ResolvedExecution | None = None,
     ):
         self.task_id = task_id
         self.callback = callback
         self.total = total
-        self.providers = providers
+        self.resolver = resolver
         self.cancel = cancel or threading.Event()
-        self.finished = set(finished)
+        self._done = done
         self.on_step = on_step
         self.store = store
         self.project = project
         self.versions = versions or {}
-        self.project_questions = (
-            {q.id: q for q in project.questions} if project is not None else {}
+        self.execution = execution or resolve_execution(
+            project.execution if project is not None else None
         )
+        self._in_flight: dict[str, int] = {}
         self._lock = threading.Lock()
+
+    @contextmanager
+    def track_call(self, role: str):
+        """Tracks concurrent calls per role under the Run lock."""
+        with self._lock:
+            count = self._in_flight.get(role, 0) + 1
+            self._in_flight[role] = count
+        try:
+            yield count
+        finally:
+            with self._lock:
+                self._in_flight[role] -= 1
+
+    def client(self, provider_id: str) -> Provider:
+        """Returns the provider for `provider_id`."""
+        return self.resolver.get(provider_id)
 
     @property
     def done(self) -> int:
-        return len(self.finished)
+        return self._done
 
     def check(self) -> None:
         """Called between steps: stops the run if it was asked to stop."""
         if self.cancel.is_set():
             raise RunCancelled()
 
-    def is_done(self, phase: str, model=None, question=None) -> bool:
-        return step_key(phase, model, question) in self.finished
-
     def advance(self, phase: str, model=None, question=None) -> None:
         """Marks one step as finished without an event (a skipped step)."""
         with self._lock:
-            self.finished.add(step_key(phase, model, question))
+            self._done += 1
 
     def emit(self, event_type, phase, model=None, question=None, **extra) -> None:
         """Pushes an event carrying the phase, model, question and progress."""
@@ -130,7 +147,7 @@ class Run:
         The run is saved first, so the UI is never ahead of the disk.
         """
         with self._lock:
-            self.finished.add(step_key(phase, model, question))
+            self._done += 1
             if self.on_step:
                 self.on_step()
             self._send(event_type, phase, model, question, extra)

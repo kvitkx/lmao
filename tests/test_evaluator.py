@@ -7,7 +7,9 @@ logic without any model. Every test runs in a temporary working directory (see
 ``conftest.py``), so the pipeline's relative ``history/`` folder is isolated.
 """
 
+import dataclasses
 import json
+import os
 import re
 import threading
 from collections import Counter
@@ -17,12 +19,8 @@ import pytest
 
 from core.checkpoint import replay_events
 from core.evaluator import EvaluationPipeline
-from core.judge import (
-    JUDGE_NUM_CTX,
-    JUDGE_NUM_PREDICT,
-    JUDGE_SEED,
-    judge_kwargs,
-)
+from core.judge import judge_kwargs
+from core.project import Provider as ProjectProvider
 from core.project import build_project
 from core.prompts import (
     CATEGORIES,
@@ -32,10 +30,15 @@ from core.prompts import (
     SUMMARY_SYSTEM,
     build_answer_prompt,
 )
-from core.provider import Provider, Providers
+from core.provider import Provider, ProviderResolver
 from core.scoring import thresholds
+from core.settings import SCOPE_JUDGE, default_of
 from core.store import Store
 from core.version import lmao_version
+
+JUDGE_NUM_CTX = default_of(SCOPE_JUDGE, "context_length")
+JUDGE_NUM_PREDICT = default_of(SCOPE_JUDGE, "max_output_tokens")
+JUDGE_SEED = default_of(SCOPE_JUDGE, "seed")
 
 TASK_ID = "run_test_20260101_000000"
 
@@ -227,18 +230,42 @@ class Pipeline(EvaluationPipeline):
         super().__init__(durable=False)
         self.candidate = candidate
 
+    def _resolver(self, project, judge):
+        judge_client = judge or self.candidate
+        clients = {
+            p.id: (self.candidate if p.id == "local" else judge_client)
+            for p in project.providers
+        }
+        if project.judge.provider == "local" and judge is not None:
+            clients["local"] = judge
+        return ProviderResolver(clients)
+
     def run_evaluation(
         self, task_id, payload, update_status_cb, judge=None, cancel=None
     ):
-        providers = Providers(self.candidate, judge or self.candidate)
         project = build_project(payload, openai_url="https://api.example.com/v1")
         super().run_evaluation(
-            task_id, project, update_status_cb, providers, cancel=cancel
+            task_id,
+            project,
+            update_status_cb,
+            self._resolver(project, judge),
+            cancel=cancel,
         )
 
     def resume_evaluation(self, task_id, update_status_cb, judge=None, cancel=None):
-        providers = Providers(self.candidate, judge or self.candidate)
-        super().resume_evaluation(task_id, update_status_cb, providers, cancel=cancel)
+        store = Store.open(
+            os.path.join(self.history_dir, task_id), durable=self.durable
+        )
+        try:
+            project = store.project
+        finally:
+            store.close()
+        super().resume_evaluation(
+            task_id,
+            update_status_cb,
+            self._resolver(project, judge),
+            cancel=cancel,
+        )
 
 
 def make_payload(**overrides):
@@ -366,7 +393,7 @@ def test_full_run_emits_events_and_saves_results():
     assert events[-2]["progress"] == {"done": 6, "total": 6}
 
     results = load(pipeline, "evaluation_results.json")
-    assert results["schema_version"] == 5
+    assert results["schema_version"] == 6
     assert "finished_steps" not in results
     assert results["thresholds"] == thresholds()
     assert results["task_id"] == TASK_ID
@@ -1037,8 +1064,12 @@ def test_results_describe_how_the_run_was_made():
         "seed": JUDGE_SEED,
         "context_length": JUDGE_NUM_CTX,
         "max_output_tokens": JUDGE_NUM_PREDICT,
+        "think": False,
     }
-    assert data["settings"]["candidates"]["cand-a"] == {"max_output_tokens": 1000}
+    assert data["settings"]["candidates"]["cand-a"] == {
+        "max_output_tokens": 1000,
+        "think": False,
+    }
 
 
 # --- stop and resume --------------------------------------------------------
@@ -1206,7 +1237,11 @@ def test_replay_events_rebuild_the_stream_of_a_stopped_run():
     pipeline = Pipeline(StopAfter(cancel))
     run_with(pipeline, two_questions(), cancel=cancel)
 
-    events = replay_events(saved(pipeline), finished_steps(pipeline))
+    store = Store.open(str(Path(pipeline.history_dir) / TASK_ID))
+    try:
+        events = replay_events(store)
+    finally:
+        store.close()
 
     assert [(e["type"], e["model"], e["question"]) for e in events] == [
         ("reference_done", "judge", "q1"),
@@ -1225,7 +1260,11 @@ def test_replay_counts_a_skipped_grading_without_an_event():
     pipeline = Pipeline(FakeOllama(answers={"cand-b": fail("oom")}))
     run_with(pipeline, make_payload())
 
-    events = replay_events(saved(pipeline), finished_steps(pipeline))
+    store = Store.open(str(Path(pipeline.history_dir) / TASK_ID))
+    try:
+        events = replay_events(store)
+    finally:
+        store.close()
 
     assert [e["type"] for e in events] == [
         "reference_done",
@@ -1325,11 +1364,20 @@ def test_each_phase_uses_its_own_provider_and_unloads_from_it():
     judge = FakeOllama()
     events = []
 
+    base = build_project(make_payload())
+    project = dataclasses.replace(
+        base,
+        providers=(
+            ProjectProvider("local", "ollama", None),
+            ProjectProvider("judge", "ollama", None),
+        ),
+        judge=dataclasses.replace(base.judge, provider="judge"),
+    )
     EvaluationPipeline(durable=False).run_evaluation(
         TASK_ID,
-        build_project(make_payload()),
+        project,
         lambda task_id, event: events.append(event),
-        Providers(candidate, judge),
+        ProviderResolver({"local": candidate, "judge": judge}),
     )
 
     assert events[-1]["type"] == "completed"
@@ -1347,3 +1395,15 @@ def test_each_phase_uses_its_own_provider_and_unloads_from_it():
     # size, memory and version come from the candidate provider
     assert judge.footprint_calls == []
     assert candidate.footprint_calls == ["cand-a", "cand-b"]
+
+
+@pytest.mark.parametrize("judge_provider", ["ollama", "ollama_cloud"])
+def test_a_full_run_never_calls_store_snapshot(monkeypatch, judge_provider):
+    def forbid(_self):
+        raise AssertionError("Store.snapshot() must not be called during a run")
+
+    monkeypatch.setattr(Store, "snapshot", forbid)
+    pipeline = Pipeline(FakeOllama())
+    events = run_with(pipeline, make_payload(judge_provider=judge_provider))
+
+    assert events[-1]["type"] == "completed"

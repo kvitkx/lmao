@@ -310,8 +310,8 @@ function runData(extra: Record<string, unknown> = {}): any {
             providers: [LOCAL],
         },
         settings: {
-            judge: { temperature: 0, seed: 42, context_length: 8192, max_output_tokens: 1000 },
-            candidates: { a: { max_output_tokens: 1000 }, b: { max_output_tokens: 1000 } },
+            judge: { temperature: 0, seed: 42, context_length: 8192, max_output_tokens: 1000, think: false },
+            candidates: { a: { max_output_tokens: 1000, think: false }, b: { max_output_tokens: 1000, think: false } },
         },
         ...extra,
     };
@@ -320,7 +320,7 @@ function runData(extra: Record<string, unknown> = {}): any {
 test("buildRunLines: the facts of the run and its generation parameters", () => {
     assert.deepEqual(details.buildRunLines(runData()), [
         "started 2026-10-31 17:42 · finished 20:09 · took 2 h 27 min · backend ollama 0.21.0 · lmao v2.4.0 · judge j (local) · 2 candidates · 3 questions · 16 steps",
-        "candidates: temperature and seed are model defaults · max_output_tokens 1000 | judge: temperature 0 · seed 42 · context_length 8192 · max_output_tokens 1000",
+        "candidates: temperature and seed are model defaults · max_output_tokens 1000 · think false | judge: temperature 0 · seed 42 · context_length 8192 · max_output_tokens 1000 · think false",
     ]);
 });
 

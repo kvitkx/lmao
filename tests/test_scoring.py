@@ -8,10 +8,6 @@ from core.prompts import CATEGORIES
 from core.scoring import (
     CONFIDENCE_HIGH,
     CONFIDENCE_LOW,
-    CRITICAL_BELOW,
-    MIN_QUESTIONS,
-    PASS_MIN_SCORE,
-    PASS_RATE_THRESHOLD,
     RULE_FASTEST_ABOVE_THRESHOLD,
     RULE_HIGHEST_MEDIAN,
     RULE_NONE_GRADED,
@@ -24,6 +20,12 @@ from core.scoring import (
     summarize_questions,
     thresholds,
 )
+from core.settings import SCOPE_SCORING, default_of
+
+PASS_MIN_SCORE = default_of(SCOPE_SCORING, "pass_min_score")
+CRITICAL_BELOW = default_of(SCOPE_SCORING, "critical_below")
+PASS_RATE_THRESHOLD = default_of(SCOPE_SCORING, "pass_rate")
+MIN_QUESTIONS = default_of(SCOPE_SCORING, "min_questions")
 
 
 def _entry(

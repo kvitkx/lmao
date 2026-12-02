@@ -6,9 +6,9 @@ and every result is saved in the store of the run before its step is reported
 as finished.
 """
 
-from .checkpoint import SOURCE_GENERATED, SOURCE_PROVIDED
+from .checkpoint import SOURCE_GENERATED, SOURCE_NONE, SOURCE_PROVIDED
 from .judge import judge_kwargs
-from .project import resolved_params
+from .project import Question, resolved_params
 from .prompts import (
     GRADE_SCHEMA,
     GRADER_SYSTEM,
@@ -22,17 +22,15 @@ from .prompts import (
     read_reply,
     remove_think_tags,
 )
+from .provider import loaded
 from .run import PHASE_GRADING, PHASE_REFERENCE, PHASE_SUMMARY, Run
 from .scoring import (
     STATUS_GENERATION_ERROR,
     STATUS_JUDGE_ERROR,
     recommend,
-    summarize_questions,
+    summarize_rows,
 )
 from .store import KIND_GRADE, KIND_REFERENCE, KIND_SUMMARY, CallRecord
-
-MAX_REFERENCE_ATTEMPTS = 2
-MAX_GRADE_ATTEMPTS = 3
 
 
 def judge_generate(
@@ -53,7 +51,13 @@ def judge_generate(
     kwargs = judge_kwargs(
         system_prompt, attempt, format, resolved_params(run.project, judge)
     )
-    result = run.providers.judge.generate(judge.model, prompt, **kwargs)
+    with run.track_call("judge") as concurrency:
+        result = run.client(judge.provider).generate(
+            judge.model,
+            prompt,
+            timeout=run.execution.timeout_s,
+            **kwargs,
+        )
     call_id = run.store.add_call(
         kind,
         CallRecord.from_result(
@@ -61,6 +65,7 @@ def judge_generate(
             judge.model,
             result,
             attempt=attempt + 1,
+            concurrency=concurrency,
             params=kwargs["options"],
             runtime_version=run.versions.get(judge.provider),
         ),
@@ -71,31 +76,38 @@ def judge_generate(
 # --- A: references ----------------------------------------------------------
 
 
-def make_reference(run: Run, question: dict) -> None:
-    judge = run.project.judge.model
-    if run.is_done(PHASE_REFERENCE, judge, question["id"]):
+def make_references(run: Run) -> None:
+    """Generates or records references for every pending question under one load."""
+    pending = list(run.store.pending_references())
+    if not pending:
         return
+    judge = run.project.judge
+    with loaded(run.client(judge.provider), judge.model):
+        for question in pending:
+            make_reference(run, question)
+
+
+def make_reference(run: Run, question: Question) -> None:
+    judge = run.project.judge.model
     run.check()
-    run.emit("reference_start", PHASE_REFERENCE, judge, question["id"])
+    run.emit("reference_start", PHASE_REFERENCE, judge, question.id)
 
     call_id = None
-    if question["reference"]["source"] != SOURCE_PROVIDED:
-        text, call_id = generate_reference(run, question["question"])
-        if text:
-            question["reference"] = {"text": text, "source": SOURCE_GENERATED}
-            question["no_reference"] = False
+    if question.reference:
+        text = question.reference
+        source = SOURCE_PROVIDED
+    else:
+        text, call_id = generate_reference(run, question.question)
+        source = SOURCE_GENERATED if text else SOURCE_NONE
 
-    reference = question["reference"]
-    run.store.add_reference(
-        question["id"], reference["text"], reference["source"], call_id
-    )
+    run.store.add_reference(question.id, text, source, call_id)
     run.complete(
         "reference_done",
         PHASE_REFERENCE,
         judge,
-        question["id"],
-        success=not question["no_reference"],
-        source=reference["source"],
+        question.id,
+        success=text is not None,
+        source=source,
     )
 
 
@@ -103,7 +115,7 @@ def generate_reference(run: Run, question: str) -> tuple[str | None, str | None]
     """Returns a complete reference answer and the id of the call that made it,
     or (None, the id of the last call) after the last attempt."""
     call_id = None
-    for attempt in range(MAX_REFERENCE_ATTEMPTS):
+    for attempt in range(run.execution.reference_attempts):
         result, call_id = judge_generate(
             run,
             KIND_REFERENCE,
@@ -121,23 +133,24 @@ def generate_reference(run: Run, question: str) -> tuple[str | None, str | None]
 # --- C: grading -------------------------------------------------------------
 
 
-def grade_entry(run: Run, question: dict, entry: dict) -> None:
-    model = entry["model_name"]
-    if run.is_done(PHASE_GRADING, model, question["id"]):
-        return
+def grade_answers(run: Run) -> None:
+    """Grades every pending answer from the store."""
+    for item in run.store.pending_grades():
+        grade_answer(run, item["answer_id"])
+
+
+def grade_answer(run: Run, answer_id: str) -> None:
     run.check()
-
-    if entry["status"] == STATUS_GENERATION_ERROR:
-        # Nothing to grade: the store counts the step as finished.
-        run.advance(PHASE_GRADING, model, question["id"])
+    inp = run.store.grading_input(answer_id)
+    if inp["status"] == STATUS_GENERATION_ERROR:
         return
 
-    run.emit("grading_start", PHASE_GRADING, model, question["id"])
-    grade_result, error, call_id = grade(run, question, entry)
+    model = next(c.label for c in run.project.candidates if c.id == inp["candidate_id"])
+    run.emit("grading_start", PHASE_GRADING, model, inp["question_id"])
+    grade_result, error, call_id = grade(run, inp)
     if grade_result:
-        entry.update(grade_result)
         run.store.add_grade(
-            entry["answer_id"],
+            answer_id,
             status="ok",
             category=grade_result["category"],
             score=grade_result["score"],
@@ -146,9 +159,8 @@ def grade_entry(run: Run, question: dict, entry: dict) -> None:
             call_id=call_id,
         )
     else:
-        entry.update(status=STATUS_JUDGE_ERROR, error=error)
         run.store.add_grade(
-            entry["answer_id"],
+            answer_id,
             status=STATUS_JUDGE_ERROR,
             category=None,
             score=None,
@@ -161,29 +173,27 @@ def grade_entry(run: Run, question: dict, entry: dict) -> None:
         "grading_done",
         PHASE_GRADING,
         model,
-        question["id"],
+        inp["question_id"],
         success=grade_result is not None,
         error=error,
     )
 
 
-def grade(
-    run: Run, question: dict, entry: dict
-) -> tuple[dict | None, str | None, str | None]:
+def grade(run: Run, inp: dict) -> tuple[dict | None, str | None, str | None]:
     """Grades one answer. Returns (grade, None, call id) or (None, error, call id)."""
     prompt = build_grading_prompt(
-        question["question"],
-        question["reference"]["text"],
+        inp["question"],
+        inp["reference"],
         run.project.criteria,
-        question["specific_rationale"],
-        entry["answer"],
-        entry["truncated"],
+        inp["specific_rationale"],
+        inp["answer"],
+        inp["truncated"],
     )
     context = resolved_params(run.project, run.project.judge).get("context_length")
 
     error = "Unknown error."
     call_id = None
-    for attempt in range(MAX_GRADE_ATTEMPTS):
+    for attempt in range(run.execution.grade_attempts):
         system_prompt = GRADER_SYSTEM
         if attempt > 0:
             system_prompt += f" Your previous reply was rejected: {error}"
@@ -197,7 +207,7 @@ def grade(
 
         # Ollama silently cuts a prompt that does not fit the context window.
         if (
-            run.providers.judge.truncates_prompts
+            run.client(run.project.judge.provider).truncates_prompts
             and context is not None
             and result["prompt_eval_count"] >= context
         ):
@@ -214,14 +224,16 @@ def grade(
 # --- D: summary -------------------------------------------------------------
 
 
-def summarize(run: Run, questions: list) -> dict:
+def summarize(run: Run) -> dict:
     judge = run.project.judge.model
     run.check()
     run.emit("summary_start", PHASE_SUMMARY, judge)
 
     labels = [candidate.label for candidate in run.project.candidates]
     limits = run.project.scoring.as_dict()
-    models = summarize_questions(questions, labels, run.store.footprints(), limits)
+    models = summarize_rows(
+        run.store.scoring_rows(), labels, run.store.footprints(), limits
+    )
     recommendation = recommend(models, limits)
 
     result, call_id = judge_generate(

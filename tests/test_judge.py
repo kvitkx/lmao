@@ -4,14 +4,13 @@ Unit tests for the options of a judge call.
 
 from pathlib import Path
 
-from core.judge import (
-    JUDGE_NUM_CTX,
-    JUDGE_NUM_PREDICT,
-    JUDGE_SEED,
-    judge_kwargs,
-    judge_options,
-)
+from core.judge import judge_kwargs, judge_options
 from core.provider import KEEP_ALIVE
+from core.settings import SCOPE_JUDGE, default_of
+
+JUDGE_NUM_CTX = default_of(SCOPE_JUDGE, "context_length")
+JUDGE_NUM_PREDICT = default_of(SCOPE_JUDGE, "max_output_tokens")
+JUDGE_SEED = default_of(SCOPE_JUDGE, "seed")
 
 ROOT = Path(__file__).parent.parent
 

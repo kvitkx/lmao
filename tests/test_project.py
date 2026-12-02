@@ -8,9 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from core.judge import JUDGE_NUM_CTX, JUDGE_NUM_PREDICT, JUDGE_SEED
 from core.project import (
-    CANDIDATE_MAX_OUTPUT_TOKENS,
     FORMAT,
     ProjectError,
     answer_input_sha256,
@@ -24,6 +22,12 @@ from core.project import (
     to_text,
 )
 from core.scoring import thresholds
+from core.settings import SCOPE_CANDIDATE, SCOPE_JUDGE, default_of
+
+JUDGE_NUM_CTX = default_of(SCOPE_JUDGE, "context_length")
+JUDGE_NUM_PREDICT = default_of(SCOPE_JUDGE, "max_output_tokens")
+JUDGE_SEED = default_of(SCOPE_JUDGE, "seed")
+CANDIDATE_MAX_OUTPUT_TOKENS = default_of(SCOPE_CANDIDATE, "max_output_tokens")
 
 HEADER = {"type": "lmao", "format": FORMAT}
 PROVIDER = {"type": "provider", "id": "local", "kind": "ollama"}
@@ -593,8 +597,9 @@ def test_a_payload_becomes_a_project_with_the_parameters_of_today():
         "seed": JUDGE_SEED,
         "context_length": JUDGE_NUM_CTX,
         "max_output_tokens": JUDGE_NUM_PREDICT,
+        "think": False,
     }
-    expected = {"max_output_tokens": CANDIDATE_MAX_OUTPUT_TOKENS}
+    expected = {"max_output_tokens": CANDIDATE_MAX_OUTPUT_TOKENS, "think": False}
     assert [
         (c.id, c.provider, c.model, c.label, c.params) for c in project.candidates
     ] == [

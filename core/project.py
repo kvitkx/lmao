@@ -26,7 +26,6 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from .connection import InvalidConnection, normalize_url
-from .judge import JUDGE_NUM_CTX, JUDGE_NUM_PREDICT, JUDGE_SEED
 from .prompts import (
     GRADE_SCHEMA,
     GRADER_SYSTEM,
@@ -36,6 +35,13 @@ from .prompts import (
 )
 from .provider import JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI
 from .scoring import thresholds
+from .settings import (
+    SCOPE_CANDIDATE,
+    SCOPE_JUDGE,
+    Setting,
+    param_specs,
+    scope_defaults,
+)
 
 FORMAT = 1
 X_PREFIX = "x-"
@@ -48,8 +54,6 @@ MAX_QUESTIONS = 10_000
 MAX_CANDIDATES = 1_000
 MAX_TEXT_CHARS = 200_000
 MAX_NAME_CHARS = 200
-# How many tokens a candidate may write when the web UI sets no limit.
-CANDIDATE_MAX_OUTPUT_TOKENS = 1_000
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _ENV_RE = re.compile(rf"{SECRET_PREFIX}[A-Z0-9_]+")
@@ -181,16 +185,30 @@ def _is_number(value) -> bool:
     return _is_int(value) or isinstance(value, float)
 
 
+def _is_bool(value) -> bool:
+    return isinstance(value, bool)
+
+
+def _param_rule(setting: Setting):
+    kind = "an integer" if setting.type == "int" else "a number"
+    if setting.type == "bool":
+        return _is_bool, "a boolean"
+    check_type = _is_int if setting.type == "int" else _is_number
+    low, high = setting.bounds or (None, None)
+    if low is not None and high is not None:
+        return (
+            lambda v, f=check_type, lo=low, hi=high: f(v) and lo <= v <= hi
+        ), f"{kind} from {low} to {high}"
+    if low is not None:
+        return (
+            lambda v, f=check_type, lo=low: f(v) and v >= lo
+        ), f"{kind}, {low} or more"
+    return check_type, kind
+
+
 # Neutral names: every provider maps them to its own (`num_predict` for Ollama).
 # Anything engine-specific goes into `backend_options` of a candidate.
-_PARAMS = {
-    "max_output_tokens": (lambda v: _is_int(v) and v >= 1, "an integer, 1 or more"),
-    "context_length": (lambda v: _is_int(v) and v >= 1, "an integer, 1 or more"),
-    "temperature": (lambda v: _is_number(v) and v >= 0, "a number, 0 or more"),
-    "top_p": (lambda v: _is_number(v) and 0 <= v <= 1, "a number from 0 to 1"),
-    "top_k": (lambda v: _is_int(v) and v >= 0, "an integer, 0 or more"),
-    "seed": (_is_int, "an integer"),
-}
+_PARAMS = {key: _param_rule(spec) for key, spec in param_specs().items()}
 
 
 def _clean_params(values, line) -> dict:
@@ -795,7 +813,7 @@ def build_project(
             raise ProjectError("the OpenAI judge needs a base URL.")
         providers.append(Provider(judge_provider, provider_kind, url))
 
-    candidate_params = {"max_output_tokens": CANDIDATE_MAX_OUTPUT_TOKENS}
+    candidate_params = scope_defaults(SCOPE_CANDIDATE)
     candidates = tuple(
         Candidate(
             id=f"c{index}",
@@ -828,12 +846,7 @@ def build_project(
             id="judge",
             provider=judge_provider,
             model=payload["judge"].strip(),
-            params={
-                "temperature": 0,
-                "seed": JUDGE_SEED,
-                "context_length": JUDGE_NUM_CTX,
-                "max_output_tokens": JUDGE_NUM_PREDICT,
-            },
+            params=scope_defaults(SCOPE_JUDGE),
         ),
         candidates=candidates,
         criteria=(payload.get("base_rationale") or "").strip(),

@@ -2,10 +2,12 @@
 Unit tests for the connection preflight. The provider is a scripted fake.
 """
 
-from core.judge import JUDGE_NUM_PREDICT
 from core.preflight import CHECK_TIMEOUT_SEC, DETAIL_LIMIT, run_preflight
 from core.prompts import GRADE_SCHEMA
 from core.provider import Provider
+from core.settings import SCOPE_JUDGE, default_of
+
+JUDGE_NUM_PREDICT = default_of(SCOPE_JUDGE, "max_output_tokens")
 
 GRADE = '{"comment": "ok", "category": "perfect", "score": 95}'
 

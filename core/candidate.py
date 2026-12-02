@@ -7,19 +7,27 @@ the store of the run before its step is reported as finished.
 
 from collections.abc import Callable
 
-from .project import Candidate, answer_input_sha256, resolved_params
+from .project import Candidate, Question, answer_input_sha256, resolved_params
 from .prompts import build_answer_prompt, read_reply
-from .provider import KEEP_ALIVE, generate_options, loaded
-from .run import PHASE_ANSWER, Run, RunCancelled, TokenBatch
+from .provider import KEEP_ALIVE, loaded, split_params
+from .run import PHASE_ANSWER, PHASE_GRADING, Run, RunCancelled, TokenBatch
 from .scoring import STATUS_GENERATION_ERROR, STATUS_OK, STATUS_TRUNCATED
 from .store import KIND_ANSWER, CallRecord
 
 
-def answer_all(
+def answer_candidates(
+    run: Run,
+    on_answer: Callable[[str, str, str], None] | None = None,
+) -> None:
+    """Runs every candidate sequentially over its pending questions."""
+    for candidate in run.project.candidates:
+        answer_candidate(run, candidate, on_answer)
+
+
+def answer_candidate(
     run: Run,
     candidate: Candidate,
-    questions: list,
-    on_answer: Callable | None = None,
+    on_answer: Callable[[str, str, str], None] | None = None,
 ) -> None:
     """One candidate answers the questions it has not answered yet.
 
@@ -28,27 +36,23 @@ def answer_all(
     takes is read once and saved with the model.
 
     Args:
-        on_answer (Callable, optional): Called with the question and the
-            saved entry right after each answer.
+        on_answer (Callable, optional): Called with `(question_id, answer_id,
+            status)` right after each answer is saved.
     """
     label = candidate.label
-    pending = [
-        question
-        for question in questions
-        if not run.is_done(PHASE_ANSWER, label, question["id"])
-    ]
+    pending = list(run.store.pending_answers(candidate.id))
     if not pending:
         return
 
     run.emit("candidate_start", PHASE_ANSWER, label)
 
-    provider = run.providers.candidate
+    provider = run.client(candidate.provider)
     measured = False
     with loaded(provider, candidate.model):
         for question in pending:
             run.check()
-            entry = answer(run, candidate, question)
-            if not measured and entry["status"] != STATUS_GENERATION_ERROR:
+            answer_id, status = answer(run, candidate, question)
+            if not measured and status != STATUS_GENERATION_ERROR:
                 measured = True
                 memory = provider.get_loaded(candidate.model)
                 if memory:
@@ -59,46 +63,49 @@ def answer_all(
                         vram_bytes=memory["size_vram"],
                     )
             if on_answer:
-                on_answer(question, entry)
+                on_answer(question.id, answer_id, status)
 
 
-def answer(run: Run, candidate: Candidate, question: dict) -> dict:
+def answer(run: Run, candidate: Candidate, question: Question) -> tuple[str, str]:
     label = candidate.label
-    run.emit("answer_start", PHASE_ANSWER, label, question["id"])
+    run.emit("answer_start", PHASE_ANSWER, label, question.id)
 
     batch = TokenBatch(
         lambda text: run.emit(
-            "answer_token", PHASE_ANSWER, label, question["id"], text=text
+            "answer_token", PHASE_ANSWER, label, question.id, text=text
         )
     )
-    options = generate_options(resolved_params(run.project, candidate))
-    result = run.providers.candidate.generate_stream(
-        candidate.model,
-        build_answer_prompt(question["question"]),
-        think=False,
-        options=options,
-        keep_alive=KEEP_ALIVE,
-        on_token=batch.push,
-        cancel=run.cancel,
-    )
+    think, options = split_params(resolved_params(run.project, candidate))
+    with run.track_call("candidate") as concurrency:
+        result = run.client(candidate.provider).generate_stream(
+            candidate.model,
+            build_answer_prompt(question.question),
+            think=think,
+            options=options,
+            keep_alive=KEEP_ALIVE,
+            timeout=run.execution.timeout_s,
+            on_token=batch.push,
+            cancel=run.cancel,
+        )
     if result.get("cancelled"):
         # Nothing is saved for a cut-off answer: a resumed run redoes it.
         raise RunCancelled()
     batch.flush()
 
-    entry = answer_entry(label, result)
+    entry = answer_entry(result)
     call_id = run.store.add_call(
         KIND_ANSWER,
         CallRecord.from_result(
             candidate.provider,
             candidate.model,
             result,
+            concurrency=concurrency,
             params=options,
             runtime_version=run.versions.get(candidate.provider),
         ),
     )
-    entry["answer_id"] = run.store.add_answer(
-        question["id"],
+    answer_id = run.store.add_answer(
+        question.id,
         candidate.id,
         status=entry["status"],
         text=entry["answer"],
@@ -106,58 +113,36 @@ def answer(run: Run, candidate: Candidate, question: dict) -> dict:
         error=entry["error"],
         truncated=entry["truncated"],
         call_id=call_id,
-        input_sha256=answer_input_sha256(
-            run.project, candidate, run.project_questions[question["id"]]
-        ),
+        input_sha256=answer_input_sha256(run.project, candidate, question),
     )
-    question["results"].append(entry)
 
     run.complete(
         "answer_done",
         PHASE_ANSWER,
         label,
-        question["id"],
+        question.id,
         success=result["success"],
         error=entry["error"],
     )
-    return entry
+    if entry["status"] == STATUS_GENERATION_ERROR:
+        run.advance(PHASE_GRADING, label, question.id)
+    return answer_id, entry["status"]
 
 
-def answer_entry(model: str, result: dict) -> dict:
+def answer_entry(result: dict) -> dict:
     entry = {
-        "model_name": model,
         "answer": "",
         "status": STATUS_GENERATION_ERROR,
-        "category": None,
-        "score": None,
-        "comment": "",
         "truncated": False,
         "done_reason": "",
         "error": result.get("error"),
-        "tps": None,
-        "cps": None,
-        "time_sec": None,
-        "tokens": None,
-        "chars": None,
     }
     if result["success"]:
         text, truncated = read_reply(result)
-        metrics = result["metrics"]
-        eval_time = metrics["eval_time_sec"]
         entry.update(
             answer=text,
             status=STATUS_TRUNCATED if truncated else STATUS_OK,
             truncated=truncated,
-            done_reason=result["done_reason"],
-            tps=metrics["tokens_per_second"],
-            tokens=metrics["tokens_generated"],
-            chars=len(text),
-            # Characters of the cleaned answer, not tokens: tokenizers differ
-            # between models, so t/s does not compare across them.
-            cps=round(len(text) / eval_time, 2) if eval_time > 0 else None,
-            # Answer time without the model load.
-            time_sec=round(
-                max(metrics["total_time_sec"] - metrics["load_time_sec"], 0), 2
-            ),
+            done_reason=result.get("done_reason") or "",
         )
     return entry

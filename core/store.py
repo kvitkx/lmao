@@ -26,6 +26,7 @@ import os
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -55,7 +56,8 @@ from .scoring import (
     summarize_questions,
 )
 
-FORMAT_VERSION = 5
+FORMAT_VERSION = 6
+_PAGE_SIZE = 500
 DB_NAME = "run.sqlite"
 PROJECT_NAME = "project.jsonl"
 
@@ -119,6 +121,13 @@ CREATE TABLE models (
     PRIMARY KEY (provider_id, model)
 );
 
+CREATE TABLE hosts (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    hardware_class TEXT,
+    at TEXT NOT NULL
+);
+
 CREATE TABLE calls (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -137,6 +146,7 @@ CREATE TABLE calls (
     output_tokens INTEGER,
     tokens_per_second REAL,
     concurrency INTEGER,
+    host_id TEXT REFERENCES hosts (id),
     params TEXT NOT NULL
 );
 
@@ -190,6 +200,16 @@ CREATE TABLE grades (
     at TEXT NOT NULL
 );
 CREATE INDEX grades_answer ON grades (answer_id, seq);
+
+CREATE TABLE resets (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('reference', 'answer', 'grade')),
+    question_id TEXT NOT NULL,
+    candidate_id TEXT,
+    reason TEXT,
+    at TEXT NOT NULL
+);
 
 CREATE TABLE analyses (
     seq INTEGER PRIMARY KEY,
@@ -395,7 +415,8 @@ class Store:
         self.profile_id = grading_profile_sha256(project)
         self._conn = connection
         self._lock = threading.RLock()
-        self._question_ids = {q.id for q in project.questions}
+        self._questions = {q.id: q for q in project.questions}
+        self._question_ids = set(self._questions)
         self._candidate_ids = {c.id for c in project.candidates}
 
     # --- create, open, close ------------------------------------------------
@@ -776,6 +797,240 @@ class Store:
                     f"SELECT COUNT(*) FROM latest_answers a WHERE {_GRADED}"
                 ).fetchone()[0]
                 + (1 if one("SELECT 1 FROM analyses LIMIT 1").fetchone() else 0)
+            )
+
+    def pending_references(self) -> Iterator:
+        """Questions that do not yet have a reference row in the store."""
+        done: set[str] = set()
+        last_seq = 0
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT seq, question_id FROM reference_answers "
+                    "WHERE seq > ? ORDER BY seq LIMIT ?",
+                    (last_seq, _PAGE_SIZE),
+                ).fetchall()
+            if not rows:
+                break
+            last_seq = rows[-1][0]
+            done.update(row[1] for row in rows)
+        for question in self.project.questions:
+            if question.id not in done:
+                yield question
+
+    def pending_answers(self, candidate_id: str) -> Iterator:
+        """Questions a candidate has not yet answered."""
+        done: set[str] = set()
+        last_seq = 0
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT seq, question_id FROM answers "
+                    "WHERE candidate_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+                    (candidate_id, last_seq, _PAGE_SIZE),
+                ).fetchall()
+            if not rows:
+                break
+            last_seq = rows[-1][0]
+            done.update(row[1] for row in rows)
+        for question in self.project.questions:
+            if question.id not in done:
+                yield question
+
+    def pending_grades(self) -> Iterator[dict]:
+        """Latest answers that still need grading (excludes generation errors)."""
+        last_seq = 0
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    f"SELECT a.seq, a.id, a.candidate_id, a.question_id "
+                    f"FROM latest_answers a "
+                    f"WHERE NOT ({_GRADED}) AND a.seq > ? "
+                    f"ORDER BY a.seq LIMIT ?",
+                    (last_seq, _PAGE_SIZE),
+                ).fetchall()
+            if not rows:
+                break
+            last_seq = rows[-1][0]
+            for row in rows:
+                yield {
+                    "answer_id": row[1],
+                    "candidate_id": row[2],
+                    "question_id": row[3],
+                }
+
+    def has_reference(self, question_id: str) -> bool:
+        with self._lock:
+            return (
+                self._conn.execute(
+                    "SELECT 1 FROM reference_answers WHERE question_id = ? LIMIT 1",
+                    (question_id,),
+                ).fetchone()
+                is not None
+            )
+
+    def is_answer_graded(self, answer_id: str) -> bool:
+        with self._lock:
+            return (
+                self._conn.execute(
+                    f"SELECT 1 FROM latest_answers a WHERE a.id = ? AND {_GRADED}",
+                    (answer_id,),
+                ).fetchone()
+                is not None
+            )
+
+    def grading_input(self, answer_id: str) -> dict:
+        """Returns the minimal input needed to grade one answer."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT a.id, a.question_id, a.candidate_id, a.status, "
+                "a.text, a.truncated, r.text AS reference_text "
+                "FROM answers a "
+                "LEFT JOIN latest_references r ON r.question_id = a.question_id "
+                "WHERE a.id = ?",
+                (answer_id,),
+            ).fetchone()
+        if row is None:
+            raise StoreError(f"unknown answer '{answer_id}'.")
+        question = self._questions[row["question_id"]]
+        return {
+            "answer_id": row["id"],
+            "question_id": row["question_id"],
+            "candidate_id": row["candidate_id"],
+            "status": row["status"],
+            "question": question.question,
+            "specific_rationale": question.specific_rationale,
+            "reference": row["reference_text"],
+            "answer": row["text"],
+            "truncated": bool(row["truncated"]),
+        }
+
+    def scoring_rows(self) -> dict[str, list[dict]]:
+        """Light per-answer rows for aggregation, keyed by candidate label."""
+        by_id = {c.id: c.label for c in self.project.candidates}
+        rows_by_label: dict[str, list[dict]] = {
+            c.label: [] for c in self.project.candidates
+        }
+        last_seq = 0
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT a.seq, a.candidate_id, a.question_id, a.status, "
+                    "LENGTH(a.text) AS chars, "
+                    "c.total_sec, c.load_sec, c.eval_sec, "
+                    "c.output_tokens, c.tokens_per_second, "
+                    "g.status AS grade_status, g.score, "
+                    "r.id IS NOT NULL AS has_ref, "
+                    "r.text IS NULL AS ref_is_none "
+                    "FROM latest_answers a "
+                    "LEFT JOIN calls c ON c.id = a.call_id "
+                    "LEFT JOIN latest_grades g ON g.answer_id = a.id "
+                    "LEFT JOIN latest_references r ON r.question_id = a.question_id "
+                    "WHERE a.seq > ? "
+                    "ORDER BY a.seq LIMIT ?",
+                    (last_seq, _PAGE_SIZE),
+                ).fetchall()
+            if not rows:
+                break
+            last_seq = rows[-1][0]
+            for row in rows:
+                label = by_id.get(row["candidate_id"])
+                if label is None:
+                    continue
+                grade_status = row["grade_status"]
+                status = (
+                    STATUS_JUDGE_ERROR
+                    if grade_status == STATUS_JUDGE_ERROR
+                    else row["status"]
+                )
+                if row["status"] != STATUS_GENERATION_ERROR:
+                    total = row["total_sec"]
+                    load = row["load_sec"]
+                    evaluation = row["eval_sec"]
+                    chars = row["chars"]
+                    tps = row["tokens_per_second"]
+                    tokens = row["output_tokens"]
+                    cps = round(chars / evaluation, 2) if evaluation else None
+                    time_sec = (
+                        round(max(total - load, 0), 2)
+                        if total is not None and load is not None
+                        else None
+                    )
+                else:
+                    tps = cps = time_sec = tokens = chars = None
+                no_ref = (
+                    bool(row["ref_is_none"])
+                    if row["has_ref"]
+                    else self._questions[row["question_id"]].reference is None
+                )
+                rows_by_label[label].append(
+                    {
+                        "status": status,
+                        "score": (
+                            row["score"] if grade_status != STATUS_JUDGE_ERROR else None
+                        ),
+                        "no_reference": no_ref,
+                        "tps": tps,
+                        "cps": cps,
+                        "time_sec": time_sec,
+                        "tokens": tokens,
+                        "chars": chars,
+                    }
+                )
+        return rows_by_label
+
+    def reference_statuses(self) -> dict[str, tuple[str, bool]]:
+        """Question id to (source, has_text) for latest references."""
+        refs: dict[str, tuple[str, bool]] = {}
+        last_seq = 0
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT seq, question_id, source, text IS NOT NULL "
+                    "FROM latest_references WHERE seq > ? ORDER BY seq LIMIT ?",
+                    (last_seq, _PAGE_SIZE),
+                ).fetchall()
+            if not rows:
+                break
+            last_seq = rows[-1][0]
+            for _, qid, source, has_text in rows:
+                refs[qid] = (source, bool(has_text))
+        return refs
+
+    def answer_and_grade_statuses(
+        self,
+    ) -> tuple[
+        dict[tuple[str, str], tuple[str, str | None]],
+        dict[tuple[str, str], tuple[str, str | None]],
+    ]:
+        """Light status maps (candidate_id, question_id) -> (status, error)."""
+        answers: dict[tuple[str, str], tuple[str, str | None]] = {}
+        grades: dict[tuple[str, str], tuple[str, str | None]] = {}
+        last_seq = 0
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT a.seq, a.candidate_id, a.question_id, a.status, a.error, "
+                    "g.status AS grade_status, g.error AS grade_error "
+                    "FROM latest_answers a "
+                    "LEFT JOIN latest_grades g ON g.answer_id = a.id "
+                    "WHERE a.seq > ? ORDER BY a.seq LIMIT ?",
+                    (last_seq, _PAGE_SIZE),
+                ).fetchall()
+            if not rows:
+                break
+            last_seq = rows[-1][0]
+            for _, cid, qid, status, error, g_status, g_error in rows:
+                answers[(cid, qid)] = (status, error)
+                if g_status is not None:
+                    grades[(cid, qid)] = (g_status, g_error)
+        return answers, grades
+
+    def has_analysis(self) -> bool:
+        with self._lock:
+            return (
+                self._conn.execute("SELECT 1 FROM analyses LIMIT 1").fetchone()
+                is not None
             )
 
     def footprints(self) -> dict[str, dict]:

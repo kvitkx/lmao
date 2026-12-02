@@ -21,7 +21,7 @@ from api.validation import sanitize_tag
 from core.openai_client import OpenAIClient
 from core.project import build_project
 from core.prompts import GRADE_SCHEMA
-from core.provider import Providers
+from core.provider import ProviderResolver
 from core.store import KIND_ANSWER, CallRecord
 
 
@@ -265,7 +265,7 @@ def test_evaluate_starts_background_task(
         services,
         task_id,
         build_project(payload, ollama_url=services.ollama.base_url),
-        Providers(services.ollama, services.ollama),
+        ProviderResolver({"local": services.ollama}),
     )
 
 
@@ -277,7 +277,7 @@ def test_evaluate_accepts_the_ollama_cloud_judge(
     )
 
     assert response.status_code == 202
-    assert spawn.call_args.args[4].judge is services.ollama
+    assert spawn.call_args.args[4].get("ollama-cloud") is services.ollama
 
 
 def _save_connection(services, **overrides):
@@ -304,8 +304,8 @@ def test_evaluate_gives_an_openai_judge_its_saved_connection(client, services, s
     assert project.provider("openai").kind == "openai_compat"
     assert project.provider("openai").base_url == "https://api.example.com/v1"
     assert project.provider("openai").auth_env is None
-    assert providers.candidate is services.ollama
-    judge_provider = providers.judge
+    assert providers.get("local") is services.ollama
+    judge_provider = providers.get("openai")
     assert isinstance(judge_provider, OpenAIClient)
     assert judge_provider.base_url == "https://api.example.com/v1"
     assert judge_provider.api_key == "sk-secret-1234"
@@ -1019,7 +1019,7 @@ def test_resume_starts_a_thread_with_the_saved_run(
         services,
         RESUME_ID,
         None,
-        Providers(services.ollama, services.ollama),
+        ProviderResolver({"local": services.ollama}),
     )
 
 

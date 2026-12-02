@@ -581,6 +581,7 @@ const PARAM_ORDER = [
     "top_k",
     "context_length",
     "max_output_tokens",
+    "think",
 ];
 
 function paramsText(params: Params): string {

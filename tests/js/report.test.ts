@@ -198,7 +198,7 @@ test("verdictFigures gives four figures with their place in the run", () => {
 
 function runFixture(): any {
     return {
-        schema_version: 5,
+        schema_version: 6,
         judge_model: "j",
         mode: "local",
         judge_is_candidate: false,

@@ -12,12 +12,13 @@ from flask import Blueprint, jsonify
 
 from core.budget import cost_of
 from core.openai_client import OpenAIClient
+from core.project import Project
 from core.provider import (
     JUDGE_OLLAMA,
     JUDGE_OLLAMA_CLOUD,
     JUDGE_OPENAI,
     Provider,
-    Providers,
+    ProviderResolver,
 )
 
 from .errors import ApiError
@@ -138,30 +139,35 @@ def judge_kind(name: str) -> JudgeKind:
         raise ApiError(f"Unknown judge provider: {name}.") from None
 
 
-def resolve_providers(
-    svc: Services, kind_name: str, judge: str, candidates: list
-) -> Providers:
-    """Finds the providers of a run and checks the local models.
-
-    The candidates are always served by the local Ollama. The judge is served
-    by the provider of its kind: the same object for a local judge.
-
-    Returns:
-        Providers: The provider of the candidates and the provider of the judge.
+def resolve_providers(svc: Services, project: Project) -> ProviderResolver:
+    """Builds a `ProviderResolver` from a `Project` and checks local models.
 
     Raises:
-        ApiError: 400 if the provider needs a connection that is not saved, or a
+        ApiError: 400 if a provider needs a connection that is not saved, or a
             model that must be local is not installed.
     """
-    kind = judge_kind(kind_name)
-    providers = Providers(candidate=svc.ollama, judge=kind.provider(svc))
+    clients: dict[str, Provider] = {}
+    for record in project.providers:
+        if record.kind in ("ollama", "ollama_cloud"):
+            clients[record.id] = svc.ollama
+        elif record.kind == "openai_compat":
+            clients[record.id] = openai_client(_saved_connection(svc))
+        else:
+            raise ApiError(f"Unknown provider kind: {record.kind}.")
 
-    installed = svc.ollama.get_models()
-    required = dict.fromkeys(kind.required_models(judge, candidates))
-    missing = [model for model in required if model not in installed]
-    if missing:
-        raise ApiError(f"Models are not installed: {', '.join(missing)}.")
-    return providers
+    local_models: list[str] = []
+    if project.provider(project.judge.provider).kind in ("ollama", "ollama_cloud"):
+        local_models.append(project.judge.model)
+    for candidate in project.candidates:
+        if project.provider(candidate.provider).kind in ("ollama", "ollama_cloud"):
+            local_models.append(candidate.model)
+    required = dict.fromkeys(local_models)
+    if required:
+        installed = svc.ollama.get_models()
+        missing = [model for model in required if model not in installed]
+        if missing:
+            raise ApiError(f"Models are not installed: {', '.join(missing)}.")
+    return ProviderResolver(clients)
 
 
 @bp.get("/api/models")

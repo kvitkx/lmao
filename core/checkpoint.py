@@ -12,7 +12,6 @@ from .run import (
     PHASE_GRADING,
     PHASE_REFERENCE,
     PHASE_SUMMARY,
-    step_key,
 )
 from .scoring import STATUS_GENERATION_ERROR, STATUS_JUDGE_ERROR
 
@@ -33,11 +32,7 @@ SOURCE_PROVIDED = "provided"
 SOURCE_NONE = "none"
 
 
-def entry_for(question: dict, model: str) -> dict | None:
-    return next((e for e in question["results"] if e["model_name"] == model), None)
-
-
-def replay_events(saved: dict, finished: set[str]) -> list[dict]:
+def replay_events(store) -> list[dict]:
     """Rebuilds the events of the steps a saved run has finished.
 
     A resumed run gets a fresh event stream. These events put the UI in the
@@ -45,16 +40,18 @@ def replay_events(saved: dict, finished: set[str]) -> list[dict]:
     finished but has no event, as in a live run.
 
     Args:
-        saved (dict): The snapshot of the run (`Store.snapshot`).
-        finished (set[str]): Its finished steps (`Store.finished_steps`).
+        store (Store): The run store.
 
     Returns:
         list[dict]: The `*_done` events, with the progress at each of them.
     """
-    judge = saved["judge_model"]
-    total = saved["progress"]["total"]
-    questions = saved["questions_results"]
-    candidates = saved["candidates"]
+    project = store.project
+    judge = project.judge.model
+    total = store.status()["total_steps"]
+    questions = project.questions
+    candidates = project.candidates
+    refs = store.reference_statuses()
+    answers, grades = store.answer_and_grade_statuses()
     events = []
     done = 0
 
@@ -71,50 +68,59 @@ def replay_events(saved: dict, finished: set[str]) -> list[dict]:
         )
 
     for question in questions:
-        if step_key(PHASE_REFERENCE, judge, question["id"]) in finished:
+        ref = refs.get(question.id)
+        if ref is not None:
+            source, has_text = ref
             done += 1
             add(
                 "reference_done",
                 PHASE_REFERENCE,
                 judge,
-                question["id"],
-                success=not question["no_reference"],
-                source=question["reference"]["source"],
+                question.id,
+                success=has_text,
+                source=source,
             )
 
-    for model in candidates:
+    for candidate in candidates:
         for question in questions:
-            if step_key(PHASE_ANSWER, model, question["id"]) in finished:
+            ans = answers.get((candidate.id, question.id))
+            if ans is not None:
+                status, error = ans
                 done += 1
-                entry = entry_for(question, model)
                 add(
                     "answer_done",
                     PHASE_ANSWER,
-                    model,
-                    question["id"],
-                    success=entry["status"] != STATUS_GENERATION_ERROR,
-                    error=entry["error"],
+                    candidate.label,
+                    question.id,
+                    success=status != STATUS_GENERATION_ERROR,
+                    error=error,
                 )
 
-    for model in candidates:
+    for candidate in candidates:
         for question in questions:
-            if step_key(PHASE_GRADING, model, question["id"]) not in finished:
+            ans = answers.get((candidate.id, question.id))
+            if ans is None:
                 continue
+            status, _ = ans
+            if status == STATUS_GENERATION_ERROR:
+                done += 1
+                continue
+            grade = grades.get((candidate.id, question.id))
+            if grade is None:
+                continue
+            g_status, g_error = grade
             done += 1
-            entry = entry_for(question, model)
-            if entry["status"] == STATUS_GENERATION_ERROR:
-                continue
-            failed = entry["status"] == STATUS_JUDGE_ERROR
+            failed = g_status == STATUS_JUDGE_ERROR
             add(
                 "grading_done",
                 PHASE_GRADING,
-                model,
-                question["id"],
+                candidate.label,
+                question.id,
                 success=not failed,
-                error=entry["error"] if failed else None,
+                error=g_error if failed else None,
             )
 
-    if step_key(PHASE_SUMMARY, judge) in finished:
+    if store.has_analysis():
         done += 1
         add("summary_done", PHASE_SUMMARY, judge, None, success=True)
 
