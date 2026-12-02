@@ -425,6 +425,22 @@ test("buildReport: a run that did not finish says so and recommends only so far"
     ]);
 });
 
+test("entriesByModel keeps the first entry of a model, like the .find it replaced", () => {
+    const first: any = { model_name: "a", status: "ok" };
+    const duplicate: any = { model_name: "a", status: "generation_error" };
+    const other: any = { model_name: "b", status: "ok" };
+    const question: any = { results: [first, duplicate, other] };
+    const empty: any = { results: [] };
+    const bare: any = {};
+
+    const byModel = lib.entriesByModel(question);
+
+    assert.equal(byModel.get("a"), first);
+    assert.equal(byModel.get("b"), other);
+    assert.equal(lib.entriesByModel(empty).size, 0);
+    assert.equal(lib.entriesByModel(bare).size, 0);
+});
+
 test("quantile interpolates between ranks and ignores the input order", () => {
     assert.equal(lib.quantile([1, 2, 3, 4, 5], 0.25), 2);
     assert.equal(lib.quantile([5, 1, 4, 2, 3], 0.5), 3);

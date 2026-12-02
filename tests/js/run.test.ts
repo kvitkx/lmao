@@ -398,3 +398,73 @@ test("hiddenSummary counts stopped cells", () => {
 test("buildSteps rows start without a preview of the answer", () => {
     assert.ok(lib.buildSteps("j", ["a"], 2).every((s) => s.preview === ""));
 });
+
+test("matrixContext collects the judge, the candidates in order and the steps by key", () => {
+    const steps = lib.buildSteps("j", ["a", "a", "b"], 2);
+
+    const ctx = lib.matrixContext(steps, 2, (m) => m);
+
+    assert.equal(ctx.judge, "j");
+    assert.deepEqual(ctx.candidates, ["a", "b"]);
+    assert.deepEqual(ctx.ids, ["q1", "q2"]);
+    assert.equal(ctx.byKey.get("answer:a:q2"), steps.find((s) => s.key === "answer:a:q2"));
+    assert.equal(ctx.display("a"), "a");
+    assert.deepEqual([ctx.cloud, ctx.stopped], [false, false]);
+});
+
+test("patchMatrix rebuilds only the rows the event can change", () => {
+    const steps = lib.buildSteps("j", ["a", "b"], 2);
+    const ctx = lib.matrixContext(steps, 2, (m) => m);
+    const rows = lib.buildMatrix(steps, 2, (m) => m);
+
+    setRow(steps, "answer:a:q1", { state: "running" });
+    const patched = lib.patchMatrix(rows, ctx, "answer", "a");
+
+    assert.deepEqual(
+        patched.map((r) => [r.label, ...r.cells.map((c) => c.state)]),
+        [
+            ["reference", "planned", "planned"],
+            ["a", "answering", "planned"],
+            ["b", "planned", "planned"],
+        ],
+    );
+    // untouched rows keep their identity, so the template leaves them alone
+    assert.equal(patched[0], rows[0]);
+    assert.equal(patched[2], rows[2]);
+    assert.notEqual(patched[1], rows[1]);
+});
+
+test("patchMatrix: a grading step rebuilds the judge row and the grading candidate", () => {
+    const steps = lib.buildSteps("j", ["a", "b"], 1);
+    const ctx = lib.matrixContext(steps, 1, (m) => m);
+    setRow(steps, "answer:a:q1", { state: "done", startTs: 0, endTs: 1000 });
+    setRow(steps, "answer:b:q1", { state: "done", startTs: 0, endTs: 1000 });
+    const rows = lib.buildMatrix(steps, 1, (m) => m);
+
+    setRow(steps, "grading:a:q1", { state: "running" });
+    const graded = lib.patchMatrix(rows, ctx, "grading", "a");
+
+    // the judge is in memory for grading, the candidate is not
+    assert.notEqual(graded[0], rows[0]);
+    assert.equal(graded[0].loaded, true);
+    assert.equal(graded[1].cells[0].state, "grading");
+    assert.equal(graded[1].loaded, false);
+    assert.equal(graded[2], rows[2]);
+});
+
+test("patchMatrix matches a full rebuild after a sequence of events", () => {
+    const steps = lib.buildSteps("j", ["a", "b"], 2);
+    const ctx = lib.matrixContext(steps, 2, (m) => m);
+    let rows = lib.buildMatrix(steps, 2, (m) => m);
+
+    setRow(steps, "reference:j:q1", { state: "done", startTs: 0, endTs: 1000 });
+    rows = lib.patchMatrix(rows, ctx, "reference", "j");
+    setRow(steps, "answer:a:q1", { state: "running" });
+    rows = lib.patchMatrix(rows, ctx, "answer", "a");
+    setRow(steps, "answer:a:q1", { state: "done", startTs: 1000, endTs: 2000 });
+    rows = lib.patchMatrix(rows, ctx, "answer", "a");
+    setRow(steps, "grading:a:q1", { state: "running" });
+    rows = lib.patchMatrix(rows, ctx, "grading", "a");
+
+    assert.deepEqual(rows, lib.buildMatrix(steps, 2, (m) => m));
+});

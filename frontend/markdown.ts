@@ -305,14 +305,17 @@ export function answerBlocks(result: { answer?: string }): MdBlock[] {
 // Longest first, so a name that contains another one is replaced as a whole.
 export function shortenNames(blocks: MdBlock[], names: Record<string, string>): MdBlock[] {
     const pairs = Object.entries(names)
-        .filter(([full, short]) => full !== short)
+        .filter(([full, short]) => full && full !== short)
         .sort((a, b) => b[0].length - a[0].length);
     if (!pairs.length) return blocks;
+    const byFull = new Map(pairs);
+    const pattern = new RegExp(
+        pairs.map(([full]) => full.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"),
+        "g",
+    );
     const fix = (parts: Inline[]) =>
         parts.forEach((p) => {
-            pairs.forEach(([full, short]) => {
-                if (p.text.includes(full)) p.text = p.text.split(full).join(short);
-            });
+            p.text = p.text.replace(pattern, (match) => byFull.get(match) ?? match);
         });
     blocks.forEach((b) => {
         if (b.type === "heading" || b.type === "paragraph") fix(b.inlines);

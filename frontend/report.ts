@@ -129,9 +129,19 @@ function evalEntry(question: Question, result: Entry): EvalEntry {
 
 // Competition ranking (1, 1, 3): equal scores share a rank, null (failed) is not ranked.
 export function competitionRanks(scores: (number | null)[]): (number | null)[] {
-    return scores.map((score) =>
-        score === null ? null : 1 + scores.filter((other) => other !== null && other > score).length,
-    );
+    const ranked = scores
+        .map((score, index) => ({ score, index }))
+        .filter((entry): entry is { score: number; index: number } => entry.score !== null)
+        .sort((a, b) => b.score - a.score);
+    const ranks: (number | null)[] = scores.map(() => null);
+    ranked.forEach((entry, position) => {
+        const previous = position > 0 ? ranked[position - 1] : null;
+        ranks[entry.index] =
+            previous && previous.score === entry.score
+                ? (ranks[previous.index] as number)
+                : position + 1;
+    });
+    return ranks;
 }
 
 function pad2digits(number: number): string {
@@ -157,6 +167,17 @@ export interface QuestionCard {
     spread: string;
 }
 
+// Model name -> entry, in one pass. The matrix, the cards and the answers tab
+// look entries up per model, so a .find inside a loop over models is quadratic.
+// First entry wins, like the .find this map replaces.
+export function entriesByModel(question: Question): Map<string, Entry> {
+    const byModel = new Map<string, Entry>();
+    for (const result of question.results || []) {
+        if (!byModel.has(result.model_name)) byModel.set(result.model_name, result);
+    }
+    return byModel;
+}
+
 // One card per question: the answers of all models, best first, failed ones last.
 function buildQuestionCard(
     question: Question,
@@ -164,8 +185,9 @@ function buildQuestionCard(
     display: (model: string) => string,
 ): QuestionCard {
     const rows: { stats: ModelStats; result: Entry; order: number }[] = [];
+    const byModel = entriesByModel(question);
     summaryModels.forEach((stats, order) => {
-        const result = (question.results || []).find((r) => r.model_name === stats.model);
+        const result = byModel.get(stats.model);
         if (result) rows.push({ stats, result, order });
     });
 
@@ -580,6 +602,9 @@ export function buildReport(raw: unknown): Readonly<Report> {
 
     const names = shortNames([...summaryModels.map((s) => s.model), rec.model]);
     const display = (m: string) => names[m] || shortName(m);
+    // The question object is the key: an id could repeat between merged runs,
+    // an object cannot, and a Map reads an object key without hashing.
+    const lookups = new Map(questions.map((q) => [q, entriesByModel(q)]));
 
     const unfinished = data.status !== "completed";
     const notes: string[] = [];
@@ -604,7 +629,7 @@ export function buildReport(raw: unknown): Readonly<Report> {
         const entries: EvalEntry[] = [];
         const results: Entry[] = [];
         questions.forEach((question) => {
-            const result = (question.results || []).find((r) => r.model_name === stats.model);
+            const result = lookups.get(question)?.get(stats.model);
             if (!result) {
                 cells.push({ text: "–", warn: false, muted: true, title: "", bar: null, anchor: null });
                 return;

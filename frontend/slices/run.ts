@@ -19,9 +19,12 @@ import {
     hiddenSummary,
     loadGroup,
     type MatrixCellInfo,
+    type MatrixContext,
+    matrixContext,
     type MatrixRow,
     type NowRow,
     nowRows,
+    patchMatrix,
     type PhaseFigures,
     type PhaseGroup,
     phaseStats,
@@ -92,6 +95,7 @@ interface TopStatus {
 let source: EventSource | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let loadWatch: Step[] = []; // rows that may still show the load notice
+let mctx: MatrixContext | null = null; // shared matrix context, see nextMatrix()
 
 const SLOW_LOAD_MS = 8000;
 
@@ -245,20 +249,34 @@ export function runSlice() {
 
         // Recomputed once per event, not on every read: the template reads
         // these figures many times per row.
-        updateRun(): void {
+        updateRun(event?: SseEvent): void {
             const run = this.run;
             run.phases = phaseStats(run.steps, this.phaseGroups);
-            run.matrix = buildMatrix(
-                run.steps,
-                run.questions,
-                (m) => this.label(m),
-                run.cloud,
-                run.status === "stopped",
-            );
+            run.matrix = this.nextMatrix(event);
             run.current = nowRows(run.steps);
             const active = activeQuestion(run.steps);
             // Between two steps nothing runs: keep the last question.
             if (active !== null) run.active = active;
+        },
+
+        // With an event, only the rows it can change are rebuilt (patchMatrix);
+        // without one, or when the shape of the run changed, everything is.
+        nextMatrix(event?: SseEvent): MatrixRow[] {
+            const run = this.run;
+            const stopped = run.status === "stopped";
+            const display = (m: string) => this.label(m);
+            if (
+                !event ||
+                !mctx ||
+                mctx.steps !== run.steps ||
+                mctx.ids.length !== run.questions ||
+                mctx.cloud !== run.cloud ||
+                mctx.stopped !== stopped
+            ) {
+                mctx = matrixContext(run.steps, run.questions, display, run.cloud, stopped);
+                return buildMatrix(run.steps, run.questions, display, run.cloud, stopped);
+            }
+            return patchMatrix(run.matrix, mctx, event.phase ?? "", event.model);
         },
 
         observeMatrix(el: HTMLElement): void {
@@ -452,6 +470,7 @@ export function runSlice() {
         stopStream(): void {
             if (source) source.close();
             source = null;
+            mctx = null;
             reconnectSince = 0;
             this.run.reconnecting = false;
             if (timer) clearInterval(timer);
@@ -504,7 +523,7 @@ export function runSlice() {
             if (!step) return;
             if (match[2] === "start") this.stepStarted(step, event);
             else this.stepDone(step, event);
-            this.updateRun();
+            this.updateRun(event);
         },
 
         stepStarted(step: Step, event: SseEvent): void {

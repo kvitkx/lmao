@@ -379,6 +379,95 @@ function inProgress(steps: (Step | undefined)[]): boolean {
     return list.some((s) => s.state === "running") || (list.some(finished) && list.some(open));
 }
 
+// What the rows of the matrix are made of: the steps by key, the judge, the
+// candidates in event order and the question ids. Built once per run and
+// shared with patchMatrix(), so a live event rebuilds only the row it touched
+// instead of the whole matrix.
+export interface MatrixContext {
+    byKey: Map<string, Step>;
+    steps: Step[];
+    judge: string;
+    candidates: string[];
+    ids: string[];
+    display: (model: string) => string;
+    cloud: boolean;
+    stopped: boolean;
+}
+
+export function matrixContext(
+    steps: Step[],
+    questionCount: number,
+    display: (model: string) => string,
+    cloud = false,
+    stopped = false,
+): MatrixContext {
+    const byKey = new Map(steps.map((s) => [s.key, s]));
+    const candidates: string[] = [];
+    const seen = new Set<string>();
+    let judge = "";
+    for (const s of steps) {
+        if (s.phase === "reference" && !judge) judge = s.model;
+        if (s.phase === "answer" && !seen.has(s.model)) {
+            seen.add(s.model);
+            candidates.push(s.model);
+        }
+    }
+    const ids = Array.from({ length: questionCount }, (_, i) => `q${i + 1}`);
+    return { byKey, steps, judge, candidates, ids, display, cloud, stopped };
+}
+
+// The reference row, or null before the first reference step.
+function judgeRow(ctx: MatrixContext): MatrixRow | null {
+    if (!ctx.judge) return null;
+    const { byKey, ids, display, cloud, stopped } = ctx;
+    const referenceSteps = ids.map((id) => byKey.get(stepKey("reference", ctx.judge, id)));
+    const referenceCells = ids.map((id, i) => {
+        const step = referenceSteps[i];
+        return cellInfo(`reference · ${display(ctx.judge)}`, id, referenceCell(step, stopped), step);
+    });
+    // The judge is in memory while it works: for the references, then again for
+    // grading and the summary (a local judge is loaded twice). A cloud judge
+    // works beside the candidates, from its first call to the summary.
+    const judgeSteps = ctx.steps.filter((s) => s.phase === "grading" || s.phase === "summary");
+    const judgeLoaded =
+        !stopped &&
+        (cloud
+            ? inProgress([...referenceSteps, ...judgeSteps])
+            : inProgress(referenceSteps) || inProgress(judgeSteps));
+    return {
+        model: ctx.judge,
+        label: "reference",
+        sub: display(ctx.judge),
+        reference: true,
+        state: rowState(referenceCells),
+        loaded: judgeLoaded,
+        time: totalTime(referenceSteps),
+        cells: referenceCells,
+    };
+}
+
+// One candidate row: the answer and grading steps of its questions.
+function candidateRow(ctx: MatrixContext, model: string): MatrixRow {
+    const { byKey, ids, display, stopped } = ctx;
+    const answers = ids.map((id) => byKey.get(stepKey("answer", model, id)));
+    const cells = ids.map((id, i) => {
+        const grading = byKey.get(stepKey("grading", model, id));
+        const state = candidateCell(answers[i], grading, stopped);
+        const graded = state === "grading" || state === "graded" || state === "judge_error";
+        return cellInfo(display(model), id, state, graded ? grading : answers[i]);
+    });
+    return {
+        model,
+        label: display(model),
+        sub: "",
+        reference: false,
+        state: rowState(cells),
+        loaded: !stopped && inProgress(answers),
+        time: totalTime(answers),
+        cells,
+    };
+}
+
 // The reference row and one row per candidate, a cell per question. The state
 // of a cell comes from the answer and grading steps, so no new events. `cloud`:
 // the judge runs remotely, beside the candidates. `stopped`: the run was
@@ -390,65 +479,29 @@ export function buildMatrix(
     cloud = false,
     stopped = false,
 ): MatrixRow[] {
-    const byKey = new Map(steps.map((s) => [s.key, s]));
-    const candidates: string[] = [];
-    let judge = "";
-    for (const s of steps) {
-        if (s.phase === "reference" && !judge) judge = s.model;
-        if (s.phase === "answer" && !candidates.includes(s.model)) candidates.push(s.model);
-    }
-    const ids = Array.from({ length: questionCount }, (_, i) => `q${i + 1}`);
+    const ctx = matrixContext(steps, questionCount, display, cloud, stopped);
+    const judge = judgeRow(ctx);
+    return [...(judge ? [judge] : []), ...ctx.candidates.map((model) => candidateRow(ctx, model))];
+}
 
-    const referenceSteps = ids.map((id) => byKey.get(stepKey("reference", judge, id)));
-    const referenceCells = ids.map((id, i) => {
-        const step = referenceSteps[i];
-        return cellInfo(`reference · ${display(judge)}`, id, referenceCell(step, stopped), step);
+// The rows after one event: only the rows the event can change are rebuilt.
+// A reference, grading or summary step moves the judge row; an answer or
+// grading step moves the row of its model. The other rows keep their identity,
+// so the template does not re-render them.
+export function patchMatrix(
+    rows: MatrixRow[],
+    ctx: MatrixContext,
+    phase: string,
+    model: string | null | undefined,
+): MatrixRow[] {
+    const judgeTouched = phase === "reference" || phase === "grading" || phase === "summary";
+    return rows.map((row) => {
+        if (row.reference) return judgeTouched ? (judgeRow(ctx) ?? row) : row;
+        if (row.model === model && (phase === "answer" || phase === "grading")) {
+            return candidateRow(ctx, row.model);
+        }
+        return row;
     });
-    // The judge is in memory while it works: for the references, then again for
-    // grading and the summary (a local judge is loaded twice). A cloud judge
-    // works beside the candidates, from its first call to the summary.
-    const judgeSteps = steps.filter((s) => s.phase === "grading" || s.phase === "summary");
-    const judgeLoaded =
-        !stopped &&
-        (cloud
-            ? inProgress([...referenceSteps, ...judgeSteps])
-            : inProgress(referenceSteps) || inProgress(judgeSteps));
-
-    const rows: MatrixRow[] = judge
-        ? [
-              {
-                  model: judge,
-                  label: "reference",
-                  sub: display(judge),
-                  reference: true,
-                  state: rowState(referenceCells),
-                  loaded: judgeLoaded,
-                  time: totalTime(referenceSteps),
-                  cells: referenceCells,
-              },
-          ]
-        : [];
-
-    for (const model of candidates) {
-        const answers = ids.map((id) => byKey.get(stepKey("answer", model, id)));
-        const cells = ids.map((id, i) => {
-            const grading = byKey.get(stepKey("grading", model, id));
-            const state = candidateCell(answers[i], grading, stopped);
-            const graded = state === "grading" || state === "graded" || state === "judge_error";
-            return cellInfo(display(model), id, state, graded ? grading : answers[i]);
-        });
-        rows.push({
-            model,
-            label: display(model),
-            sub: "",
-            reference: false,
-            state: rowState(cells),
-            loaded: !stopped && inProgress(answers),
-            time: totalTime(answers),
-            cells,
-        });
-    }
-    return rows;
 }
 
 // The first question that is in progress (0-based), or null between two steps.

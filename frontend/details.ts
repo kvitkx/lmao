@@ -187,7 +187,8 @@ function buildScatter(items: Item[]): Scatter {
     const plotted = items.filter(
         (item) => numeric(item.stats.median_tps) !== null && numeric(item.stats.median_cps) !== null,
     );
-    const missing = items.filter((item) => !plotted.includes(item)).map((item) => item.short);
+    const plottedSet = new Set(plotted);
+    const missing = items.filter((item) => !plottedSet.has(item)).map((item) => item.short);
     if (!plotted.length) return { points: [], xTicks: [], yTicks: [], rays: [], missing };
 
     const tps = (item: Item) => item.stats.median_tps as number;
@@ -273,10 +274,24 @@ function bucketOf(question: Question, entry: Entry): string | null {
     return (entry.category && CATEGORY_LABELS[entry.category]) || "uncategorised";
 }
 
+// Entries grouped by model name in one pass: the panels below read them per
+// model, so rescanning every question for every model is quadratic.
+function groupByModel(questions: Question[]): Map<string, { question: Question; entry: Entry }[]> {
+    const grouped = new Map<string, { question: Question; entry: Entry }[]>();
+    for (const question of questions) {
+        for (const entry of question.results || []) {
+            const list = grouped.get(entry.model_name);
+            if (list) list.push({ question, entry });
+            else grouped.set(entry.model_name, [{ question, entry }]);
+        }
+    }
+    return grouped;
+}
+
 // The bar and the pass number come from the same answers, so they agree.
 function buildCategories(
     items: Item[],
-    questions: Question[],
+    grouped: Map<string, { question: Question; entry: Entry }[]>,
     thresholds: Thresholds,
 ): Categories {
     const used = new Set<string>();
@@ -284,16 +299,13 @@ function buildCategories(
         const counts = new Map<string, number>();
         let n = 0;
         let passed = 0;
-        for (const question of questions) {
-            for (const entry of question.results || []) {
-                if (entry.model_name !== item.model) continue;
-                const label = bucketOf(question, entry);
-                if (label === null) continue;
-                n += 1;
-                counts.set(label, (counts.get(label) ?? 0) + 1);
-                if (label === CATEGORY_LABELS.perfect || label === CATEGORY_LABELS.acceptable) {
-                    passed += 1;
-                }
+        for (const { question, entry } of grouped.get(item.model) ?? []) {
+            const label = bucketOf(question, entry);
+            if (label === null) continue;
+            n += 1;
+            counts.set(label, (counts.get(label) ?? 0) + 1);
+            if (label === CATEGORY_LABELS.perfect || label === CATEGORY_LABELS.acceptable) {
+                passed += 1;
             }
         }
         const segments = ALL_LABELS.filter((label) => counts.has(label)).map((label) => {
@@ -343,24 +355,29 @@ export interface Spread {
 const SPREAD_TICKS = [0, 25, 50, 75, 100];
 
 // The scores of one model, counted the way core/scoring.py counts them.
-function scoresOfModel(model: string, questions: Question[], passMin: number): number[] {
+function scoresOfModel(
+    grouped: Map<string, { question: Question; entry: Entry }[]>,
+    model: string,
+    passMin: number,
+): number[] {
     const scores: number[] = [];
-    for (const question of questions) {
-        for (const entry of question.results || []) {
-            if (entry.model_name !== model) continue;
-            const score = scoreOf(question, entry, passMin);
-            if (score !== null) scores.push(score);
-        }
+    for (const { question, entry } of grouped.get(model) ?? []) {
+        const score = scoreOf(question, entry, passMin);
+        if (score !== null) scores.push(score);
     }
     return scores;
 }
 
-function buildSpread(items: Item[], questions: Question[], passMin: number): Spread {
+function buildSpread(
+    items: Item[],
+    grouped: Map<string, { question: Question; entry: Entry }[]>,
+    passMin: number,
+): Spread {
     const points: SpreadPoint[] = [];
     const missing: string[] = [];
 
     items.forEach((item, i) => {
-        const scores = scoresOfModel(item.model, questions, passMin);
+        const scores = scoresOfModel(grouped, item.model, passMin);
         if (!scores.length) {
             missing.push(item.short);
             return;
@@ -415,6 +432,7 @@ export function buildDetails(
     thresholds: Thresholds,
 ): Details {
     const items = itemsOf(models, display, ranks);
+    const grouped = groupByModel(questions);
     return {
         scoreGb: buildBars(items, {
             pick: (s) => s.score_per_gb,
@@ -439,8 +457,8 @@ export function buildDetails(
         }),
         memory: buildMemory(items),
         scatter: buildScatter(items),
-        spread: buildSpread(items, questions, thresholds.pass_min_score),
-        categories: buildCategories(items, questions, thresholds),
+        spread: buildSpread(items, grouped, thresholds.pass_min_score),
+        categories: buildCategories(items, grouped, thresholds),
     };
 }
 
