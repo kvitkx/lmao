@@ -15,6 +15,8 @@ lmao is a local tool for one trusted user. It has no authentication: anyone who 
 - Compose binds the app to `127.0.0.1` only (`make ci` enforces it). Do not expose the app or Ollama (`11434`) to a network without a reverse proxy or VPN that adds authentication.
 - The production image runs as a non-root user.
 
+A request guard checks the `Host` header on every request (allowing only `localhost`, `127.0.0.1`, and `::1` on any port) and the `Origin` header on state-changing requests. This protects against cross-site requests and DNS rebinding from pages in your browser, though it is not authentication. Deployments reached through a hostname or reverse proxy must set `LMAO_ALLOWED_HOSTS` to a comma-separated list of allowed hostnames (without ports).
+
 ## Data handling
 
 - **Local judge (default):** prompts and answers go only to your own Ollama.
