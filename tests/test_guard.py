@@ -39,7 +39,7 @@ def test_allowed_default_hosts(host):
         "localhost:",
         "localhost:abc",
         "localhost/path",
-        "::1",
+        "::1",  # unbracketed IPv6 in Host is malformed and fails urlsplit port parsing
     ],
 )
 def test_rejected_hosts(host):
@@ -55,6 +55,13 @@ def test_allowed_hosts_env_extends_default_and_ignores_blanks():
     assert (
         check_request("lmao.lan.evil.example", None, "GET", allowed) == HOST_NOT_ALLOWED
     )
+
+
+def test_allowed_hosts_warns_on_entry_with_port(caplog):
+    with caplog.at_level("WARNING"):
+        parse_allowed_hosts("lmao.lan:2866")
+
+    assert "lmao.lan:2866" in caplog.text
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE"])

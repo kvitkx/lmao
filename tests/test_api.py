@@ -1483,3 +1483,15 @@ def test_allowed_hosts_env_permits_configured_host(monkeypatch):
 
     assert ok.status_code == 200
     assert bad.status_code == 403
+
+
+def test_sec_fetch_site_is_ignored_when_host_and_origin_match(client, registry):
+    task = registry.add("x")
+
+    response = client.post(
+        "/api/evaluate/x/cancel",
+        headers={"Origin": "http://localhost", "Sec-Fetch-Site": "cross-site"},
+    )
+
+    assert response.status_code == 202
+    assert task.cancel.is_set()

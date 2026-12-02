@@ -1,11 +1,14 @@
 """Request guard against cross-site requests and DNS rebinding."""
 
+import logging
 from collections.abc import Set as AbstractSet
 from urllib.parse import urlsplit
 
 from flask import Flask, request
 
 from .errors import ApiError
+
+_log = logging.getLogger(__name__)
 
 DEFAULT_ALLOWED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -28,6 +31,11 @@ def parse_allowed_hosts(raw: str | None) -> frozenset[str]:
         for entry in raw.split(","):
             host = entry.strip().lower()
             if host:
+                if host.count(":") == 1:
+                    _log.warning(
+                        "LMAO_ALLOWED_HOSTS entry %r includes a port and will not match.",
+                        host,
+                    )
                 extra.add(host)
     return DEFAULT_ALLOWED_HOSTS | frozenset(extra)
 
@@ -92,8 +100,7 @@ def check_request(
         str | None: An error message if the request must be refused, else None.
     """
     hostname = _extract_hostname(host)
-    allowed = {entry.lower() for entry in allowed_hosts}
-    if hostname is None or hostname not in allowed:
+    if hostname is None or hostname not in allowed_hosts:
         return HOST_NOT_ALLOWED
 
     if method.upper() in _SAFE_METHODS or origin is None:

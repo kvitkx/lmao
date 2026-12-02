@@ -38,6 +38,7 @@ services:
       - "127.0.0.1:5000:5000"
     environment:
       - OLLAMA_BASE_URL=http://ollama:11434
+      # - LMAO_ALLOWED_HOSTS=lmao.lan  # needed when reached via a hostname or reverse proxy
     volumes:
       - lmao_data:/app/data
     depends_on:
