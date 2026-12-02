@@ -162,19 +162,30 @@ export function buildTable(
 ): TableRow[] {
     const values = models.map(valuesOf);
 
+    // The best value of every column, computed once instead of once per row.
+    const columnStats = new Map<SortKey, { max: number; min: number }>();
+    for (const column of COLUMNS) {
+        let max = 0;
+        let min = Infinity;
+        for (const v of values) {
+            const value = v[column.key];
+            if (value === null) continue;
+            if (value > max) max = value;
+            if (value < min) min = value;
+        }
+        columnStats.set(column.key, { max, min });
+    }
+
     const rows = models.map((m, i): TableRow => {
         const own = values[i];
         const cells = {} as Record<SortKey, Cell>;
         for (const column of COLUMNS) {
-            const column_values = values
-                .map((v) => v[column.key])
-                .filter((v): v is number => v !== null);
+            const { max, min } = columnStats.get(column.key) as { max: number; min: number };
             const value = own[column.key];
-            const max = Math.max(0, ...column_values);
             const best =
                 value === null || column.best === null
                     ? false
-                    : value === (column.best === "high" ? max : Math.min(...column_values));
+                    : value === (column.best === "high" ? max : min);
             let fill = 100;
             if (column.key === "memory" && value !== null && value > 0) {
                 const vram = numeric(m.vram_bytes);

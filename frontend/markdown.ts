@@ -308,11 +308,14 @@ export function shortenNames(blocks: MdBlock[], names: Record<string, string>): 
         .filter(([full, short]) => full !== short)
         .sort((a, b) => b[0].length - a[0].length);
     if (!pairs.length) return blocks;
+    const byFull = new Map(pairs);
+    const pattern = new RegExp(
+        pairs.map(([full]) => full.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"),
+        "g",
+    );
     const fix = (parts: Inline[]) =>
         parts.forEach((p) => {
-            pairs.forEach(([full, short]) => {
-                if (p.text.includes(full)) p.text = p.text.split(full).join(short);
-            });
+            p.text = p.text.replace(pattern, (match) => byFull.get(match) ?? match);
         });
     blocks.forEach((b) => {
         if (b.type === "heading" || b.type === "paragraph") fix(b.inlines);
