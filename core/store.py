@@ -905,79 +905,77 @@ class Store:
             "truncated": bool(row["truncated"]),
         }
 
-    def scoring_rows(self) -> dict[str, list[dict]]:
-        """Light per-answer rows for aggregation, keyed by candidate label."""
-        by_id = {c.id: c.label for c in self.project.candidates}
-        rows_by_label: dict[str, list[dict]] = {
-            c.label: [] for c in self.project.candidates
-        }
-        last_seq = 0
-        while True:
-            with self._lock:
-                rows = self._conn.execute(
-                    "SELECT a.seq, a.candidate_id, a.question_id, a.status, "
-                    "LENGTH(a.text) AS chars, "
-                    "c.total_sec, c.load_sec, c.eval_sec, "
-                    "c.output_tokens, c.tokens_per_second, "
-                    "g.status AS grade_status, g.score, "
-                    "r.id IS NOT NULL AS has_ref, "
-                    "r.text IS NULL AS ref_is_none "
-                    "FROM latest_answers a "
-                    "LEFT JOIN calls c ON c.id = a.call_id "
-                    "LEFT JOIN latest_grades g ON g.answer_id = a.id "
-                    "LEFT JOIN latest_references r ON r.question_id = a.question_id "
-                    "WHERE a.seq > ? "
-                    "ORDER BY a.seq LIMIT ?",
-                    (last_seq, _PAGE_SIZE),
-                ).fetchall()
-            if not rows:
-                break
-            last_seq = rows[-1][0]
-            for row in rows:
-                label = by_id.get(row["candidate_id"])
-                if label is None:
-                    continue
-                grade_status = row["grade_status"]
-                status = (
-                    STATUS_JUDGE_ERROR
-                    if grade_status == STATUS_JUDGE_ERROR
-                    else row["status"]
-                )
-                if row["status"] != STATUS_GENERATION_ERROR:
-                    total = row["total_sec"]
-                    load = row["load_sec"]
-                    evaluation = row["eval_sec"]
-                    chars = row["chars"]
-                    tps = row["tokens_per_second"]
-                    tokens = row["output_tokens"]
-                    cps = round(chars / evaluation, 2) if evaluation else None
-                    time_sec = (
-                        round(max(total - load, 0), 2)
-                        if total is not None and load is not None
-                        else None
+    def scoring_rows(self) -> Iterator[tuple[str, list[dict]]]:
+        """Yields `(label, rows)` one candidate at a time, bounded by model."""
+        for candidate in self.project.candidates:
+            rows_for_model: list[dict] = []
+            last_seq = 0
+            while True:
+                with self._lock:
+                    rows = self._conn.execute(
+                        "SELECT a.seq, a.question_id, a.status, "
+                        "LENGTH(a.text) AS chars, "
+                        "c.total_sec, c.load_sec, c.eval_sec, "
+                        "c.output_tokens, c.tokens_per_second, "
+                        "g.status AS grade_status, g.score, "
+                        "r.id IS NOT NULL AS has_ref, "
+                        "r.text IS NULL AS ref_is_none "
+                        "FROM latest_answers a "
+                        "LEFT JOIN calls c ON c.id = a.call_id "
+                        "LEFT JOIN latest_grades g ON g.answer_id = a.id "
+                        "LEFT JOIN latest_references r "
+                        "ON r.question_id = a.question_id "
+                        "WHERE a.candidate_id = ? AND a.seq > ? "
+                        "ORDER BY a.seq LIMIT ?",
+                        (candidate.id, last_seq, _PAGE_SIZE),
+                    ).fetchall()
+                if not rows:
+                    break
+                last_seq = rows[-1][0]
+                for row in rows:
+                    grade_status = row["grade_status"]
+                    status = (
+                        STATUS_JUDGE_ERROR
+                        if grade_status == STATUS_JUDGE_ERROR
+                        else row["status"]
                     )
-                else:
-                    tps = cps = time_sec = tokens = chars = None
-                no_ref = (
-                    bool(row["ref_is_none"])
-                    if row["has_ref"]
-                    else self._questions[row["question_id"]].reference is None
-                )
-                rows_by_label[label].append(
-                    {
-                        "status": status,
-                        "score": (
-                            row["score"] if grade_status != STATUS_JUDGE_ERROR else None
-                        ),
-                        "no_reference": no_ref,
-                        "tps": tps,
-                        "cps": cps,
-                        "time_sec": time_sec,
-                        "tokens": tokens,
-                        "chars": chars,
-                    }
-                )
-        return rows_by_label
+                    if row["status"] != STATUS_GENERATION_ERROR:
+                        total = row["total_sec"]
+                        load = row["load_sec"]
+                        evaluation = row["eval_sec"]
+                        chars = row["chars"]
+                        tps = row["tokens_per_second"]
+                        tokens = row["output_tokens"]
+                        cps = round(chars / evaluation, 2) if evaluation else None
+                        time_sec = (
+                            round(max(total - load, 0), 2)
+                            if total is not None and load is not None
+                            else None
+                        )
+                    else:
+                        tps = cps = time_sec = tokens = chars = None
+                    no_ref = (
+                        bool(row["ref_is_none"])
+                        if row["has_ref"]
+                        else self._questions[row["question_id"]].reference is None
+                    )
+                    rows_for_model.append(
+                        {
+                            "status": status,
+                            "score": (
+                                row["score"]
+                                if grade_status != STATUS_JUDGE_ERROR
+                                else None
+                            ),
+                            "no_reference": no_ref,
+                            "tps": tps,
+                            "cps": cps,
+                            "time_sec": time_sec,
+                            "tokens": tokens,
+                            "chars": chars,
+                        }
+                    )
+            yield candidate.label, rows_for_model
 
     def reference_statuses(self) -> dict[str, tuple[str, bool]]:
         """Question id to (source, has_text) for latest references."""

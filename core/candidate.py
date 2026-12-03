@@ -10,7 +10,7 @@ from collections.abc import Callable
 from .project import Candidate, Question, answer_input_sha256, resolved_params
 from .prompts import build_answer_prompt, read_reply
 from .provider import KEEP_ALIVE, loaded, split_params
-from .run import PHASE_ANSWER, PHASE_GRADING, Run, RunCancelled, TokenBatch
+from .run import PHASE_ANSWER, Run, RunCancelled, TokenBatch
 from .scoring import STATUS_GENERATION_ERROR, STATUS_OK, STATUS_TRUNCATED
 from .store import KIND_ANSWER, CallRecord
 
@@ -124,8 +124,6 @@ def answer(run: Run, candidate: Candidate, question: Question) -> tuple[str, str
         success=result["success"],
         error=entry["error"],
     )
-    if entry["status"] == STATUS_GENERATION_ERROR:
-        run.advance(PHASE_GRADING, label, question.id)
     return answer_id, entry["status"]
 
 

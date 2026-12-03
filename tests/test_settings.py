@@ -2,6 +2,7 @@
 
 import dataclasses
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,8 @@ from core.project import (
 from core.prompts import GRADER_SYSTEM, REFERENCE_SYSTEM, SUMMARY_SYSTEM
 from core.provider import Provider, ProviderResolver, split_params
 from core.settings import (
+    DEFAULT_GRADE_ATTEMPTS,
+    DEFAULT_REFERENCE_ATTEMPTS,
     SCOPE_CANDIDATE,
     SCOPE_EXECUTION,
     SCOPE_JUDGE,
@@ -120,8 +123,8 @@ def test_registry_covers_every_project_param_and_keeps_old_defaults():
     assert default_of(SCOPE_JUDGE, "think") is False
     assert default_of(SCOPE_EXECUTION, "workers") == 4
     assert default_of(SCOPE_EXECUTION, "timeout_s") == 600
-    assert default_of(SCOPE_EXECUTION, "reference_attempts") == 2
-    assert default_of(SCOPE_EXECUTION, "grade_attempts") == 3
+    assert DEFAULT_REFERENCE_ATTEMPTS == 2
+    assert DEFAULT_GRADE_ATTEMPTS == 3
     assert default_of(SCOPE_SCORING, "pass_min_score") == 70
     assert default_of(SCOPE_SCORING, "critical_below") == 40
     assert default_of(SCOPE_SCORING, "pass_rate") == 0.7
@@ -181,6 +184,13 @@ def test_execution_timeout_and_retries_reach_calls(tmp_path, monkeypatch):
         2,
         3,
     )
+    clamped = resolve_execution(Execution(workers=-2, timeout_s=0, retries=-5))
+    assert (
+        clamped.workers,
+        clamped.timeout_s,
+        clamped.reference_attempts,
+        clamped.grade_attempts,
+    ) == (1, 1, 1, 1)
 
 
 def test_concurrency_recorded_on_calls_for_local_and_cloud_workers_1(
@@ -203,3 +213,33 @@ def test_concurrency_recorded_on_calls_for_local_and_cloud_workers_1(
         db.close()
         assert rows
         assert all(conc == 1 for _, conc in rows)
+
+
+def test_cloud_workers_4_bounds_and_reaches_concurrency_4(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    barrier = threading.Barrier(4, timeout=5)
+
+    class _BarrierJudge(_RecordingProvider):
+        def generate(self, model, prompt, **kwargs):
+            if kwargs.get("format") is not None:
+                barrier.wait()
+            return super().generate(model, prompt, **kwargs)
+
+    base = build_project(_payload(judge_provider="ollama_cloud", questions=4))
+    project = dataclasses.replace(base, execution=Execution(workers=4))
+    fake = _BarrierJudge()
+    EvaluationPipeline(durable=False).run_evaluation(
+        "run_conc_4",
+        project,
+        lambda _tid, _e: None,
+        ProviderResolver({p.id: fake for p in project.providers}),
+    )
+    db = sqlite3.connect(Path("data/history/run_conc_4") / DB_NAME)
+    grade_conc = [
+        row[0]
+        for row in db.execute("SELECT concurrency FROM calls WHERE kind = 'grade'")
+    ]
+    db.close()
+    assert len(grade_conc) == 4
+    assert all(1 <= c <= 4 for c in grade_conc)
+    assert max(grade_conc) == 4

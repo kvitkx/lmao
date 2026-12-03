@@ -12,6 +12,9 @@ SCOPE_JUDGE = "judge"
 SCOPE_EXECUTION = "execution"
 SCOPE_SCORING = "scoring"
 
+DEFAULT_REFERENCE_ATTEMPTS = 2
+DEFAULT_GRADE_ATTEMPTS = 3
+
 
 @dataclass(frozen=True)
 class Setting:
@@ -196,24 +199,6 @@ SETTINGS: tuple[Setting, ...] = (
             "(unset: 1 for references, 2 for grading)."
         ),
     ),
-    Setting(
-        key="reference_attempts",
-        scope=SCOPE_EXECUTION,
-        type="int",
-        default=2,
-        bounds=(1, None),
-        label="Reference attempts",
-        description="Default total attempts for reference generation when retries is unset.",
-    ),
-    Setting(
-        key="grade_attempts",
-        scope=SCOPE_EXECUTION,
-        type="int",
-        default=3,
-        bounds=(1, None),
-        label="Grade attempts",
-        description="Default total attempts for grading when retries is unset.",
-    ),
     # --- scoring ------------------------------------------------------------
     Setting(
         key="pass_min_score",
@@ -291,23 +276,26 @@ def resolve_execution(execution=None) -> ResolvedExecution:
     workers = getattr(execution, "workers", None)
     timeout_s = getattr(execution, "timeout_s", None)
     retries = getattr(execution, "retries", None)
+    clamped_retries = max(0, retries) if retries is not None else None
     return ResolvedExecution(
-        workers=workers
-        if workers is not None
-        else default_of(SCOPE_EXECUTION, "workers"),
-        timeout_s=(
+        workers=max(
+            1,
+            workers if workers is not None else default_of(SCOPE_EXECUTION, "workers"),
+        ),
+        timeout_s=max(
+            1,
             timeout_s
             if timeout_s is not None
-            else default_of(SCOPE_EXECUTION, "timeout_s")
+            else default_of(SCOPE_EXECUTION, "timeout_s"),
         ),
         reference_attempts=(
-            1 + retries
-            if retries is not None
-            else default_of(SCOPE_EXECUTION, "reference_attempts")
+            1 + clamped_retries
+            if clamped_retries is not None
+            else DEFAULT_REFERENCE_ATTEMPTS
         ),
         grade_attempts=(
-            1 + retries
-            if retries is not None
-            else default_of(SCOPE_EXECUTION, "grade_attempts")
+            1 + clamped_retries
+            if clamped_retries is not None
+            else DEFAULT_GRADE_ATTEMPTS
         ),
     )

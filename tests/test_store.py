@@ -686,7 +686,11 @@ def test_scoring_rows_match_summarize_questions(tmp_path):
     via_snapshot = summarize_questions(
         snap["questions_results"], labels, footprints, limits
     )
-    via_rows = summarize_rows(store.scoring_rows(), labels, footprints, limits)
+    import inspect
+
+    stream = store.scoring_rows()
+    assert inspect.isgenerator(stream)
+    via_rows = summarize_rows(stream, labels, footprints, limits)
 
     assert via_rows == via_snapshot
     store.close()

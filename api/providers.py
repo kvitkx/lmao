@@ -70,10 +70,6 @@ class JudgeKind(ABC):
     def provider(self, svc: Services) -> Provider:
         """The provider that serves the judge."""
 
-    def required_models(self, judge: str, candidates: list) -> list[str]:
-        """The models that must be installed in the local Ollama."""
-        return [judge, *candidates]
-
     def cost(self, svc: Services, tokens: dict) -> dict | None:
         """The cost range of the estimated tokens, or None if there is no price."""
         return None
@@ -103,10 +99,6 @@ class OpenAIJudge(JudgeKind):
 
     def provider(self, svc: Services) -> Provider:
         return openai_client(_saved_connection(svc))
-
-    def required_models(self, judge: str, candidates: list) -> list[str]:
-        # The judge lives at the API: only the candidates must be installed.
-        return list(candidates)
 
     def cost(self, svc: Services, tokens: dict) -> dict | None:
         connection = svc.connection_store.load()

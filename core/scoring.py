@@ -182,14 +182,19 @@ def recommend(models: list[dict], limits: dict | None = None) -> dict:
 
 
 def summarize_rows(
-    rows_by_label: dict[str, list[dict]],
+    rows_by_label,
     labels: list,
     footprints: dict,
     limits: dict | None = None,
 ) -> list[dict]:
-    """Per-model aggregates from light per-answer rows (without answer text)."""
+    """Per-model aggregates from `(label, rows)` pairs (or a dict)."""
+    items = rows_by_label.items() if isinstance(rows_by_label, dict) else rows_by_label
+    by_label = {
+        label: summarize_model(label, rows, footprints[label], limits)
+        for label, rows in items
+    }
     return [
-        summarize_model(label, rows_by_label.get(label, []), footprints[label], limits)
+        by_label.get(label) or summarize_model(label, [], footprints[label], limits)
         for label in labels
     ]
 

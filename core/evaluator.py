@@ -26,7 +26,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from .candidate import answer_candidates
+from .candidate import answer_candidate
 from .checkpoint import HISTORY_DIR, RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
 from .judging import (
     grade_answer,
@@ -37,8 +37,8 @@ from .judging import (
 )
 from .project import Project
 from .provider import ProviderResolver, loaded
-from .run import Run, RunCancelled
-from .scoring import STATUS_GENERATION_ERROR, STATUS_OK
+from .run import PHASE_GRADING, Run, RunCancelled
+from .scoring import STATUS_GENERATION_ERROR
 from .store import Store
 from .version import lmao_version
 
@@ -205,12 +205,24 @@ class EvaluationPipeline:
     def _run_local(self, run: Run) -> dict:
         """A, B, C and D strictly one after another, one model in VRAM at a time."""
         make_references(run)
-        answer_candidates(run)
+        skipped: list[tuple[str, str]] = []
+        for candidate in run.project.candidates:
+            answer_candidate(
+                run,
+                candidate,
+                on_answer=lambda qid, _aid, status, label=candidate.label: (
+                    skipped.append((label, qid))
+                    if status == STATUS_GENERATION_ERROR
+                    else None
+                ),
+            )
 
         # Grading and the summary share one load of the judge.
         judge = run.project.judge
         with loaded(run.client(judge.provider), judge.model):
             grade_answers(run)
+            for label, qid in skipped:
+                run.advance(PHASE_GRADING, label, qid)
             return summarize(run)
 
     def _run_cloud(self, run: Run) -> dict:
@@ -223,25 +235,32 @@ class EvaluationPipeline:
             }
             gradings = []
 
-            def grade_when_answered(
-                question_id: str, answer_id: str, status: str
-            ) -> None:
-                if status == STATUS_GENERATION_ERROR:
-                    return
+            def submit_grade(reference: Future | None, answer_id: str) -> None:
                 gradings.append(
-                    pool.submit(
-                        self._grade_after,
-                        references.get(question_id),
-                        run,
-                        answer_id,
-                    )
+                    pool.submit(self._grade_after, reference, run, answer_id)
                 )
 
             # Answers saved before a stop: grade what is still ungraded.
             for item in run.store.pending_grades():
-                grade_when_answered(item["question_id"], item["answer_id"], STATUS_OK)
+                submit_grade(references.get(item["question_id"]), item["answer_id"])
 
-            answer_candidates(run, on_answer=grade_when_answered)
+            for candidate in run.project.candidates:
+
+                def on_answer(
+                    question_id: str,
+                    answer_id: str,
+                    status: str,
+                    label: str = candidate.label,
+                ) -> None:
+                    ref = references.get(question_id)
+                    if status == STATUS_GENERATION_ERROR:
+                        gradings.append(
+                            pool.submit(self._skip_after, ref, run, label, question_id)
+                        )
+                    else:
+                        submit_grade(ref, answer_id)
+
+                answer_candidate(run, candidate, on_answer=on_answer)
 
             # Surface any exception raised in a worker thread.
             for future in [*references.values(), *gradings]:
@@ -259,3 +278,12 @@ class EvaluationPipeline:
         if reference is not None:
             reference.result()
         grade_answer(run, answer_id)
+
+    @staticmethod
+    def _skip_after(
+        reference: Future | None, run: Run, label: str, question_id: str
+    ) -> None:
+        """Waits for the question's reference, then counts a skipped grading."""
+        if reference is not None:
+            reference.result()
+        run.advance(PHASE_GRADING, label, question_id)

@@ -1407,3 +1407,18 @@ def test_a_full_run_never_calls_store_snapshot(monkeypatch, judge_provider):
     events = run_with(pipeline, make_payload(judge_provider=judge_provider))
 
     assert events[-1]["type"] == "completed"
+
+
+def test_live_and_replayed_events_agree_on_progress_with_skipped_grading():
+    pipeline = Pipeline(FakeOllama(answers={"cand-b": fail("oom")}))
+    live = run_with(pipeline, make_payload())
+    live_done = [e for e in live if e["type"].endswith("_done")]
+
+    store = Store.open(str(Path(pipeline.history_dir) / TASK_ID))
+    try:
+        replayed = replay_events(store)
+    finally:
+        store.close()
+
+    assert [e["progress"] for e in live_done] == [e["progress"] for e in replayed]
+    assert [e["type"] for e in live_done] == [e["type"] for e in replayed]
