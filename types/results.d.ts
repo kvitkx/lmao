@@ -1,4 +1,4 @@
-// Shape of /api/results/<id> (schema_version 5): the snapshot of a run store.
+// Shape of /api/results/<id> (schema_version 6): the snapshot of a run store.
 // Written by core/store.py (Store.snapshot), read by frontend/report.ts.
 // Keep it in step with FORMAT_VERSION in core/store.py.
 
@@ -127,7 +127,7 @@ export interface Thresholds {
 }
 
 /** Generation parameters by their neutral names (core/project.py). */
-export type Params = Record<string, number>;
+export type Params = Record<string, number | boolean>;
 
 /** A place where models run, and the engine behind it. */
 export interface ProviderInfo {
@@ -154,7 +154,7 @@ export interface Settings {
 
 /** The snapshot of a run store. */
 export interface Results {
-    schema_version: 5;
+    schema_version: 6;
     task_id: string;
     judge_model: string;
     /** Where the judge ran. `mode` is "cloud" for every value but "ollama". */

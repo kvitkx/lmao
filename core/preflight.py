@@ -8,7 +8,6 @@ exception. Details come from the provider, which already hides the key.
 
 import time
 
-from .judge import JUDGE_NUM_PREDICT
 from .prompts import (
     GRADE_SCHEMA,
     GRADER_SYSTEM,
@@ -17,6 +16,7 @@ from .prompts import (
     parse_grade,
 )
 from .provider import Provider
+from .settings import SCOPE_JUDGE, default_of
 
 CHECK_TIMEOUT_SEC = 30
 DETAIL_LIMIT = 200
@@ -144,7 +144,7 @@ def run_preflight(provider: Provider, model: str) -> dict:
         prompt,
         system_prompt=GRADER_SYSTEM,
         format=GRADE_SCHEMA,
-        options={"num_predict": JUDGE_NUM_PREDICT},
+        options={"num_predict": default_of(SCOPE_JUDGE, "max_output_tokens")},
     )
     state, detail = _grade_reply(structured, provider)
     checks = [first, _check("structured", state, detail, structured_ms)]
@@ -153,7 +153,11 @@ def run_preflight(provider: Provider, model: str) -> dict:
         provider,
         model,
         "Reply with the single word: ok.",
-        options={"temperature": 0, "seed": 1, "num_predict": JUDGE_NUM_PREDICT},
+        options={
+            "temperature": 0,
+            "seed": 1,
+            "num_predict": default_of(SCOPE_JUDGE, "max_output_tokens"),
+        },
     )
     state, detail = _sampling_reply(sampling)
     checks.append(_check("sampling", state, detail, sampling_ms))

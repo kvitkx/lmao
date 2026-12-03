@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from core.provider import Providers
+from core.provider import ProviderResolver
 from core.run import PHASE_ANSWER, Run, RunCancelled, TokenBatch, step_key
 
 
@@ -18,7 +18,9 @@ def _run(on_event=None, **kwargs):
         if on_event:
             on_event(event)
 
-    run = Run("t", callback, total=3, providers=Providers(object(), object()), **kwargs)
+    run = Run(
+        "t", callback, total=3, resolver=ProviderResolver({"local": object()}), **kwargs
+    )
     return run, events
 
 
@@ -29,11 +31,9 @@ def test_step_key_has_the_shape_of_the_rows_in_the_ui():
 
 
 def test_a_resumed_run_starts_with_the_steps_it_has_finished():
-    run, _ = _run(finished=["answer:m:q1"])
+    run, _ = _run(done=1)
 
     assert run.done == 1
-    assert run.is_done(PHASE_ANSWER, "m", "q1")
-    assert not run.is_done(PHASE_ANSWER, "m", "q2")
 
 
 def test_check_stops_the_run_once_it_was_asked_to():
@@ -57,7 +57,7 @@ def test_complete_saves_the_run_before_it_reports_the_step():
     run.complete("answer_done", PHASE_ANSWER, "m", "q1", success=True)
 
     assert order == [("saved", None), ("event", 1)]
-    assert run.is_done(PHASE_ANSWER, "m", "q1")
+    assert run.done == 1
 
 
 def test_advance_counts_a_skipped_step_without_an_event():

@@ -185,7 +185,7 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         results: candidates.map((model, i) => answerEntry(model, 95 - 20 * i, i)),
     };
     return {
-        schema_version: 5,
+        schema_version: 6,
         task_id: taskId,
         judge_model: JUDGE,
         judge_provider: "ollama",
@@ -206,9 +206,9 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
             ],
         },
         settings: {
-            judge: { temperature: 0, seed: 42, context_length: 8192, max_output_tokens: 1000 },
+            judge: { temperature: 0, seed: 42, context_length: 8192, max_output_tokens: 1000, think: false },
             candidates: Object.fromEntries(
-                candidates.map((model) => [model, { max_output_tokens: 1000 }]),
+                candidates.map((model) => [model, { max_output_tokens: 1000, think: false }]),
             ),
         },
         questions_results: [question],

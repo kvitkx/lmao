@@ -26,20 +26,24 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from .candidate import answer_all
+from .candidate import answer_candidate
 from .checkpoint import HISTORY_DIR, RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
-from .judging import grade_entry, make_reference, summarize
+from .judging import (
+    grade_answer,
+    grade_answers,
+    make_reference,
+    make_references,
+    summarize,
+)
 from .project import Project
-from .provider import Providers, loaded
-from .run import PHASE_REFERENCE, Run, RunCancelled
+from .provider import ProviderResolver, loaded
+from .run import PHASE_GRADING, Run, RunCancelled
+from .scoring import STATUS_GENERATION_ERROR
 from .store import Store
 from .version import lmao_version
 
 MODE_LOCAL = "local"
 MODE_CLOUD = "cloud"
-
-# Parallel judge calls in cloud mode; lower it if the cloud rate-limits requests.
-CLOUD_WORKERS = 4
 
 
 def _mode_of(project: Project) -> str:
@@ -68,7 +72,7 @@ class EvaluationPipeline:
         task_id: str,
         project: Project,
         update_status_cb: Callable,
-        providers: Providers,
+        resolver: ProviderResolver,
         cancel: threading.Event | None = None,
         text: str | None = None,
     ) -> None:
@@ -78,8 +82,7 @@ class EvaluationPipeline:
             task_id (str): The id of the run, also the name of its folder.
             project (Project): The definition of the run.
             update_status_cb (Callable): Pushes events to the app stream.
-            providers (Providers): The provider of the candidates and the
-                provider of the judge.
+            resolver (ProviderResolver): Maps provider ids to `Provider` instances.
             cancel (threading.Event, optional): Set to stop the run between two
                 steps. A step in progress is not interrupted.
             text (str, optional): The project file as it was given, kept byte
@@ -97,13 +100,13 @@ class EvaluationPipeline:
             lmao_version=lmao_version(),
             durable=self.durable,
         )
-        self._run(store, update_status_cb, providers, cancel)
+        self._run(store, update_status_cb, resolver, cancel)
 
     def resume_evaluation(
         self,
         task_id: str,
         update_status_cb: Callable,
-        providers: Providers,
+        resolver: ProviderResolver,
         cancel: threading.Event | None = None,
     ) -> None:
         """Continues a stopped or failed run from its saved results.
@@ -115,7 +118,7 @@ class EvaluationPipeline:
             os.path.join(self.history_dir, task_id), durable=self.durable
         )
         store.set_status(RUN_RUNNING)
-        self._run(store, update_status_cb, providers, cancel)
+        self._run(store, update_status_cb, resolver, cancel)
 
     # --- orchestration ------------------------------------------------------
 
@@ -123,7 +126,7 @@ class EvaluationPipeline:
         self,
         store: Store,
         update_status_cb: Callable,
-        providers: Providers,
+        resolver: ProviderResolver,
         cancel: threading.Event | None,
     ) -> None:
         try:
@@ -133,18 +136,16 @@ class EvaluationPipeline:
                 task_id,
                 update_status_cb,
                 total=state["total_steps"],
-                providers=providers,
+                resolver=resolver,
                 cancel=cancel,
-                finished=store.finished_steps(),
+                done=store.done_count(),
                 store=store,
                 project=store.project,
-                versions=self._prepare(store, providers),
+                versions=self._prepare(store, resolver),
             )
-            questions = store.snapshot()["questions_results"]
-
             runner = self._run_cloud if state["mode"] == MODE_CLOUD else self._run_local
             try:
-                runner(run, questions)
+                runner(run)
             except RunCancelled:
                 store.set_status(RUN_STOPPED)
                 update_status_cb(
@@ -172,26 +173,28 @@ class EvaluationPipeline:
             store.close()
 
     @staticmethod
-    def _prepare(store: Store, providers: Providers) -> dict:
+    def _prepare(store: Store, resolver: ProviderResolver) -> dict:
         """Records the engines and the sizes of the models once per execution.
 
         Returns:
             dict: The server version by provider id.
         """
         project = store.project
-        served = {project.judge.provider: providers.judge}
-        served.update({c.provider: providers.candidate for c in project.candidates})
-
         versions = {}
-        for provider_id, provider in served.items():
+        for record in project.providers:
+            provider = resolver.get(record.id)
             version = provider.get_version()
             store.set_runtime(
-                provider_id, getattr(provider, "runtime_name", None), version
+                record.id, getattr(provider, "runtime_name", None), version
             )
-            versions[provider_id] = version
+            versions[record.id] = version
 
-        sizes = providers.candidate.get_model_sizes()
+        sizes_by_provider = {
+            pid: resolver.get(pid).get_model_sizes()
+            for pid in {c.provider for c in project.candidates}
+        }
         for candidate in project.candidates:
+            sizes = sizes_by_provider[candidate.provider]
             store.upsert_model(
                 candidate.provider,
                 candidate.model,
@@ -199,59 +202,65 @@ class EvaluationPipeline:
             )
         return versions
 
-    def _run_local(self, run: Run, questions: list) -> dict:
+    def _run_local(self, run: Run) -> dict:
         """A, B, C and D strictly one after another, one model in VRAM at a time."""
-        project = run.project
-        judge = project.judge.model
-        pending = [
-            question
-            for question in questions
-            if not run.is_done(PHASE_REFERENCE, judge, question["id"])
-        ]
-        if pending:
-            with loaded(run.providers.judge, judge):
-                for question in pending:
-                    make_reference(run, question)
+        make_references(run)
+        skipped: list[tuple[str, str]] = []
+        for candidate in run.project.candidates:
+            answer_candidate(
+                run,
+                candidate,
+                on_answer=lambda qid, _aid, status, label=candidate.label: (
+                    skipped.append((label, qid))
+                    if status == STATUS_GENERATION_ERROR
+                    else None
+                ),
+            )
 
-        for candidate in project.candidates:
-            answer_all(run, candidate, questions)
+        # Grading and the summary share one load of the judge.
+        judge = run.project.judge
+        with loaded(run.client(judge.provider), judge.model):
+            grade_answers(run)
+            for label, qid in skipped:
+                run.advance(PHASE_GRADING, label, qid)
+            return summarize(run)
 
-        # Grading and the summary share one load of the judge. Grading goes
-        # model by model, the same order as in cloud mode.
-        with loaded(run.providers.judge, judge):
-            for candidate in project.candidates:
-                for question, entry in self._entries_of(candidate.label, questions):
-                    grade_entry(run, question, entry)
-            return summarize(run, questions)
-
-    def _run_cloud(self, run: Run, questions: list) -> dict:
+    def _run_cloud(self, run: Run) -> dict:
         """Judge calls run in a pool while the candidates generate one by one."""
-        pool = ThreadPoolExecutor(max_workers=CLOUD_WORKERS)
+        pool = ThreadPoolExecutor(max_workers=run.execution.workers)
         try:
             references = {
-                question["id"]: pool.submit(make_reference, run, question)
-                for question in questions
+                question.id: pool.submit(make_reference, run, question)
+                for question in run.store.pending_references()
             }
             gradings = []
 
-            def grade_when_answered(question, entry):
+            def submit_grade(reference: Future | None, answer_id: str) -> None:
                 gradings.append(
-                    pool.submit(
-                        self._grade_after,
-                        references[question["id"]],
-                        run,
-                        question,
-                        entry,
-                    )
+                    pool.submit(self._grade_after, reference, run, answer_id)
                 )
 
             # Answers saved before a stop: grade what is still ungraded.
-            for question in questions:
-                for entry in question["results"]:
-                    grade_when_answered(question, entry)
+            for item in run.store.pending_grades():
+                submit_grade(references.get(item["question_id"]), item["answer_id"])
 
             for candidate in run.project.candidates:
-                answer_all(run, candidate, questions, grade_when_answered)
+
+                def on_answer(
+                    question_id: str,
+                    answer_id: str,
+                    status: str,
+                    label: str = candidate.label,
+                ) -> None:
+                    ref = references.get(question_id)
+                    if status == STATUS_GENERATION_ERROR:
+                        gradings.append(
+                            pool.submit(self._skip_after, ref, run, label, question_id)
+                        )
+                    else:
+                        submit_grade(ref, answer_id)
+
+                answer_candidate(run, candidate, on_answer=on_answer)
 
             # Surface any exception raised in a worker thread.
             for future in [*references.values(), *gradings]:
@@ -261,18 +270,20 @@ class EvaluationPipeline:
             raise
         pool.shutdown(wait=True)
 
-        return summarize(run, questions)
+        return summarize(run)
 
     @staticmethod
-    def _grade_after(reference: Future, *args) -> None:
+    def _grade_after(reference: Future | None, run: Run, answer_id: str) -> None:
         """Waits for the question's reference, then grades (cloud mode)."""
-        reference.result()
-        grade_entry(*args)
+        if reference is not None:
+            reference.result()
+        grade_answer(run, answer_id)
 
     @staticmethod
-    def _entries_of(model: str, questions: list):
-        """Yields (question, entry) for the answers of one model, in question order."""
-        for question in questions:
-            for entry in question["results"]:
-                if entry["model_name"] == model:
-                    yield question, entry
+    def _skip_after(
+        reference: Future | None, run: Run, label: str, question_id: str
+    ) -> None:
+        """Waits for the question's reference, then counts a skipped grading."""
+        if reference is not None:
+            reference.result()
+        run.advance(PHASE_GRADING, label, question_id)

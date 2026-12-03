@@ -10,7 +10,7 @@ import time
 
 import requests
 
-from .provider import GENERATE_TIMEOUT_SEC, Provider
+from .provider import DEFAULT_TIMEOUT_S, Provider
 
 MODELS_TIMEOUT_SEC = 10
 # A parameter the server rejects is fixed and the request is sent again, at
@@ -128,7 +128,7 @@ class OpenAIClient(Provider):
         think: bool | None = None,
         options: dict | None = None,
         keep_alive: int | str = 0,
-        timeout: int = GENERATE_TIMEOUT_SEC,
+        timeout: int = DEFAULT_TIMEOUT_S,
     ) -> dict:
         """Generates a text response with a chat completion.
 

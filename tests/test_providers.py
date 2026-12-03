@@ -14,12 +14,25 @@ from api.providers import (
     resolve_providers,
 )
 from core.openai_client import OpenAIClient
+from core.project import build_project
 from core.provider import JUDGE_PROVIDERS
 
 TOKENS = {
     "input": {"low": 1_000_000, "high": 2_000_000},
     "output": {"low": 500_000, "high": 1_000_000},
 }
+
+
+def _project(judge_provider="ollama", judge="j", candidates=("m",)):
+    return build_project(
+        {
+            "judge": judge,
+            "candidates": list(candidates),
+            "judge_provider": judge_provider,
+            "test_cases": [{"question": "Q?"}],
+        },
+        openai_url="https://api.example.com/v1",
+    )
 
 
 def _save_connection(services, **overrides):
@@ -56,7 +69,7 @@ def test_a_local_judge_is_served_by_the_local_ollama(services):
 def test_a_local_judge_must_be_installed_like_the_candidates(services):
     with patch.object(services.ollama, "get_models", return_value=["m"]):
         with pytest.raises(ApiError) as error:
-            resolve_providers(services, "ollama", "j", ["m"])
+            resolve_providers(services, _project("ollama", "j", ["m"]))
 
     assert error.value.message == "Models are not installed: j."
     assert error.value.status == 400
@@ -66,15 +79,15 @@ def test_an_openai_judge_need_not_be_installed(services):
     _save_connection(services)
 
     with patch.object(services.ollama, "get_models", return_value=["m"]):
-        providers = resolve_providers(services, "openai", "gpt", ["m"])
+        resolver = resolve_providers(services, _project("openai", "gpt", ["m"]))
 
-    assert providers.candidate is services.ollama
-    assert isinstance(providers.judge, OpenAIClient)
+    assert resolver.get("local") is services.ollama
+    assert isinstance(resolver.get("openai"), OpenAIClient)
 
 
 def test_an_openai_judge_needs_a_saved_connection(services):
     with pytest.raises(ApiError) as error:
-        resolve_providers(services, "openai", "gpt", ["m"])
+        resolve_providers(services, _project("openai", "gpt", ["m"]))
 
     assert error.value.message == "The OpenAI judge needs a saved connection."
 
@@ -117,7 +130,7 @@ def test_openai_client_takes_the_url_and_the_key_of_a_connection():
 
 def test_a_local_judge_shares_the_provider_of_the_candidates(services):
     with patch.object(services.ollama, "get_models", return_value=["j", "m"]):
-        providers = resolve_providers(services, "ollama", "j", ["m"])
+        resolver = resolve_providers(services, _project("ollama", "j", ["m"]))
 
-    assert providers.candidate is services.ollama
-    assert providers.judge is providers.candidate
+    assert resolver.ids == ("local",)
+    assert resolver.get("local") is services.ollama

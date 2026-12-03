@@ -6,20 +6,13 @@ computed here in Python; the judge only retells them.
 
 import statistics
 
+from .settings import SCOPE_SCORING, scope_defaults
+
 STATUS_OK = "ok"
 STATUS_TRUNCATED = "truncated"
 STATUS_GENERATION_ERROR = "generation_error"
 STATUS_JUDGE_ERROR = "judge_error"
 
-# Score buckets: pass >= PASS_MIN_SCORE, fail in [CRITICAL_BELOW, PASS_MIN_SCORE),
-# critical fail < CRITICAL_BELOW.
-PASS_MIN_SCORE = 70
-CRITICAL_BELOW = 40
-
-# A model is recommended on speed only if it passes at least this share.
-PASS_RATE_THRESHOLD = 0.7
-# Fewer graded questions than this means a low-confidence recommendation.
-MIN_QUESTIONS = 5
 
 RULE_FASTEST_ABOVE_THRESHOLD = "fastest_above_threshold"
 RULE_HIGHEST_MEDIAN = "highest_median"
@@ -43,12 +36,7 @@ def thresholds() -> dict:
             passes a model needs to be recommended on speed, a fraction) and
             min_questions (fewer graded questions mean low confidence).
     """
-    return {
-        "pass_min_score": PASS_MIN_SCORE,
-        "critical_below": CRITICAL_BELOW,
-        "pass_rate": PASS_RATE_THRESHOLD,
-        "min_questions": MIN_QUESTIONS,
-    }
+    return scope_defaults(SCOPE_SCORING)
 
 
 def _median(values: list, digits: int):
@@ -193,6 +181,24 @@ def recommend(models: list[dict], limits: dict | None = None) -> dict:
     return {"model": best["model"], "rule": rule, "confidence": confidence}
 
 
+def summarize_rows(
+    rows_by_label,
+    labels: list,
+    footprints: dict,
+    limits: dict | None = None,
+) -> list[dict]:
+    """Per-model aggregates from `(label, rows)` pairs (or a dict)."""
+    items = rows_by_label.items() if isinstance(rows_by_label, dict) else rows_by_label
+    by_label = {
+        label: summarize_model(label, rows, footprints[label], limits)
+        for label, rows in items
+    }
+    return [
+        by_label.get(label) or summarize_model(label, [], footprints[label], limits)
+        for label in labels
+    ]
+
+
 def summarize_questions(
     questions: list,
     labels: list,
@@ -227,7 +233,4 @@ def summarize_questions(
                     "chars": entry["chars"],
                 }
             )
-    return [
-        summarize_model(label, entries[label], footprints[label], limits)
-        for label in labels
-    ]
+    return summarize_rows(entries, labels, footprints, limits)

@@ -7,10 +7,10 @@ from flask import Blueprint, Response, current_app, jsonify, request
 
 from core.checkpoint import RESUMABLE_RUNS, replay_events
 from core.project import Project, ProjectError, build_project
-from core.provider import JUDGE_OLLAMA, Providers
+from core.provider import JUDGE_OPENAI, ProviderResolver
 
 from .errors import ApiError
-from .providers import resolve_providers
+from .providers import NO_CONNECTION, resolve_providers
 from .run_store import NOT_FOUND
 from .services import Services, get_services
 from .tasks import FINAL_EVENTS, STARTED
@@ -23,7 +23,7 @@ def run_task(
     svc: Services,
     task_id: str,
     project: Project | None,
-    providers: Providers,
+    providers: ProviderResolver,
 ) -> None:
     """Runs the pipeline in a worker thread and reports a crash to the stream.
 
@@ -72,14 +72,9 @@ def start_evaluation():
     if svc.registry.active_id():
         raise ApiError("A run is already in progress.", 409)
 
-    providers = resolve_providers(
-        svc,
-        data.get("judge_provider", JUDGE_OLLAMA),
-        data["judge"],
-        data["candidates"],
-    )
-
     connection = svc.connection_store.load()
+    if data.get("judge_provider") == JUDGE_OPENAI and connection is None:
+        raise ApiError(NO_CONNECTION, 400)
     try:
         project = build_project(
             data,
@@ -88,6 +83,8 @@ def start_evaluation():
         )
     except ProjectError as e:
         raise ApiError(e.message) from e
+
+    providers = resolve_providers(svc, project)
 
     first_tag = sanitize_tag(data["test_cases"][0].get("tag", "run"))
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -144,17 +141,16 @@ def resume_evaluation(task_id: str):
     if info["status"] not in RESUMABLE_RUNS:
         raise ApiError("The run is already complete.", 409)
 
-    providers = resolve_providers(
-        svc, info["judge_provider"], info["judge_model"], info["candidates"]
-    )
-
     store = svc.runs.open(task_id)
     if store is None:
         raise ApiError(NOT_FOUND, 404)
     try:
-        replayed = replay_events(store.snapshot(), store.finished_steps())
+        project = store.project
+        replayed = replay_events(store)
     finally:
         store.close()
+
+    providers = resolve_providers(svc, project)
 
     svc.registry.add(
         task_id, events=[{"type": "info", "message": "Run resumed."}, *replayed]

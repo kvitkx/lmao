@@ -185,12 +185,29 @@ def test_a_folder_that_is_not_a_run_is_refused(tmp_path):
 def test_a_run_of_another_format_is_refused(tmp_path):
     _create(tmp_path / "run").close()
     database = sqlite3.connect(tmp_path / "run" / DB_NAME)
-    database.execute("PRAGMA user_version = 4")
+    database.execute("PRAGMA user_version = 5")
     database.commit()
     database.close()
 
-    with pytest.raises(StoreError, match="unsupported run format 4"):
+    with pytest.raises(StoreError, match="unsupported run format 5"):
         Store.open(str(tmp_path / "run"))
+
+
+def test_format_6_creates_hosts_and_resets_tables(tmp_path):
+    store = _create(tmp_path / "run")
+    store.close()
+    database = sqlite3.connect(tmp_path / "run" / DB_NAME)
+    tables = {
+        row[0]
+        for row in database.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        )
+    }
+    call_cols = {row[1] for row in database.execute("PRAGMA table_info(calls)")}
+    database.close()
+
+    assert {"hosts", "resets"}.issubset(tables)
+    assert "host_id" in call_cols
 
 
 def test_a_project_file_that_changed_is_refused(tmp_path):
@@ -319,7 +336,7 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
 
     data = store.snapshot()
 
-    assert data["schema_version"] == 5
+    assert data["schema_version"] == 6
     assert data["task_id"] == RUN_ID
     assert (data["judge_model"], data["judge_provider"], data["mode"]) == (
         "j",
@@ -575,3 +592,133 @@ def test_footprints_name_every_candidate(store):
 
 def test_the_judge_provider_is_named_as_the_ui_names_it(store):
     assert judge_provider_name(store.project) == "ollama"
+
+
+def test_pending_readers_reflect_partial_regenerated_and_error_rows(tmp_path):
+    store = _create(tmp_path / "run", _project(questions=2, candidates=("a", "b")))
+    store.add_reference("q1", "Four.", "generated")
+
+    assert [q.id for q in store.pending_references()] == ["q2"]
+    assert [q.id for q in store.pending_answers("c1")] == ["q1", "q2"]
+
+    a1 = _answer(store, "q1", "c1", "a")
+    _answer(
+        store,
+        "q1",
+        "c2",
+        "b",
+        text="",
+        status="generation_error",
+        error="oom",
+        call=CallRecord("local", "b", outcome="error", error="oom"),
+    )
+    assert [q.id for q in store.pending_answers("c1")] == ["q2"]
+    assert [g["answer_id"] for g in store.pending_grades()] == [a1]
+
+    _grade(store, a1, status="ok", category="perfect", score=95, comment="good")
+    assert list(store.pending_grades()) == []
+
+    # Regenerating an answer makes its old grade stop counting.
+    a1_new = _answer(store, "q1", "c1", "a")
+    assert [g["answer_id"] for g in store.pending_grades()] == [a1_new]
+    store.close()
+
+
+def test_grading_input_returns_latest_reference_and_answer(tmp_path):
+    store = _create(tmp_path / "run", _project(questions=1, candidates=("a",)))
+    store.add_reference("q1", "Old ref", "generated")
+    store.add_reference("q1", "New ref", "generated")
+    aid = _answer(store, "q1", "c1", "a", text="My answer", status="truncated")
+
+    got = store.grading_input(aid)
+
+    assert got == {
+        "answer_id": aid,
+        "question_id": "q1",
+        "candidate_id": "c1",
+        "status": "truncated",
+        "question": "Q1",
+        "specific_rationale": "",
+        "reference": "New ref",
+        "answer": "My answer",
+        "truncated": True,
+    }
+    with pytest.raises(StoreError, match="unknown answer"):
+        store.grading_input("missing")
+    store.close()
+
+
+def test_scoring_rows_match_summarize_questions(tmp_path):
+    from core.scoring import summarize_questions, summarize_rows
+
+    store = _create(tmp_path / "run", _project(questions=2, candidates=("a", "b")))
+    store.add_reference("q1", "Four.", "generated")
+    store.add_reference("q2", None, "none")
+    a1 = _answer(store, "q1", "c1", "a", text="Four")
+    _grade(store, a1, status="ok", category="perfect", score=95, comment="great")
+    a2 = _answer(store, "q2", "c1", "a", text="No ref")
+    _grade(store, a2, status="ok", category="acceptable", score=80, comment="ok")
+    _answer(
+        store,
+        "q1",
+        "c2",
+        "b",
+        text="",
+        status="generation_error",
+        error="oom",
+        call=CallRecord("local", "b", outcome="error", error="oom"),
+    )
+    b2 = _answer(store, "q2", "c2", "b", text="err")
+    _grade(
+        store,
+        b2,
+        status="judge_error",
+        category=None,
+        score=None,
+        comment="",
+        error="bad json",
+    )
+
+    snap = store.snapshot()
+    labels = snap["candidates"]
+    footprints = store.footprints()
+    limits = store.project.scoring.as_dict()
+    via_snapshot = summarize_questions(
+        snap["questions_results"], labels, footprints, limits
+    )
+    import inspect
+
+    stream = store.scoring_rows()
+    assert inspect.isgenerator(stream)
+    via_rows = summarize_rows(stream, labels, footprints, limits)
+
+    assert via_rows == via_snapshot
+    store.close()
+
+
+def test_paged_pending_grades_sees_every_row_once_while_writing(tmp_path, monkeypatch):
+    import core.store as store_mod
+
+    monkeypatch.setattr(store_mod, "_PAGE_SIZE", 3)
+    store = _create(tmp_path / "run", _project(questions=10, candidates=("a",)))
+    expected = [_answer(store, f"q{i}", "c1", "a") for i in range(1, 8)]
+
+    seen = []
+
+    def writer():
+        for i in range(8, 11):
+            expected.append(_answer(store, f"q{i}", "c1", "a"))
+
+    import threading
+
+    thread = None
+    for idx, item in enumerate(store.pending_grades()):
+        seen.append(item["answer_id"])
+        if idx == 2:
+            thread = threading.Thread(target=writer)
+            thread.start()
+            thread.join()
+
+    assert len(seen) == len(set(seen)) == 10
+    assert set(seen) == set(expected)
+    store.close()

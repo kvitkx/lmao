@@ -8,7 +8,8 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from core.ollama_client import GENERATE_TIMEOUT_SEC, UNLOAD_TIMEOUT_SEC, OllamaClient
+from core.ollama_client import UNLOAD_TIMEOUT_SEC, OllamaClient
+from core.provider import DEFAULT_TIMEOUT_S as GENERATE_TIMEOUT_SEC
 
 
 def _response(payload):

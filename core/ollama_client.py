@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 import requests
 
-from .provider import GENERATE_TIMEOUT_SEC, Provider, cancelled_result
+from .provider import DEFAULT_TIMEOUT_S, Provider, cancelled_result
 
 NS_PER_SEC = 1e9
 UNLOAD_TIMEOUT_SEC = 30
@@ -120,7 +120,7 @@ class OllamaClient(Provider):
         think: bool | None = None,
         options: dict | None = None,
         keep_alive: int | str = 0,
-        timeout: int = GENERATE_TIMEOUT_SEC,
+        timeout: int = DEFAULT_TIMEOUT_S,
     ) -> dict:
         """Generates a text response from a specific model.
 
@@ -169,7 +169,7 @@ class OllamaClient(Provider):
         think: bool | None = None,
         options: dict | None = None,
         keep_alive: int | str = 0,
-        timeout: int = GENERATE_TIMEOUT_SEC,
+        timeout: int = DEFAULT_TIMEOUT_S,
         on_token: Callable[[str], None] | None = None,
         cancel: threading.Event | None = None,
     ) -> dict:

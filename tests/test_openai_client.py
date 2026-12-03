@@ -7,7 +7,8 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from core.openai_client import ERROR_TEXT_LIMIT, OpenAIClient
-from core.provider import GENERATE_TIMEOUT_SEC, Provider
+from core.provider import DEFAULT_TIMEOUT_S as GENERATE_TIMEOUT_SEC
+from core.provider import Provider
 
 MAX_TOKENS_REJECTED = (
     "Unsupported parameter: 'max_tokens' is not supported with this model. "
