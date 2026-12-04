@@ -136,10 +136,9 @@ def test_nav_toggle_classes_are_in_the_css_safelist(client):
 
     # nav_toggle builds these from a Jinja variable, so the class scan of the
     # CSS build cannot see them: they must be listed in input.css.
-    for composed in ("-left-px w-7", "left-6 w-px", "-right-px w-7", "right-6 w-px"):
-        assert composed in html
-        for name in composed.split():
-            assert name in css
+    for name in ("-left-px", "left-6", "-right-px", "right-6", "w-7", "w-px", "w-0"):
+        assert name in html
+        assert name in css
 
 
 def test_index_html_serves_alpine_from_static(client):

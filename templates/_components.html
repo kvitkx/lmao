@@ -221,8 +221,9 @@
         class="flex items-center hover:text-fg"
         :class="{{ flag }} ? 'text-fg' : 'text-fg-muted'">
     <span class="relative block size-20 shrink-0 border border-fg" aria-hidden="true">
-        <span class="absolute -top-px -bottom-px bg-fg transition-all duration-200 ease-out motion-reduce:transition-none"
-              :class="{{ flag }} ? '-{{ side }}-px w-7' : '{{ side }}-6 w-px'"></span>
+        <span class="absolute -top-px -bottom-px {{ side }}-6 w-px bg-fg"></span>
+        <span class="absolute -top-px -bottom-px -{{ side }}-px bg-fg transition-[width] duration-200 ease-out motion-reduce:transition-none"
+              :class="{{ flag }} ? 'w-7' : 'w-0'"></span>
     </span>
 </button>
 {%- endmacro %}
