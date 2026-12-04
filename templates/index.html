@@ -380,7 +380,7 @@
 </div>
 
 {# running. Elapsed time and step count live in the topbar. #}
-<div x-show="view === 'running'" x-cloak class="flex flex-col gap-33">
+<div x-show="view === 'running'" x-cloak class="w-full max-w-1200 mx-auto flex flex-col gap-33">
 
     {# Overall progress for assistive tech; the segments are the visual. #}
     <div role="progressbar" aria-label="evaluation progress" :aria-valuenow="pct" aria-valuemin="0" aria-valuemax="100"

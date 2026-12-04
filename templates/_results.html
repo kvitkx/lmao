@@ -28,7 +28,7 @@
 {%- endmacro %}
 
 {# results #}
-<div x-show="view === 'results'" x-cloak class="flex flex-col gap-33">
+<div x-show="view === 'results'" x-cloak class="w-full max-w-1200 mx-auto print:max-w-none flex flex-col gap-33">
     {{ ui.warn_notice("resultsError", "resultsError") }}
     {{ ui.warn_notice("controlError", "controlError") }}
     <div x-show="!resultsError && !report" class="text-fg-muted">loading…</div>
