@@ -277,14 +277,14 @@
 {% macro settings_toggle() -%}
 <button type="button" @click="toggleSettings()" :aria-pressed="view === 'settings'"
         aria-label="settings" title="settings"
-        class="flex items-center hover:text-fg"
-        :class="view === 'settings' ? 'text-fg' : 'text-fg-muted'">
+        class="flex items-center text-fg">
     <span class="flex size-20 shrink-0 items-center justify-center border border-fg"
           :class="view === 'settings' && 'bg-fg text-bg'" aria-hidden="true">
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor">
-            <path d="M1 4h10M1 8h10"/>
-            <rect x="2.5" y="2.5" width="3" height="3" fill="currentColor"/>
-            <rect x="6.5" y="6.5" width="3" height="3" fill="currentColor"/>
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+            <rect x="1" y="3" width="10" height="1"/>
+            <rect x="7" y="2" width="3" height="3"/>
+            <rect x="1" y="8" width="10" height="1"/>
+            <rect x="2" y="7" width="3" height="3"/>
         </svg>
     </span>
 </button>
