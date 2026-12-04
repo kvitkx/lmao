@@ -60,7 +60,8 @@ def validate_payload(data: dict) -> str | None:
     ):
         return "Text fields must be strings."
     for field in _OBJECT_FIELDS:
-        if not isinstance(data.get(field, {}), dict):
+        value = data.get(field)
+        if value is not None and not isinstance(value, dict):
             return f"Field '{field}' must be an object."
     if data.get("judge_provider", JUDGE_OLLAMA) not in JUDGE_PROVIDERS:
         return f"Field 'judge_provider' must be one of: {', '.join(JUDGE_PROVIDERS)}."

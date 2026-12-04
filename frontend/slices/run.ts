@@ -311,7 +311,7 @@ export function runSlice() {
         get matrixRange(): string {
             const w = this.matrixWindow;
             const ids = this.run.questionIds;
-            return `${ids[w.start] ?? ""}–${ids[w.end - 1] ?? ""}`;
+            return ids.length ? `${ids[w.start] ?? ""}–${ids[w.end - 1] ?? ""}` : "";
         },
 
         get matrixLabels(): string[] {

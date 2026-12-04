@@ -174,7 +174,7 @@ SETTINGS: tuple[Setting, ...] = (
         scope=SCOPE_EXECUTION,
         type="int",
         default=4,
-        bounds=(1, None),
+        bounds=(1, 256),
         label="Cloud workers",
         description="Parallel judge calls in cloud mode (local mode is sequential).",
     ),
@@ -183,7 +183,7 @@ SETTINGS: tuple[Setting, ...] = (
         scope=SCOPE_EXECUTION,
         type="int",
         default=600,
-        bounds=(1, None),
+        bounds=(1, 86_400),
         label="Call timeout (s)",
         description="Seconds to wait for a single model call before timing out.",
     ),
@@ -192,7 +192,7 @@ SETTINGS: tuple[Setting, ...] = (
         scope=SCOPE_EXECUTION,
         type="int",
         default=None,
-        bounds=(0, None),
+        bounds=(0, 10),
         label="Judge retries",
         description=(
             "Extra attempts after the first for judge calls "

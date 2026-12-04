@@ -37,8 +37,10 @@ from .provider import JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI
 from .scoring import thresholds
 from .settings import (
     SCOPE_CANDIDATE,
+    SCOPE_EXECUTION,
     SCOPE_JUDGE,
     Setting,
+    get_setting,
     param_specs,
     scope_defaults,
 )
@@ -444,10 +446,11 @@ def _scoring(record: dict, line) -> Scoring:
 
 
 def _execution(record: dict, line) -> Execution:
-    def number(key, low, high):
+    def number(key):
         value = record.get(key)
         if value is None:
             return None
+        low, high = get_setting(SCOPE_EXECUTION, key).bounds
         if not (_is_int(value) and low <= value <= high):
             raise ProjectError(
                 f"'{key}' must be an integer from {low} to {high}.", line
@@ -455,9 +458,9 @@ def _execution(record: dict, line) -> Execution:
         return value
 
     return Execution(
-        workers=number("workers", 1, 256),
-        timeout_s=number("timeout_s", 1, 86_400),
-        retries=number("retries", 0, 10),
+        workers=number("workers"),
+        timeout_s=number("timeout_s"),
+        retries=number("retries"),
     )
 
 

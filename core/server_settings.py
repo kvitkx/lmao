@@ -11,9 +11,10 @@ import os
 from .connection import InvalidConnection, normalize_url
 from .jsonfile import read_json, write_json
 from .ollama_client import BASE_URL_ENV, DEFAULT_BASE_URL
+from .settings import SCOPE_EXECUTION, get_setting
 
-WORKERS_RANGE = (1, 256)
-TIMEOUT_RANGE = (1, 86_400)
+WORKERS_RANGE = get_setting(SCOPE_EXECUTION, "workers").bounds
+TIMEOUT_RANGE = get_setting(SCOPE_EXECUTION, "timeout_s").bounds
 
 
 class InvalidSettings(ValueError):
