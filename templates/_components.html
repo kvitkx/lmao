@@ -92,8 +92,8 @@
 {# checkbox-row (4:24). The label is the group: `has-checked` colours the
    text, `group-has-checked` the box. No peer, so nesting does not matter. #}
 {% macro checkbox_row(model, value="", text="", text_expr="", title_expr="", hint="") -%}
-<label class="group flex items-start gap-12 py-11 border-b border-line cursor-pointer text-fg-muted has-checked:text-fg">
-    <input type="checkbox" x-model="{{ model }}"{% if value %} :value="{{ value }}"{% endif %} class="sr-only">
+<label class="group relative flex items-start gap-12 py-11 border-b border-line cursor-pointer text-fg-muted has-checked:text-fg">
+    <input type="checkbox" x-model="{{ model }}"{% if value %} :value="{{ value }}"{% endif %} class="sr-only top-0 left-0">
     <span aria-hidden="true"
           class="mt-3 size-14 shrink-0 flex items-center justify-center border border-fg-muted group-has-checked:bg-fg group-has-checked:border-fg group-has-focus-visible:outline-1 group-has-focus-visible:outline-offset-2 group-has-focus-visible:outline-fg">
         <svg class="hidden group-has-checked:block text-bg" width="10" height="10" viewBox="0 0 10 10"
