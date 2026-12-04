@@ -284,11 +284,15 @@ export function runSlice() {
         },
 
         observeMatrix(el: HTMLElement): void {
+            let resizeTimer: ReturnType<typeof setTimeout> | null = null;
             const read = () => {
                 this.matrixWidth = el.clientWidth;
             };
             read();
-            new ResizeObserver(read).observe(el);
+            new ResizeObserver(() => {
+                if (resizeTimer) clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(read, 120);
+            }).observe(el);
         },
 
         // As many question columns as fit the width, centred on the question in progress.

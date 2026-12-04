@@ -137,9 +137,10 @@
             <div id="setup-cases" x-show="!setupFolds.cases" class="flex flex-col gap-12">
 
             <template x-for="(c, i) in cases" :key="c.id">
-                <div>
+                <div class="defer-case">
                     {# expanded #}
-                    <div x-show="c.open" class="border border-line p-15 flex flex-col gap-12">
+                    <template x-if="c.open">
+                    <div class="border border-line p-15 flex flex-col gap-12">
                         <div class="flex justify-between items-center">
                             <span x-text="'case ' + pad2(i)"></span>
                             <span class="flex items-center gap-15">
@@ -155,15 +156,18 @@
                                     placeholder="if empty, the judge writes one") }}
                         {{ ui.field("specific criteria (optional)", "c.rationale", rows=2) }}
                     </div>
+                    </template>
 
                     {# collapsed #}
-                    <div x-show="!c.open" class="border border-line px-15 py-12 flex items-center gap-15">
+                    <template x-if="!c.open">
+                    <div class="border border-line px-15 py-12 flex items-center gap-15">
                         <span x-text="'case ' + pad2(i)"></span>
                         <span class="flex-1 min-w-0 truncate text-fg-muted"
                               x-text="c.tag.trim() || c.question.trim()"></span>
                         <button type="button" @click="c.open = true"
                                 class="text-fg-muted hover:text-fg">edit</button>
                     </div>
+                    </template>
                 </div>
             </template>
 

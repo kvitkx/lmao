@@ -121,6 +121,10 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 180px;
 }
+.defer-case {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
 
 /* Print: the same tokens in a light variant, the page flows instead of
    scrolling inside panels. Plain CSS is unlayered, so it wins over utilities. */
