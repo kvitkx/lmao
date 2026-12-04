@@ -435,8 +435,18 @@ export function runSlice() {
             loadWatch = [];
             this.activeRunId = null; // the running screen is not an archive item
             this.controlError = "";
+            const wasOpen = this.setupOpen;
             this.setupOpen = false;
-            this.view = "running";
+            if (wasOpen) {
+                if (this.view === "results") this.view = "idle";
+                setTimeout(() => {
+                    if (this.run.id === taskId && this.run.status !== "idle") {
+                        this.view = "running";
+                    }
+                }, 210);
+            } else {
+                this.view = "running";
+            }
 
             timer = setInterval(() => this.tick(), 1000);
 
