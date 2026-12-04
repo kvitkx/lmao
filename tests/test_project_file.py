@@ -307,9 +307,16 @@ def test_import_of_an_openai_judge_notes_the_connection(client, services):
     services.connection_store.save("https://other.example.com/v1", "sk-secret-1234")
     other = client.post("/api/project/import", json=body).get_json()["notes"]
 
-    assert any("api.example.com" in note for note in missing)
+    assert missing == [
+        "the judge is an OpenAI-compatible API at api.example.com: "
+        "add the connection (a project file never holds the key)"
+    ]
     assert same == []
-    assert any("other.example.com" in note for note in other)
+    assert other == [
+        "the judge of the file is at api.example.com, "
+        "the saved connection is at other.example.com: "
+        "the run uses the saved connection"
+    ]
 
 
 @pytest.mark.parametrize(
