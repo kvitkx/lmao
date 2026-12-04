@@ -6,7 +6,7 @@ from datetime import datetime
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from core.checkpoint import RESUMABLE_RUNS, replay_events
-from core.project import Project, ProjectError, build_project
+from core.project import Execution, Project, ProjectError, build_project
 from core.provider import JUDGE_OPENAI, ProviderResolver
 
 from .errors import ApiError
@@ -75,11 +75,15 @@ def start_evaluation():
     connection = svc.connection_store.load()
     if data.get("judge_provider") == JUDGE_OPENAI and connection is None:
         raise ApiError(NO_CONNECTION, 400)
+    limits = svc.settings_store.load()
     try:
         project = build_project(
             data,
             ollama_url=svc.ollama.base_url,
             openai_url=connection["base_url"] if connection else None,
+            execution=Execution(
+                workers=limits["workers"], timeout_s=limits["timeout_s"]
+            ),
         )
     except ProjectError as e:
         raise ApiError(e.message) from e
@@ -95,7 +99,10 @@ def start_evaluation():
     )
     svc.spawn(run_task, svc, task_id, project, providers)
 
-    return jsonify({"task_id": task_id, "status": "started"}), 202
+    questions = [question.id for question in project.questions]
+    return jsonify(
+        {"task_id": task_id, "status": "started", "questions": questions}
+    ), 202
 
 
 @bp.post("/api/evaluate/<task_id>/cancel")

@@ -9,7 +9,8 @@ from core.provider import JUDGE_OLLAMA, JUDGE_PROVIDERS
 from .errors import ApiError
 
 _SAFE_TAG_RE = re.compile(r"[^a-zA-Z0-9_-]")
-_OPTIONAL_TEXT_FIELDS = ("tag", "specific_rationale", "reference")
+_OPTIONAL_TEXT_FIELDS = ("id", "tag", "specific_rationale", "reference")
+_OBJECT_FIELDS = ("candidate_params", "judge_params", "scoring", "execution")
 
 
 def sanitize_tag(tag, fallback="run", max_length=40):
@@ -58,6 +59,10 @@ def validate_payload(data: dict) -> str | None:
         for field in _OPTIONAL_TEXT_FIELDS
     ):
         return "Text fields must be strings."
+    for field in _OBJECT_FIELDS:
+        value = data.get(field)
+        if value is not None and not isinstance(value, dict):
+            return f"Field '{field}' must be an object."
     if data.get("judge_provider", JUDGE_OLLAMA) not in JUDGE_PROVIDERS:
         return f"Field 'judge_provider' must be one of: {', '.join(JUDGE_PROVIDERS)}."
     return None

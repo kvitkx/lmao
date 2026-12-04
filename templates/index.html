@@ -170,26 +170,80 @@
             <button type="button" @click="addCase()"
                     class="w-full text-left border border-fg-muted text-fg px-22 py-13 hover:border-fg">+ add test case</button>
 
-            {# dataset actions: two equal small secondary buttons, as in Figma #}
-            <div class="flex gap-8">
-                <button type="button" @click="$refs.casesFile.click()"
-                        title="add test cases from a .json file"
-                        class="flex-1 min-w-0 text-center border border-fg-muted text-fg px-12 py-4 hover:border-fg">import dataset</button>
-                <button type="button" @click="exportCases()" :disabled="!canExport"
-                        title="save the test cases as a .json file"
-                        class="flex-1 min-w-0 text-center border border-fg-muted text-fg px-12 py-4 enabled:hover:border-fg disabled:border-line disabled:text-fg-muted disabled:cursor-not-allowed">export dataset</button>
-                <input type="file" accept=".json,application/json" x-ref="casesFile"
-                       @change="importCases($event)" class="hidden" tabindex="-1">
             </div>
-            {{ ui.warn_notice("casesError", "casesError") }}
+        </div>
+        {# 05 parameters: one field per run-level entry of the settings registry #}
+        <div class="flex flex-col gap-8">
+            {{ ui.setup_label("05 parameters", "params") }}
+            <div id="setup-params" x-show="!setupFolds.params" class="flex flex-col gap-8">
+
+                <div x-show="!paramsOpen" class="border border-line px-15 py-12 flex items-center gap-15">
+                    <span x-text="paramsResult.changed ? paramsResult.changed + ' changed' : 'defaults'"></span>
+                    <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="paramsMeta"></span>
+                    <button type="button" @click="paramsOpen = true"
+                            class="text-fg-muted hover:text-fg">edit</button>
+                </div>
+
+                <div x-show="paramsOpen" x-cloak class="border border-line p-15 flex flex-col gap-15">
+                    <div class="flex justify-between items-center">
+                        <span>parameters</span>
+                        <span class="flex items-center gap-15">
+                            <button type="button" x-show="paramsResult.changed" @click="resetParams()"
+                                    class="text-fg-muted hover:text-fg">reset</button>
+                            <button type="button" @click="paramsOpen = false"
+                                    class="text-fg-muted hover:text-fg">collapse</button>
+                        </span>
+                    </div>
+                    <template x-for="g in paramGroups" :key="g.scope">
+                        <div class="flex flex-col gap-12">
+                            <div class="pb-8 border-b border-line text-fg-muted" x-text="g.title"></div>
+                            <template x-for="f in g.fields" :key="f.id">
+                                <div>
+                                    <template x-if="f.type === 'bool'">
+                                        {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name", title_expr="f.description") }}
+                                    </template>
+                                    <template x-if="f.type !== 'bool'">
+                                        <label class="flex flex-col gap-8" :title="f.description">
+                                            <span class="text-fg-muted" x-text="f.name"></span>
+                                            <input type="text" inputmode="decimal" x-model="paramValues[f.id]"
+                                                   :placeholder="f.placeholder"
+                                                   class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none">
+                                        </label>
+                                    </template>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
+                </div>
             </div>
         </div>
     </div>
 
     <div class="flex flex-col gap-12">
         {{ ui.warn_notice("formError", "formError") }}
-        <button type="submit" :disabled="submitting || busy"
-                class="w-full text-left bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">run evaluation</button>
+        {{ ui.warn_notice("projectError", "projectError") }}
+        <p x-show="projectNotice" x-cloak class="text-fg-muted break-words" x-text="projectNotice"></p>
+        <div class="flex gap-8">
+            <button type="submit" :disabled="submitting || busy"
+                    class="flex-1 min-w-0 text-left bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">run evaluation</button>
+            {# project file: the whole setup out and in, two icon buttons #}
+            <button type="button" @click="exportProject()" :disabled="projectBusy"
+                    aria-label="export project" title="export the setup as a project file"
+                    class="size-46 shrink-0 flex items-center justify-center border border-fg-muted text-fg enabled:hover:border-fg disabled:text-fg-muted disabled:cursor-not-allowed">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                    <path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10"/>
+                </svg>
+            </button>
+            <button type="button" @click="$refs.projectFile.click()" :disabled="projectBusy || busy"
+                    aria-label="import project" title="replace the setup with a project file"
+                    class="size-46 shrink-0 flex items-center justify-center border border-fg-muted text-fg enabled:hover:border-fg disabled:text-fg-muted disabled:cursor-not-allowed">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                    <path d="M8 10V2M4.5 5.5 8 2l3.5 3.5M3 13.5h10"/>
+                </svg>
+            </button>
+            <input type="file" accept=".jsonl,.json,application/x-ndjson,application/json,text/plain"
+                   x-ref="projectFile" @change="importProject($event)" class="hidden" tabindex="-1">
+        </div>
     </div>
 </form>
 {% endblock %}
@@ -275,6 +329,52 @@
                     class="border border-fg-muted text-fg px-22 py-13 hover:border-fg">back to run</button>
             <button type="button" x-show="!setupOpen" x-cloak @click="setupOpen = true"
                     class="border border-fg-muted text-fg px-22 py-13 hover:border-fg">open setup</button>
+        </div>
+    </div>
+</div>
+
+{# settings: the server-level values, see docs/DESIGN.md 5.5 #}
+<div x-show="view === 'settings'" x-cloak class="min-h-full flex justify-center">
+    <div class="w-full max-w-560 flex flex-col gap-22">
+        <div class="flex flex-col gap-8">
+            <div class="text-heading">settings</div>
+            <div class="text-fg-muted">server-level values. the parameters of one run are in 05 parameters of the setup panel.</div>
+        </div>
+
+        <section class="flex flex-col gap-12">
+            {{ ui.section_label("01 ollama") }}
+            {{ ui.field("base url", "settingsForm.ollama_base_url", placeholder_expr="ollamaPlaceholder", enter="saveSettings()") }}
+            <p class="text-fg-muted break-words" x-text="ollamaHint"></p>
+        </section>
+
+        <section class="flex flex-col gap-12">
+            {{ ui.section_label("02 limits") }}
+            <div class="grid grid-cols-2 gap-12">
+                <template x-for="f in limits" :key="f.key">
+                    <label class="flex flex-col gap-8">
+                        <span class="text-fg-muted" x-text="f.label.toLowerCase()"></span>
+                        <input type="text" inputmode="numeric" x-model="settingsForm[f.key]"
+                               :placeholder="String(f.default ?? '')"
+                               @keydown.enter.prevent="saveSettings()"
+                               class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none">
+                    </label>
+                </template>
+            </div>
+            <p class="text-fg-muted break-words" x-text="limitsHint"></p>
+        </section>
+
+        {{ ui.warn_notice("settingsError", "settingsError") }}
+        <div class="flex items-center gap-8" :class="settingsLine.tone">
+            {{ ui.activity_dot("settingsLine.dot") }}
+            <span class="min-w-0 break-words" x-text="settingsLine.text"></span>
+        </div>
+        <div class="flex items-center gap-15">
+            <button type="button" @click="saveSettings()" :disabled="settingsBusy || settingsTesting"
+                    class="bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">save</button>
+            <button type="button" @click="testSettings()" :disabled="settingsBusy || settingsTesting"
+                    class="text-fg-muted enabled:hover:text-fg disabled:cursor-not-allowed">test</button>
+            <button type="button" @click="resetSettings()" :disabled="settingsBusy || settingsTesting"
+                    class="text-fg-muted enabled:hover:text-fg disabled:cursor-not-allowed">reset to defaults</button>
         </div>
     </div>
 </div>

@@ -16,6 +16,8 @@ from .provider import DEFAULT_TIMEOUT_S, Provider, cancelled_result
 
 NS_PER_SEC = 1e9
 UNLOAD_TIMEOUT_SEC = 30
+BASE_URL_ENV = "OLLAMA_BASE_URL"
+DEFAULT_BASE_URL = "http://localhost:11434"
 
 
 def _result(data: dict, text: str) -> dict:
@@ -54,7 +56,7 @@ class OllamaClient(Provider):
 
     def __init__(self):
         """Initializes the OllamaClient using environment variables if present."""
-        self.base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
+        self.base_url = os.environ.get(BASE_URL_ENV, DEFAULT_BASE_URL)
 
     def get_models(self) -> list:
         """Retrieves a list of available models installed in Ollama.

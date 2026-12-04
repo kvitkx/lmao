@@ -107,7 +107,7 @@ One Jinja macro per component in `templates/_components.html`. Arguments named `
 | `eval_block` | see section 5.3 |
 | `section_nav` | anchor buttons that scroll to `sec-<id>` of the open tab |
 
-**Buttons.** Primary `bg-fg text-bg px-22 py-13` (disabled `bg-line text-fg-muted`); secondary `border border-fg-muted text-fg px-22 py-13` (hover `border-fg`); small secondary `px-12 py-4` (`stop`, `import dataset`, `export dataset`); text buttons (`collapse`, `remove`, `edit`, `show`) are muted, hover `text-fg`; warn button inside a notice `border border-warn px-15 py-9`. A select is the field box with a native `<select class="appearance-none">` and a 12px chevron.
+**Buttons.** Primary `bg-fg text-bg px-22 py-13` (disabled `bg-line text-fg-muted`); secondary `border border-fg-muted text-fg px-22 py-13` (hover `border-fg`); small secondary `px-12 py-4` (`stop`); icon button `size-46` with a 16px stroke icon (`export project`, `import project`); text buttons (`collapse`, `remove`, `edit`, `show`) are muted, hover `text-fg`; warn button inside a notice `border border-warn px-15 py-9`. A select is the field box with a native `<select class="appearance-none">` and a 12px chevron.
 
 **Rank badge.** A 20px square with the model's two-digit rank by mean score (`01`), `border border-fg`. It never changes when a table is re-sorted and ties rows, chart points and bars together across the page. Thin border = ordinary, filled (`bg-fg text-bg`) = recommended, thick border = best on the metric shown (best score or fastest).
 
@@ -143,15 +143,11 @@ The inner square is about 55% of the mark. A cell has a tooltip (`ministral-3:3b
 1. **01 judge**: a full-width tab `local` / `ollama cloud` / `openai api`. Local: a select of installed non-cloud models. Ollama cloud: a select of models named `…-cloud` or `…:cloud`, with a hint that grading runs in parallel and data leaves the machine. OpenAI api: the saved connection is the judge (below).
 2. **02 candidates**: a scrolling list of checkbox rows (max 240px); empty state is a warn notice with `reload`.
 3. **03 judge criteria (optional)**: a textarea applied to every question.
-4. **04 test cases**: an expanded case (`case 01 · collapse · remove`) has tag, question, reference answer and specific criteria; a collapsed one is `case 02 · tag · edit`. `+ add test case`, then a row of two equal small secondary buttons, `import dataset` and `export dataset` (gap 8; export is disabled until a case has a question).
+4. **04 test cases**: an expanded case (`case 01 · collapse · remove`) has tag, question, reference answer and specific criteria; a collapsed one is `case 02 · tag · edit`. `+ add test case`.
 
-Test case file, with the field names of the `/api/evaluate` payload:
+5. **05 parameters**: a folded row (`defaults` or `N changed`, the groups, `edit`). Open, it has a field per run-level entry of the settings registry (`GET /api/settings`), grouped as candidates, judge, scoring and execution: a number field with the default as placeholder, a checkbox row for a switch. A blank field, or a value equal to the default, is not sent; a value the server would refuse is named when the form is checked.
 
-```json
-{"version": 1, "base_rationale": "...", "test_cases": [{"tag": "", "question": "", "specific_rationale": "", "reference": ""}]}
-```
-
-Export writes every case that has a question, trimmed, without empty optional fields. Import checks the size (256 KB), version, types and count (200), and names the case in errors (`case 03: the question is empty`). Unknown fields are ignored, `null` counts as missing. Into an empty form the file replaces it, otherwise cases are appended; blank cases are dropped and imported ones arrive collapsed. The file's general criteria are used only while that field is empty.
+**Project file.** Beside `run evaluation` sit two icon buttons: `export project` (download icon) and `import project` (upload icon). Export asks the server to build the project from the form (`POST /api/project/export`), so the file is the one a run would start from; the local Ollama URL is left out and the key is never in it. Import (`POST /api/project/import`) replaces the whole setup; a problem in the file is shown with its line, and what the form cannot take over (a model that is not installed, a judge connection that differs) is listed in a muted line under the buttons. Question ids of the file are kept, and need not be `q1…qN`.
 
 **Connection (openai api).** Four states:
 - *none*: `no connection`, a one-line explanation and `+ add connection`.
@@ -210,6 +206,15 @@ The setup panel closes. Elapsed time and step count are in the topbar.
 ### 5.4 Archive
 
 A list in the right panel. Each item: `py-15 border-b border-line`, title in `text-subheading` (the open run is `text-fg` with a leading `size-6` filled marker, the others muted), then muted lines for date, `N models · N qs` and `judge: <full name>`. Newest first. A stopped or failed run has a fourth line (`stopped · 31 / 73 steps`) and can be opened and resumed. A run in progress is not in the archive, so it cannot be deleted. `rename` swaps the buttons for a field with `save` and `cancel` (an empty name restores the default; the name is stored in `meta.json`, run ids and export file names do not change). `delete` asks `delete this run?` with `delete` (warn) and `cancel`.
+
+### 5.5 Settings
+
+An icon toggle in the top bar (a square with two sliders, filled while the screen is shown) opens the settings; the same toggle leads back to the screen it came from, and a run in progress keeps going. The status reads `settings`. A `max-w-560` column: the title, a muted line, then sections separated by `section_label`:
+
+1. **01 ollama**: `base url`, with the hint `empty = OLLAMA_BASE_URL (value) · default http://localhost:11434`. An empty field follows the environment; the placeholder shows the value in use.
+2. **02 limits**: one field per server-level number of the registry (`call timeout (s)`, `cloud workers`), with the registry descriptions as the hint.
+
+Under them: a warn notice for an error, a status line (`not tested yet`, `testing…`, `reachable · 12 ms · ollama 0.40.18 · 3 models`), and `save`, `test` (saves first, like the connection test) and `reset to defaults`. Settings cannot change while a run is in progress; the saved limits are written into the project of the next run.
 
 ## 6. States
 

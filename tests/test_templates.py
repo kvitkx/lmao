@@ -236,26 +236,31 @@ def test_topbar_status_has_no_step_count_but_the_tab_title_keeps_it():
     assert "this.run.done} / ${this.run.total}" in title
 
 
-def test_dataset_buttons_are_two_equal_secondary_buttons(client):
+def test_project_buttons_are_two_icon_buttons_beside_run_evaluation(client):
     html = client.get("/").get_data(as_text=True)
 
-    buttons = re.findall(
-        r'<button[^>]*class="([^"]*)"[^>]*>(import|export) dataset</button>', html
-    )
+    assert 'aria-label="export project"' in html
+    assert 'aria-label="import project"' in html
+    assert html.count("size-46 shrink-0") == 2
+    assert 'accept=".jsonl' in html
+    assert "import dataset" not in html
+    assert "export dataset" not in html
 
-    assert [label for _, label in buttons] == ["import", "export"]
-    for classes, _ in buttons:
-        assert "flex-1" in classes
-        assert "border border-fg-muted" in classes
-        assert "px-12 py-4" in classes
-    assert ">import</button>" not in html
-    assert ">export</button>" not in html
+
+def test_the_settings_toggle_is_an_icon_in_the_topbar(client):
+    html = client.get("/").get_data(as_text=True)
+
+    header = html.split("<header")[1].split("</header>")[0]
+
+    assert 'aria-label="settings"' in header
+    assert "toggleSettings()" in header
+    assert "<span>settings</span>" not in header
 
 
 def test_setup_sections_have_a_fold_button_and_stay_in_the_page(client):
     html = client.get("/").get_data(as_text=True)
 
-    for key in ("judge", "candidates", "criteria", "cases"):
+    for key in ("judge", "candidates", "criteria", "cases", "params"):
         assert f"toggleSetup('{key}')" in html
         assert f'aria-controls="setup-{key}"' in html
         assert f'id="setup-{key}" x-show="!setupFolds.{key}"' in html

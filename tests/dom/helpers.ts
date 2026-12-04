@@ -36,6 +36,47 @@ export const test = base.extend<{ errors: string[] }>({
 
 export const expect = baseExpect;
 
+// --- settings registry (a few entries of core/settings.py) --------------------
+
+const entry = (
+    scope: string,
+    key: string,
+    type: "int" | "float" | "bool",
+    default_: number | boolean | null,
+    label: string,
+    level: "run" | "server" = "run",
+) => ({
+    scope,
+    key,
+    type,
+    default: default_,
+    bounds: type === "bool" ? null : ([0, null] as [number, null]),
+    label,
+    description: `${label}.`,
+    level,
+});
+
+export const SETTINGS = {
+    ollama: {
+        base_url: "http://localhost:11434",
+        saved: null,
+        env: "OLLAMA_BASE_URL",
+        env_value: null,
+        default: "http://localhost:11434",
+    },
+    execution: { timeout_s: null, workers: null },
+    registry: [
+        entry("candidate", "max_output_tokens", "int", 1000, "Max output tokens"),
+        entry("candidate", "temperature", "float", null, "Temperature"),
+        entry("candidate", "think", "bool", false, "Thinking"),
+        entry("judge", "seed", "int", 42, "Judge seed"),
+        entry("scoring", "pass_rate", "float", 0.7, "Pass rate threshold"),
+        entry("execution", "workers", "int", 4, "Cloud workers", "server"),
+        entry("execution", "timeout_s", "int", 600, "Call timeout (s)", "server"),
+        entry("execution", "retries", "int", null, "Judge retries"),
+    ],
+};
+
 // --- mocked API -------------------------------------------------------------
 
 export type Handler = (route: Route, url: URL) => Promise<void> | void;
@@ -44,6 +85,7 @@ export interface ApiOptions {
     models?: string[];
     history?: HistoryRun[];
     connection?: unknown;
+    settings?: unknown;
     results?: Record<string, ApiResults>;
     // Anything else, keyed "METHOD /path": POST routes and the event stream.
     routes?: Record<string, Handler>;
@@ -87,6 +129,7 @@ export async function mockApi(page: Page, options: ApiOptions = {}): Promise<str
         if (key === "GET /api/connection") {
             return json(route, { connection: options.connection ?? null });
         }
+        if (key === "GET /api/settings") return json(route, options.settings ?? SETTINGS);
         const id = /^GET \/api\/results\/([^/]+)$/.exec(key)?.[1];
         const saved = id ? options.results?.[id] : undefined;
         if (saved) return json(route, saved);

@@ -174,7 +174,7 @@ SETTINGS: tuple[Setting, ...] = (
         scope=SCOPE_EXECUTION,
         type="int",
         default=4,
-        bounds=(1, None),
+        bounds=(1, 256),
         label="Cloud workers",
         description="Parallel judge calls in cloud mode (local mode is sequential).",
     ),
@@ -183,7 +183,7 @@ SETTINGS: tuple[Setting, ...] = (
         scope=SCOPE_EXECUTION,
         type="int",
         default=600,
-        bounds=(1, None),
+        bounds=(1, 86_400),
         label="Call timeout (s)",
         description="Seconds to wait for a single model call before timing out.",
     ),
@@ -192,7 +192,7 @@ SETTINGS: tuple[Setting, ...] = (
         scope=SCOPE_EXECUTION,
         type="int",
         default=None,
-        bounds=(0, None),
+        bounds=(0, 10),
         label="Judge retries",
         description=(
             "Extra attempts after the first for judge calls "
@@ -299,3 +299,32 @@ def resolve_execution(execution=None) -> ResolvedExecution:
             else DEFAULT_GRADE_ATTEMPTS
         ),
     )
+
+
+# Settings of the server, not of a run: they live on the settings screen.
+SERVER_LEVEL = frozenset({(SCOPE_EXECUTION, "workers"), (SCOPE_EXECUTION, "timeout_s")})
+
+
+def describe() -> list[dict]:
+    """The registry as plain data for the UI.
+
+    Returns:
+        list[dict]: Every setting with scope, key, type, default, bounds (a
+            list, or None), label, description and level ("server" for the
+            values of the settings screen, "run" for the parameters of a run).
+    """
+    return [
+        {
+            "scope": setting.scope,
+            "key": setting.key,
+            "type": setting.type,
+            "default": setting.default,
+            "bounds": list(setting.bounds) if setting.bounds else None,
+            "label": setting.label,
+            "description": setting.description,
+            "level": "server"
+            if (setting.scope, setting.key) in SERVER_LEVEL
+            else "run",
+        }
+        for setting in SETTINGS
+    ]

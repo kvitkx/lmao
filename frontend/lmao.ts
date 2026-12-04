@@ -5,6 +5,7 @@ import { registerMd } from "./directives.ts";
 import { remoteSlice } from "./slices/remote.ts";
 import { resultsSlice } from "./slices/results.ts";
 import { runSlice } from "./slices/run.ts";
+import { settingsSlice } from "./slices/settings.ts";
 import { setupSlice } from "./slices/setup.ts";
 import { shellSlice } from "./slices/shell.ts";
 import { mix } from "./slices/shared.ts";
@@ -12,6 +13,13 @@ import { mix } from "./slices/shared.ts";
 document.addEventListener("alpine:init", () => {
     registerMd();
     Alpine.data("lmao", () =>
-        mix(shellSlice(), setupSlice(), remoteSlice(), runSlice(), resultsSlice()),
+        mix(
+            shellSlice(),
+            setupSlice(),
+            settingsSlice(),
+            remoteSlice(),
+            runSlice(),
+            resultsSlice(),
+        ),
     );
 });

@@ -35,16 +35,24 @@ export function totalSteps(questionCount: number, candidateCount: number): numbe
     return questionCount * (1 + 2 * candidateCount) + 1;
 }
 
+// The ids of the questions of a run: the given ones, or q1..qN for a count.
+export function questionIds(questions: number | string[]): string[] {
+    return typeof questions === "number"
+        ? Array.from({ length: questions }, (_, i) => `q${i + 1}`)
+        : [...questions];
+}
+
 // All rows of a run in the `queued` state, built from the request payload.
+// `questions`: the ids of the questions, or how many there are.
 // `names` is the map from shortNames(); missing names fall back to shortName().
 export function buildSteps(
     judge: string,
     candidates: string[],
-    questionCount: number,
+    questions: number | string[],
     names: Record<string, string> = {},
 ): Step[] {
     const display = (m: string) => names[m] || shortName(m);
-    const ids = Array.from({ length: questionCount }, (_, i) => `q${i + 1}`);
+    const ids = questionIds(questions);
     const unique = [...new Set(candidates)];
     const row = (
         phase: string,
@@ -261,6 +269,7 @@ export type CellState =
 export interface MatrixCellInfo {
     state: CellState;
     title: string; // tooltip and accessible name
+    id?: string; // the id of the question of the cell
 }
 
 export interface MatrixRow {
@@ -347,7 +356,7 @@ function cellInfo(
 ): MatrixCellInfo {
     const sec = stepSeconds(step);
     const time = sec === null ? "" : ` · ${sec.toFixed(1)} s`;
-    return { state, title: `${name} · ${id}: ${CELL_TEXT[state]}${time}` };
+    return { state, title: `${name} · ${id}: ${CELL_TEXT[state]}${time}`, id };
 }
 
 function rowState(cells: MatrixCellInfo[]): GroupState {
@@ -412,7 +421,9 @@ export function matrixContext(
             candidates.push(s.model);
         }
     }
-    const ids = Array.from({ length: questionCount }, (_, i) => `q${i + 1}`);
+    // The questions are the reference rows, in order; the count is the fallback.
+    const fromSteps = steps.filter((s) => s.phase === "reference").map((s) => s.question ?? "");
+    const ids = fromSteps.length ? fromSteps : questionIds(questionCount);
     return { byKey, steps, judge, candidates, ids, display, cloud, stopped };
 }
 
@@ -506,10 +517,17 @@ export function patchMatrix(
 
 // The first question that is in progress (0-based), or null between two steps.
 export function activeQuestion(steps: Step[]): number | null {
+    // The position of a question is its place among the reference rows.
+    const order = new Map<string, number>();
+    for (const s of steps) {
+        if (s.phase === "reference" && s.question && !order.has(s.question)) {
+            order.set(s.question, order.size);
+        }
+    }
     let first = Infinity;
     for (const s of steps) {
         if (s.state !== "running" || !s.question) continue;
-        const n = Number(s.question.slice(1)) - 1;
+        const n = order.get(s.question) ?? Number(s.question.slice(1)) - 1;
         if (Number.isFinite(n)) first = Math.min(first, n);
     }
     return Number.isFinite(first) ? first : null;
@@ -528,20 +546,20 @@ export function hiddenSummary(cells: MatrixCellInfo[], from: number, to: number)
 
     const parts = CELL_ORDER.flatMap((state) => {
         const hits = part
-            .map((cell, i) => ({ cell, id: from + i + 1 }))
+            .map((cell, i) => ({ cell, id: cell.id ?? `q${from + i + 1}` }))
             .filter((hit) => hit.cell.state === state);
         if (!hits.length) return [];
         const where = isErrorCell(state)
             ? ` (${hits
                   .slice(0, 3)
-                  .map((hit) => `q${hit.id}`)
+                  .map((hit) => hit.id)
                   .join(", ")}${hits.length > 3 ? ", …" : ""})`
             : "";
         return [`${hits.length} ${CELL_TEXT[state]}${where}`];
     });
-    const first = from + 1;
-    const last = from + part.length;
-    const range = part.length === 1 ? `q${first}` : `q${first}–q${last}`;
+    const first = part[0].id ?? `q${from + 1}`;
+    const last = part[part.length - 1].id ?? `q${from + part.length}`;
+    const range = part.length === 1 ? first : `${first}–${last}`;
     return {
         count: part.length,
         warn: part.some((c) => isErrorCell(c.state)),

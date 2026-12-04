@@ -2,7 +2,6 @@
 
 import type { ApiResults } from "../../types/results.js";
 import { type BarState, barStates } from "../favicon.ts";
-import { pad2 } from "../names.ts";
 import { hostOf, judgeLatency } from "../remote.ts";
 import {
     activeQuestion,
@@ -55,7 +54,7 @@ interface RunConfig {
     judge: string;
     cloud: boolean;
     candidates: string[];
-    questions: number;
+    questions: string[]; // the ids of the questions
 }
 
 interface RunState {
@@ -78,6 +77,7 @@ interface RunState {
     config: RunConfig | null;
     phases: Record<string, PhaseFigures>; // phase -> figures, see updateRun()
     questions: number;
+    questionIds: string[];
     active: number; // the question in progress (0-based), the anchor of the matrix window
     matrix: MatrixRow[];
     current: NowRow[]; // the calls in flight
@@ -135,6 +135,7 @@ export const freshRun = (): RunState => ({
     config: null,
     phases: phaseStats([], PHASE_GROUPS),
     questions: 0,
+    questionIds: [],
     active: 0,
     matrix: [],
     current: [],
@@ -221,6 +222,9 @@ export function runSlice() {
             if (run.attention) {
                 return { ...base, tone: "text-fg", open: true, text: `finished · ${figures}` };
             }
+            if (this.view === "settings") {
+                return { ...base, tone: "text-fg", text: "settings" };
+            }
             if (this.view === "results") {
                 return { ...base, tone: "text-fg", text: this.runTitle || "" };
             }
@@ -306,12 +310,13 @@ export function runSlice() {
 
         get matrixRange(): string {
             const w = this.matrixWindow;
-            return `q${pad2(w.start)}–q${pad2(w.end - 1)}`;
+            const ids = this.run.questionIds;
+            return ids.length ? `${ids[w.start] ?? ""}–${ids[w.end - 1] ?? ""}` : "";
         },
 
         get matrixLabels(): string[] {
             const w = this.matrixWindow;
-            return Array.from({ length: w.end - w.start }, (_, i) => `q${w.start + i + 1}`);
+            return this.run.questionIds.slice(w.start, w.end);
         },
 
         // model | counter | one column per visible question | counter | time.
@@ -414,8 +419,9 @@ export function runSlice() {
                 cloud: config.cloud,
                 config,
                 // Corrected by the first event that carries `progress`.
-                total: totalSteps(config.questions, new Set(config.candidates).size),
-                questions: config.questions,
+                total: totalSteps(config.questions.length, new Set(config.candidates).size),
+                questions: config.questions.length,
+                questionIds: config.questions,
                 startedAt: now,
                 now,
             };
@@ -706,7 +712,7 @@ export function runSlice() {
                 judge: data.judge_model,
                 cloud: data.judge_provider !== "ollama",
                 candidates: data.candidates,
-                questions: data.questions_results.length,
+                questions: data.questions_results.map((q) => q.id),
             };
         },
 

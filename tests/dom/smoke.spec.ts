@@ -213,3 +213,25 @@ test("a setup section folds by its button and keeps what was typed", async ({ pa
     await page.getByRole("button", { name: "show 04 test cases" }).click();
     await expect(page.getByLabel("question", { exact: true })).toHaveValue("Keep me");
 });
+
+test("the settings screen opens from the top bar and leads back", async ({ page }) => {
+    await mockApi(page);
+    await page.goto("/");
+    await expect(page.getByText("ollama · 3 models")).toBeVisible();
+
+    await page.getByRole("button", { name: "settings", exact: true }).click();
+    await expect(page.getByText("02 limits")).toBeVisible();
+    await expect(page.getByText("cloud workers", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "settings", exact: true }).click();
+    await expect(page.getByText("new evaluation")).toBeVisible();
+});
+
+test("the parameters of a run open from the setup panel", async ({ page }) => {
+    await mockApi(page);
+    await page.goto("/");
+
+    await expect(page.getByText("defaults", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "edit", exact: true }).click();
+    await expect(page.getByLabel("max output tokens")).toBeVisible();
+});
