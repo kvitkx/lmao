@@ -440,7 +440,7 @@ export function runSlice() {
             if (wasOpen) {
                 if (this.view === "results") this.view = "idle";
                 setTimeout(() => {
-                    if (this.run.id === taskId && this.run.status !== "idle") {
+                    if (this.run.id === taskId && this.run.status === "running" && this.view !== "results") {
                         this.view = "running";
                     }
                 }, 210);
