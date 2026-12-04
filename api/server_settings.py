@@ -2,6 +2,7 @@
 
 import os
 import time
+from urllib.parse import urlsplit, urlunsplit
 
 from flask import Blueprint, jsonify
 
@@ -16,6 +17,24 @@ from .validation import json_object
 bp = Blueprint("server_settings", __name__)
 
 
+def _redact_env_url(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        parts = urlsplit(raw.strip())
+    except ValueError:
+        return "***"
+    if not parts.scheme or not parts.netloc:
+        return "***"
+    if parts.username is None and parts.password is None:
+        return urlunsplit(parts)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
 def _view(svc: Services) -> dict:
     saved = svc.settings_store.load()
     return {
@@ -23,7 +42,7 @@ def _view(svc: Services) -> dict:
             "base_url": svc.ollama.base_url,
             "saved": saved["ollama_base_url"],
             "env": BASE_URL_ENV,
-            "env_value": os.environ.get(BASE_URL_ENV) or None,
+            "env_value": _redact_env_url(os.environ.get(BASE_URL_ENV)),
             "default": DEFAULT_BASE_URL,
         },
         "execution": {"timeout_s": saved["timeout_s"], "workers": saved["workers"]},
