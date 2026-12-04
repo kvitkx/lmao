@@ -7,9 +7,11 @@ from flask import Blueprint, jsonify
 
 from core.budget import estimate as estimate_budget
 from core.judge import judge_kwargs
+from core.project import ProjectError, judge_params_of
 from core.prompts import GRADE_SCHEMA, GRADER_SYSTEM, build_grading_prompt
 from core.provider import JUDGE_OLLAMA
 
+from .errors import ApiError
 from .providers import judge_kind
 from .services import get_services
 from .validation import evaluation_payload
@@ -71,8 +73,14 @@ def get_preview():
         data["test_cases"][0].get("specific_rationale", ""),
         "<candidate answer>",
     )
+    try:
+        params = judge_params_of(data)
+    except ProjectError as e:
+        raise ApiError(e.message) from e
     url, body = target.provider.build_request(
-        data["judge"], prompt, **judge_kwargs(GRADER_SYSTEM, format=GRADE_SCHEMA)
+        data["judge"],
+        prompt,
+        **judge_kwargs(GRADER_SYSTEM, format=GRADE_SCHEMA, params=params),
     )
     curl = (
         f"curl -X POST {shlex.quote(url)} \\\n"

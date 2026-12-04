@@ -9,7 +9,16 @@ import os
 
 from flask import Flask
 
-from . import connection, estimate, evaluation, providers, runs, system
+from . import (
+    connection,
+    estimate,
+    evaluation,
+    project_file,
+    providers,
+    runs,
+    server_settings,
+    system,
+)
 from .errors import register_error_handlers
 from .guard import parse_allowed_hosts, register_guard
 from .services import Services, build_services
@@ -37,6 +46,15 @@ def create_app(services: Services | None = None) -> Flask:
     app.extensions["lmao"] = services or build_services()
     register_error_handlers(app)
     register_guard(app, parse_allowed_hosts(os.environ.get("LMAO_ALLOWED_HOSTS")))
-    for module in (system, providers, evaluation, runs, connection, estimate):
+    for module in (
+        system,
+        providers,
+        evaluation,
+        runs,
+        connection,
+        estimate,
+        server_settings,
+        project_file,
+    ):
         app.register_blueprint(module.bp)
     return app

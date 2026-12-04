@@ -776,6 +776,91 @@ _JUDGE_PROVIDERS = {
     JUDGE_OLLAMA_CLOUD: ("ollama-cloud", "ollama_cloud"),
     JUDGE_OPENAI: ("openai", "openai_compat"),
 }
+# provider kind -> judge_provider, the other way round
+_FORM_JUDGES = {kind: name for name, (_, kind) in _JUDGE_PROVIDERS.items()}
+# The form runs every candidate on the local Ollama.
+_LOCAL_KINDS = ("ollama", "ollama_cloud")
+
+
+def _object(payload: dict, key: str) -> dict:
+    value = payload.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ProjectError(f"'{key}' must be an object.")
+    return value
+
+
+def candidate_params_of(payload: dict) -> dict:
+    """The parameters of the candidates of a payload: the registry defaults,
+    then the values the form changed."""
+    return {
+        **scope_defaults(SCOPE_CANDIDATE),
+        **_clean_params(_object(payload, "candidate_params"), None),
+    }
+
+
+def judge_params_of(payload: dict) -> dict:
+    """The parameters of the judge of a payload, like `candidate_params_of`."""
+    return {
+        **scope_defaults(SCOPE_JUDGE),
+        **_clean_params(_object(payload, "judge_params"), None),
+    }
+
+
+def _scoring_of(payload: dict) -> Scoring:
+    given = _object(payload, "scoring")
+    unknown = sorted(set(given) - set(thresholds()))
+    if unknown:
+        raise ProjectError(f"unknown scoring field '{unknown[0]}'.")
+    return _scoring({"type": "scoring", **given}, None)
+
+
+def _execution_of(payload: dict, base: Execution | None) -> Execution:
+    """The execution limits of a run: what the form gave, else the server's."""
+    given = _object(payload, "execution")
+    unknown = sorted(set(given) - set(_SHAPES["execution"][1]))
+    if unknown:
+        raise ProjectError(f"unknown execution field '{unknown[0]}'.")
+    own = _execution({"type": "execution", **given}, None)
+    base = base or Execution()
+    return Execution(
+        workers=own.workers if own.workers is not None else base.workers,
+        timeout_s=own.timeout_s if own.timeout_s is not None else base.timeout_s,
+        retries=own.retries if own.retries is not None else base.retries,
+    )
+
+
+def _question_ids(cases: list) -> list[str]:
+    """The id of every question: the one the case brings, else the first free
+    q<N>, counting from the position of the case."""
+    given: list[str | None] = []
+    for case in cases:
+        raw = case.get("id")
+        given.append(
+            _ident(raw.strip(), "id", None)
+            if isinstance(raw, str) and raw.strip()
+            else None
+        )
+
+    taken: set[str] = set()
+    for question_id in given:
+        if question_id is None:
+            continue
+        if question_id in taken:
+            raise ProjectError(f"duplicate question id '{question_id}'.")
+        taken.add(question_id)
+
+    ids = []
+    for index, question_id in enumerate(given, 1):
+        if question_id is None:
+            number = index
+            while f"q{number}" in taken:
+                number += 1
+            question_id = f"q{number}"
+            taken.add(question_id)
+        ids.append(question_id)
+    return ids
 
 
 def build_project(
@@ -783,22 +868,28 @@ def build_project(
     *,
     ollama_url: str | None = None,
     openai_url: str | None = None,
+    execution: Execution | None = None,
 ) -> Project:
     """Turns the validated payload of /api/evaluate into a project.
 
-    The candidates always run on the local Ollama. The generation parameters
-    the pipeline uses today are written into the project, so a resumed run does
-    not depend on what the code says later.
+    The candidates always run on the local Ollama. The generation parameters are
+    written into the project: the registry defaults, then what the form changed
+    (`candidate_params`, `judge_params`), so a resumed run does not depend on
+    what the code says later. `scoring` and `execution` work the same way.
 
     Args:
-        payload (dict): judge, candidates, base_rationale, test_cases and an
-            optional judge_provider.
+        payload (dict): judge, candidates, base_rationale, test_cases (each may
+            bring an `id`) and the optional judge_provider, candidate_params,
+            judge_params, scoring and execution.
         ollama_url (str, optional): The base URL of the local Ollama.
         openai_url (str, optional): The base URL of the saved connection, for an
             OpenAI judge. No key: the caller supplies it when the run starts.
+        execution (Execution, optional): The server-level limits; the payload's
+            own `execution` wins.
 
     Raises:
-        ProjectError: If a URL is not acceptable or the judge provider is unknown.
+        ProjectError: If a URL, a parameter or a question id is not acceptable
+            or the judge provider is unknown.
     """
     ollama_url = _base_url(ollama_url, None)
     judge_kind = payload.get("judge_provider", JUDGE_OLLAMA)
@@ -813,7 +904,7 @@ def build_project(
             raise ProjectError("the OpenAI judge needs a base URL.")
         providers.append(Provider(judge_provider, provider_kind, url))
 
-    candidate_params = scope_defaults(SCOPE_CANDIDATE)
+    candidate_params = candidate_params_of(payload)
     candidates = tuple(
         Candidate(
             id=f"c{index}",
@@ -827,15 +918,18 @@ def build_project(
         )
     )
 
+    cases = payload["test_cases"]
     questions = tuple(
         Question(
-            id=f"q{index}",
+            id=question_id,
             question=case["question"].strip(),
             tag=(case.get("tag") or "").strip() or f"Q{index}",
             specific_rationale=(case.get("specific_rationale") or "").strip(),
             reference=(case.get("reference") or "").strip() or None,
         )
-        for index, case in enumerate(payload["test_cases"], 1)
+        for index, (question_id, case) in enumerate(
+            zip(_question_ids(cases), cases), 1
+        )
     )
 
     return Project(
@@ -846,11 +940,97 @@ def build_project(
             id="judge",
             provider=judge_provider,
             model=payload["judge"].strip(),
-            params=scope_defaults(SCOPE_JUDGE),
+            params=judge_params_of(payload),
         ),
         candidates=candidates,
         criteria=(payload.get("base_rationale") or "").strip(),
-        scoring=Scoring.default(),
+        scoring=_scoring_of(payload),
         questions=questions,
-        execution=Execution(),
+        execution=_execution_of(payload, execution),
     )
+
+
+def _changed(values: dict, defaults: dict) -> dict:
+    """The values that differ from the defaults: what the form shows as typed."""
+    return {key: value for key, value in values.items() if defaults.get(key) != value}
+
+
+def form_of(project: Project) -> dict:
+    """The setup form of a project, in the shape of the /api/evaluate payload.
+
+    The inverse of `build_project` for what the form can show: parameters that
+    equal the default and default tags are left out, so the form reads as typed.
+
+    Returns:
+        dict: judge, judge_provider, candidates (model names), base_rationale,
+            test_cases (id, tag, question, specific_rationale, reference),
+            candidate_params, judge_params, scoring, execution (retries only) and
+            notes (what the form does not take over).
+
+    Raises:
+        ProjectError: If the project uses what the form cannot show: a candidate
+            on another kind of provider, two candidates on one model, different
+            parameters per candidate, or `backend_options`.
+    """
+    judge_kind = project.provider(project.judge.provider).kind
+    models: list[str] = []
+    shared: dict | None = None
+    for candidate in project.candidates:
+        kind = project.provider(candidate.provider).kind
+        if kind not in _LOCAL_KINDS:
+            raise ProjectError(
+                f"candidate '{candidate.label}' runs on a {kind} provider: "
+                "the form supports only candidates on Ollama."
+            )
+        if candidate.backend_options:
+            raise ProjectError(
+                f"candidate '{candidate.label}' has backend_options: "
+                "the form cannot show them."
+            )
+        if candidate.model in models:
+            raise ProjectError(
+                f"the model '{candidate.model}' is used by two candidates: "
+                "the form supports one candidate per model."
+            )
+        params = resolved_params(project, candidate)
+        if shared is not None and params != shared:
+            raise ProjectError(
+                "the candidates have different parameters: "
+                "the form supports one set for all of them."
+            )
+        shared = params
+        models.append(candidate.model)
+
+    notes: list[str] = []
+    execution = project.execution
+    if execution.workers is not None or execution.timeout_s is not None:
+        notes.append(
+            "workers and call timeout of the file are not used: "
+            "they come from the settings screen"
+        )
+
+    return {
+        "judge": project.judge.model,
+        "judge_provider": _FORM_JUDGES[judge_kind],
+        "candidates": models,
+        "base_rationale": project.criteria,
+        "test_cases": [
+            {
+                "id": question.id,
+                "tag": "" if question.tag == f"Q{index}" else question.tag,
+                "question": question.question,
+                "specific_rationale": question.specific_rationale,
+                "reference": question.reference or "",
+            }
+            for index, question in enumerate(project.questions, 1)
+        ],
+        "candidate_params": _changed(shared or {}, scope_defaults(SCOPE_CANDIDATE)),
+        "judge_params": _changed(
+            resolved_params(project, project.judge), scope_defaults(SCOPE_JUDGE)
+        ),
+        "scoring": _changed(project.scoring.as_dict(), thresholds()),
+        "execution": (
+            {"retries": execution.retries} if execution.retries is not None else {}
+        ),
+        "notes": notes,
+    }
