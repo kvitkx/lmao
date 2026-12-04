@@ -221,7 +221,7 @@ test("the settings screen opens from the top bar and leads back", async ({ page 
 
     await page.getByRole("button", { name: "settings", exact: true }).click();
     await expect(page.getByText("02 limits")).toBeVisible();
-    await expect(page.getByText("cloud workers")).toBeVisible();
+    await expect(page.getByText("cloud workers", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "settings", exact: true }).click();
     await expect(page.getByText("new evaluation")).toBeVisible();
