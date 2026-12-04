@@ -58,7 +58,8 @@
                     class="shrink-0 text-fg-muted hover:text-fg">back to run</button>
         </div>
 
-        <div class="justify-self-end">
+        <div class="justify-self-end flex items-center gap-22">
+            {{ ui.settings_toggle() }}
             {{ ui.nav_toggle("archiveOpen", "archive", "archive", "right", key="]") }}
         </div>
 

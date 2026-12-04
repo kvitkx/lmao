@@ -118,7 +118,11 @@ def test_get_settings_returns_the_values_and_the_registry(client, services):
 def test_put_settings_saves_them_and_switches_the_client(client, services):
     response = client.put(
         "/api/settings",
-        json={"ollama_base_url": "http://ollama:11434/", "timeout_s": 300, "workers": 2},
+        json={
+            "ollama_base_url": "http://ollama:11434/",
+            "timeout_s": 300,
+            "workers": 2,
+        },
     )
 
     assert response.status_code == 200
@@ -204,9 +208,7 @@ def test_the_test_of_an_unreachable_ollama_is_a_result_not_an_error(client, serv
     assert (response.get_json()["ok"], response.get_json()["models"]) == (False, 0)
 
 
-def test_a_new_run_gets_the_saved_limits_and_returns_its_question_ids(
-    client, services
-):
+def test_a_new_run_gets_the_saved_limits_and_returns_its_question_ids(client, services):
     services.spawn = MagicMock()
     services.settings_store.save(timeout_s=45, workers=2)
     payload = {"judge": "j", "candidates": ["m"], "test_cases": [{"question": "Q"}]}

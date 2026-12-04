@@ -1,25 +1,29 @@
 // The setup form: models, the judge, the test cases, validation and submit.
 
 import {
-    buildCasesFile,
-    caseFields,
-    CASES_MAX_BYTES,
-    CASES_MAX_COUNT,
-    CASES_TOO_LARGE,
-    CasesFileError,
     type FormCase,
     isBlankCase,
-    parseCasesFile,
     type PayloadCase,
     payloadCase,
 } from "../cases.ts";
 import { pad2, shortName, shortNames } from "../names.ts";
+import { paramsFromForm, type ParamsPayload } from "../params.ts";
+import {
+    formCase,
+    type ImportedProject,
+    planImport,
+    PROJECT_FILE_NAME,
+    PROJECT_MAX_BYTES,
+    PROJECT_TOO_LARGE,
+    ProjectFileError,
+} from "../project.ts";
 import { hostOf, judgeChoices as judgeModelsOf, type JudgeProvider } from "../remote.ts";
 import { errorText, magic, slice } from "./shared.ts";
 
 // A case of the setup form: every field is there.
 interface TestCase extends FormCase {
     id: number;
+    qid: string; // the question id of an imported project; "" lets the server choose
     tag: string;
     question: string;
     rationale: string;
@@ -27,7 +31,8 @@ interface TestCase extends FormCase {
     open: boolean;
 }
 
-export interface EvaluatePayload {
+// The parameters of a run are part of the payload only when the form changed them.
+export interface EvaluatePayload extends ParamsPayload {
     judge: string;
     judge_provider: string;
     candidates: string[];
@@ -42,13 +47,14 @@ interface ChecklistRow {
     meta: string;
 }
 
-type SetupSection = "judge" | "candidates" | "criteria" | "cases";
+type SetupSection = "judge" | "candidates" | "criteria" | "cases" | "params";
 
 let caseCounter = 0;
 
-// `fields`: values of an imported case (see caseFields in cases.ts).
+// `fields`: values of an imported case (see formCase in project.ts).
 const newCase = (fields: Partial<TestCase> = {}): TestCase => ({
     id: ++caseCounter,
+    qid: "",
     tag: "",
     question: "",
     rationale: "",
@@ -56,6 +62,18 @@ const newCase = (fields: Partial<TestCase> = {}): TestCase => ({
     open: true,
     ...fields,
 });
+
+// Saves text as a file through a temporary link.
+function download(text: string, name: string): void {
+    const url = URL.createObjectURL(new Blob([text], { type: "application/x-ndjson" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export function setupSlice() {
     return slice({
@@ -68,12 +86,17 @@ export function setupSlice() {
         baseRationale: "",
         cases: [newCase()] as TestCase[],
         formError: "",
-        casesError: "", // import / export of test cases
+        projectError: "", // import / export of the project file
+        projectNotice: "", // what an import could not take over
+        projectBusy: false,
         // true: folded by the user. Never folded by the page itself.
-        setupFolds: { judge: false, candidates: false, criteria: false, cases: false } as Record<
-            SetupSection,
-            boolean
-        >,
+        setupFolds: {
+            judge: false,
+            candidates: false,
+            criteria: false,
+            cases: false,
+            params: false,
+        } as Record<SetupSection, boolean>,
         submitting: false,
 
         // First screen: the state of the form as status rows.
@@ -174,56 +197,85 @@ export function setupSlice() {
             }
         },
 
-        get canExport(): boolean {
-            return this.cases.some((c) => c.question.trim());
+        // The whole setup as a project file. The server builds it, so it is the
+        // file `run evaluation` would start from.
+        async exportProject(): Promise<void> {
+            this.projectError = "";
+            this.projectNotice = "";
+            const problem = this.validate();
+            if (problem) {
+                this.projectError = problem;
+                return;
+            }
+            this.projectBusy = true;
+            try {
+                const response = await fetch("/api/project/export", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(this.buildPayload()),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(data.error || `request failed (${response.status})`);
+                }
+                download(String(data.text), data.filename || PROJECT_FILE_NAME);
+            } catch (e) {
+                this.projectError = errorText(e);
+            } finally {
+                this.projectBusy = false;
+            }
         },
 
-        exportCases(): void {
-            this.casesError = "";
-            const text = buildCasesFile({
-                baseRationale: this.baseRationale,
-                cases: this.cases,
-            });
-            const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-            const link = document.createElement("a");
-            link.href = url;
-            link.download = "lmao-test-cases.json";
-            document.body.append(link);
-            link.click();
-            link.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-        },
-
-        // Empty form: the file replaces it. Otherwise the cases are added after
-        // the existing ones; empty cases are dropped either way. The general
-        // criteria of the file are used only while the field is empty.
-        async importCases(event: Event): Promise<void> {
+        // The file replaces the whole setup. The server reads it, and names the
+        // line of a problem.
+        async importProject(event: Event): Promise<void> {
             const input = event.target as HTMLInputElement;
             const file = input.files?.[0];
             if (!file) return;
-            this.casesError = "";
+            this.projectError = "";
+            this.projectNotice = "";
+            this.projectBusy = true;
             try {
                 // Checked before the file is read.
-                if (file.size > CASES_MAX_BYTES) throw new CasesFileError(CASES_TOO_LARGE);
-                const parsed = parseCasesFile(await file.text());
-
-                const kept = this.cases.filter((c) => !isBlankCase(c));
-                if (kept.length + parsed.cases.length > CASES_MAX_COUNT) {
-                    throw new CasesFileError(`too many test cases (max ${CASES_MAX_COUNT}).`);
+                if (file.size > PROJECT_MAX_BYTES) throw new ProjectFileError(PROJECT_TOO_LARGE);
+                const response = await fetch("/api/project/import", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ text: await file.text() }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(data.error || `request failed (${response.status})`);
                 }
-                if (!this.baseRationale.trim()) this.baseRationale = parsed.baseRationale;
-                this.cases = [
-                    ...kept,
-                    ...parsed.cases.map((raw) => newCase({ ...caseFields(raw), open: false })),
-                ];
-                this.announce(`imported ${parsed.cases.length} test cases`);
+                this.applyProject(data as ImportedProject);
             } catch (e) {
-                const known = e instanceof CasesFileError;
-                if (!known) console.error("Failed to import test cases:", e);
-                this.casesError = known ? e.message : "could not read the file.";
+                const known = e instanceof ProjectFileError || e instanceof Error;
+                if (!known) console.error("Failed to import the project:", e);
+                this.projectError = known ? errorText(e) : "could not read the file.";
             } finally {
                 input.value = ""; // the same file can be chosen again
+                this.projectBusy = false;
             }
+        },
+
+        applyProject(project: ImportedProject): void {
+            const provider = project.judge_provider as JudgeProvider;
+            const plan = planImport(
+                project,
+                this.models,
+                judgeModelsOf(this.models, provider),
+                this.connection ? this.connection.model : null,
+            );
+            this.judgeProvider = provider;
+            if (plan.judge !== null) this.judge = plan.judge;
+            this.selected = plan.selected;
+            this.baseRationale = project.base_rationale;
+            this.cases = project.test_cases.map((c) => newCase({ ...formCase(c), open: false }));
+            this.paramValues = paramsFromForm(this.paramGroups, project);
+            if (this.paramsResult.changed) this.paramsOpen = true;
+            this.projectNotice = plan.notes.join(" · ");
+            const n = project.test_cases.length;
+            this.announce(`imported a project with ${n} test case${n === 1 ? "" : "s"}`);
         },
 
         toggleSetup(section: SetupSection): void {
@@ -248,6 +300,11 @@ export function setupSlice() {
                 this.cases[index].open = true;
                 return { section: "cases", text: `case ${pad2(index)}: the question is empty.` };
             }
+            const bad = this.paramsResult.error;
+            if (bad) {
+                this.paramsOpen = true;
+                return { section: "params", text: bad };
+            }
             return null;
         },
 
@@ -270,6 +327,7 @@ export function setupSlice() {
                 test_cases: this.cases
                     .filter((c) => !estimate || c.question.trim())
                     .map((c) => payloadCase(c)),
+                ...this.paramsResult.payload,
             };
         },
 
@@ -293,7 +351,10 @@ export function setupSlice() {
                     judge: payload.judge,
                     cloud: payload.judge_provider !== "ollama",
                     candidates: payload.candidates,
-                    questions: payload.test_cases.length,
+                    // The ids the server gave the questions.
+                    questions: Array.isArray(data.questions)
+                        ? data.questions
+                        : payload.test_cases.map((c, i) => c.id ?? `q${i + 1}`),
                 });
             } catch (e) {
                 this.formError = errorText(e);

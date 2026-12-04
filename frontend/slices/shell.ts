@@ -9,7 +9,7 @@ export function shellSlice() {
         setupOpen: true,
         archiveOpen: true,
 
-        view: "idle", // idle | running | results
+        view: "idle", // idle | running | results | settings
 
         announcement: "", // text of the page live region
         // Clipboard API exists only in a secure context (localhost / https).
@@ -18,6 +18,7 @@ export function shellSlice() {
             void this.loadModels();
             void this.loadHistory();
             void this.loadConnection();
+            void this.loadSettings();
             // A judge that is not among the models of its provider becomes the first one.
             Alpine.effect(() => this.ensureJudge());
             this.watchEstimate();

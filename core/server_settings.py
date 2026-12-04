@@ -26,14 +26,22 @@ def _url(value) -> str | None:
     try:
         return normalize_url(value)
     except InvalidConnection as e:
-        raise InvalidSettings(str(e).replace("'base_url'", "'ollama_base_url'")) from None
+        raise InvalidSettings(
+            str(e).replace("'base_url'", "'ollama_base_url'")
+        ) from None
 
 
 def _number(value, name: str, low: int, high: int) -> int | None:
     if value is None or value == "":
         return None
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise InvalidSettings(f"Field '{name}' must be an integer from {low} to {high}.")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not low <= value <= high
+    ):
+        raise InvalidSettings(
+            f"Field '{name}' must be an integer from {low} to {high}."
+        )
     return value
 
 
@@ -60,9 +68,16 @@ class SettingsStore:
         url = data.get("ollama_base_url")
         if isinstance(url, str) and url:
             values["ollama_base_url"] = url
-        for key, (low, high) in (("timeout_s", TIMEOUT_RANGE), ("workers", WORKERS_RANGE)):
+        for key, (low, high) in (
+            ("timeout_s", TIMEOUT_RANGE),
+            ("workers", WORKERS_RANGE),
+        ):
             value = data.get(key)
-            if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+            if (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and low <= value <= high
+            ):
                 values[key] = value
         return values
 

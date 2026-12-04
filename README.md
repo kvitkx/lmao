@@ -31,7 +31,7 @@ Pick a judge model, the candidates and your own questions. lmao runs every candi
 - Blind grading: the judge sees one answer at a time, never model names
 - One model loaded at a time, so it fits on a regular GPU (or CPU)
 - Scores and the recommendation are computed in code; the judge only writes the summary
-- Your own questions with optional reference answers, import and export as JSON
+- Your own questions with optional reference answers; the whole setup imports and exports as a project file (JSONL)
 - Stop a run at any time and resume it later, also after a restart
 - Run archive, export to JSON, CSV and Markdown
 - A run is a folder: `project.jsonl` (what to run: judge, candidates, criteria, questions and parameters, as plain JSONL) and `run.sqlite` (answers, grades and every call)

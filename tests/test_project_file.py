@@ -121,7 +121,9 @@ def test_a_parameter_the_registry_does_not_accept_is_refused(overrides, fragment
 
 def test_scoring_and_execution_of_the_form_win_over_the_server_limits():
     project = build_project(
-        _payload(scoring={"pass_min_score": 80}, execution={"retries": 1, "workers": 8}),
+        _payload(
+            scoring={"pass_min_score": 80}, execution={"retries": 1, "workers": 8}
+        ),
         execution=Execution(workers=2, timeout_s=300),
     )
 

@@ -322,7 +322,9 @@ def describe() -> list[dict]:
             "bounds": list(setting.bounds) if setting.bounds else None,
             "label": setting.label,
             "description": setting.description,
-            "level": "server" if (setting.scope, setting.key) in SERVER_LEVEL else "run",
+            "level": "server"
+            if (setting.scope, setting.key) in SERVER_LEVEL
+            else "run",
         }
         for setting in SETTINGS
     ]

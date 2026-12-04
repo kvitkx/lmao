@@ -468,3 +468,23 @@ test("patchMatrix matches a full rebuild after a sequence of events", () => {
 
     assert.deepEqual(rows, lib.buildMatrix(steps, 2, (m) => m));
 });
+
+test("question ids need not be q1..qN: rows, matrix and the active question follow the ids", () => {
+    const steps = lib.buildSteps("j", ["a"], ["en-fact", "logic"]);
+
+    assert.deepEqual(
+        steps.filter((s) => s.phase === "reference").map((s) => s.key),
+        ["reference:j:en-fact", "reference:j:logic"],
+    );
+    assert.equal(steps[0].label, "reference · en-fact · j");
+    assert.deepEqual(lib.questionIds(2), ["q1", "q2"]);
+    assert.deepEqual(lib.matrixContext(steps, 2, (m) => m).ids, ["en-fact", "logic"]);
+
+    setRow(steps, "answer:a:logic", { state: "running" });
+    const [, a] = lib.buildMatrix(steps, 2, (m) => m);
+
+    assert.equal(lib.activeQuestion(steps), 1);
+    assert.deepEqual(a.cells.map((c) => c.id), ["en-fact", "logic"]);
+    assert.equal(a.cells[1].title, "a · logic: answering");
+    assert.equal(lib.hiddenSummary(a.cells, 0, 2).title, "en-fact–logic: 1 answering · 1 planned");
+});

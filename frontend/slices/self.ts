@@ -5,7 +5,14 @@
 import type { RemoteSlice } from "./remote.ts";
 import type { ResultsSlice } from "./results.ts";
 import type { RunSlice } from "./run.ts";
+import type { SettingsSlice } from "./settings.ts";
 import type { SetupSlice } from "./setup.ts";
 import type { ShellSlice } from "./shell.ts";
 
-export interface Lmao extends ShellSlice, SetupSlice, RemoteSlice, RunSlice, ResultsSlice {}
+export interface Lmao
+    extends ShellSlice,
+        SetupSlice,
+        SettingsSlice,
+        RemoteSlice,
+        RunSlice,
+        ResultsSlice {}

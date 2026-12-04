@@ -927,9 +927,7 @@ def build_project(
             specific_rationale=(case.get("specific_rationale") or "").strip(),
             reference=(case.get("reference") or "").strip() or None,
         )
-        for index, (question_id, case) in enumerate(
-            zip(_question_ids(cases), cases), 1
-        )
+        for index, (question_id, case) in enumerate(zip(_question_ids(cases), cases), 1)
     )
 
     return Project(
