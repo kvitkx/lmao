@@ -12,7 +12,7 @@ CMD_DEV     := docker compose -f compose.yaml -f compose.dev.yaml $(COMPOSE_GPU)
 CMD_PROD    := docker compose -f compose.yaml -f compose.prod.yaml $(COMPOSE_GPU)
 CMD_ACTIVE  := $(if $(filter prod,$(ENV)),$(CMD_PROD),$(CMD_DEV))
 
-.PHONY: help models-volume dev prod run pull logs shell down format test css clean reset bump release-plan
+.PHONY: help models-volume dev prod run pull logs shell down format test css clean reset bump release-plan capture-llamacpp
 
 
 ##@ General
@@ -98,6 +98,11 @@ static/css/app.css: $(CSS_SOURCES)
 # `make -B css` forces a rebuild (for example after deleting static/fonts).
 css: static/css/app.css
 
+
+# Rare maintenance: capture the llama.cpp fixtures again after an image bump.
+# Needs LLAMACPP_IMAGE and MODELS_DIR (absolute path), see scripts/dev/capture-llamacpp.sh.
+capture-llamacpp:
+	scripts/dev/capture-llamacpp.sh
 
 ##@ Cleanup
 
