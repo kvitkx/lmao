@@ -27,6 +27,13 @@ ERROR_TEXTS = {
     "url_invalid": "Field 'base_url' is not a valid URL.",
     "url_scheme": "Field 'base_url' must start with http:// or https://.",
     "url_parts": "Field 'base_url' must not contain credentials, a query or a fragment.",
+    "url_unspecified": "Field 'base_url' must name a real address, not 0.0.0.0 or ::.",
+    "url_numeric_host": (
+        "Field 'base_url' has an ambiguous numeric host: write it as a.b.c.d."
+    ),
+    "url_link_local": (
+        "Field 'base_url' must not point to a link-local or cloud metadata address."
+    ),
     "key_type": "Field 'api_key' must be a string.",
     "key_too_long": "Field 'api_key' is too long.",
     "key_characters": "Field 'api_key' contains characters that are not allowed.",
