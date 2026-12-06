@@ -54,9 +54,14 @@ class OllamaClient(Provider):
     truncates_prompts = True
     runtime_name = "ollama"
 
-    def __init__(self):
-        """Initializes the OllamaClient using environment variables if present."""
-        self.base_url = os.environ.get(BASE_URL_ENV, DEFAULT_BASE_URL)
+    def __init__(self, base_url: str | None = None):
+        """Initializes the OllamaClient.
+
+        Args:
+            base_url (str, optional): The base URL of the service. Defaults
+                to the environment variable OLLAMA_BASE_URL, then to localhost.
+        """
+        self.base_url = base_url or os.environ.get(BASE_URL_ENV, DEFAULT_BASE_URL)
 
     def get_models(self) -> list:
         """Retrieves a list of available models installed in Ollama.

@@ -90,7 +90,7 @@ def normalize_url(value) -> str:
     return url
 
 
-def _clean_key(value) -> str:
+def clean_key(value) -> str:
     """Returns the key, or an empty string if none was given."""
     if value is None:
         return ""
@@ -113,7 +113,7 @@ def _clean_model(value) -> str:
     return value.strip()
 
 
-def _clean_price(value) -> float | None:
+def clean_price(value) -> float | None:
     """Returns a price per million tokens, or None if none was given."""
     if value is None or value == "":
         return None
@@ -127,7 +127,7 @@ def _clean_price(value) -> float | None:
 def _stored_price(value) -> float | None:
     """A price read from the file: a damaged one counts as missing."""
     try:
-        return _clean_price(value)
+        return clean_price(value)
     except InvalidConnection:
         return None
 
@@ -221,10 +221,10 @@ class ConnectionStore:
             dict: The saved base_url, api_key, model, price_in and price_out.
         """
         url = normalize_url(base_url)
-        key = _clean_key(api_key)
+        key = clean_key(api_key)
         model_name = _clean_model(model)
-        price_in = _clean_price(price_in)
-        price_out = _clean_price(price_out)
+        price_in = clean_price(price_in)
+        price_out = clean_price(price_out)
         if (price_in is None) != (price_out is None):
             raise InvalidConnection("price_pair")
 
