@@ -1,7 +1,9 @@
 """Ollama API Client module.
 
-Provides a wrapper class to interact with a local Ollama service,
-handling model discovery, generation requests and explicit VRAM unloading.
+Provides a wrapper class to interact with an Ollama service, handling model
+discovery, generation requests and explicit VRAM unloading. A model that Ollama
+runs in its cloud is never loaded, unloaded or metered, and it is sent only
+when the client was allowed to send cloud models.
 """
 
 import json
@@ -12,12 +14,16 @@ from collections.abc import Callable
 
 import requests
 
+from .kinds import is_cloud_model
 from .provider import DEFAULT_TIMEOUT_S, Provider, cancelled_result
 
 NS_PER_SEC = 1e9
 UNLOAD_TIMEOUT_SEC = 30
 BASE_URL_ENV = "OLLAMA_BASE_URL"
 DEFAULT_BASE_URL = "http://localhost:11434"
+CLOUD_REFUSED = (
+    "This model runs in Ollama's cloud and its destination is not confirmed."
+)
 
 
 def _result(data: dict, text: str) -> dict:
@@ -49,19 +55,51 @@ class OllamaClient(Provider):
 
     Attributes:
         base_url (str): The base URL of the Ollama service.
+        api_key (str): Sent as a Bearer token when not empty (the direct API of
+            ollama.com). Never printed.
+        allow_cloud (bool): Whether a model named `...-cloud` or `...:cloud` may
+            be sent. The registry gives True only after the user confirmed that
+            the prompts of such models leave this machine.
+        hosted (bool): The service itself is Ollama's cloud (ollama.com): its
+            models are never loaded, unloaded or metered.
     """
 
     truncates_prompts = True
     runtime_name = "ollama"
 
-    def __init__(self, base_url: str | None = None):
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str = "",
+        allow_cloud: bool = True,
+        hosted: bool = False,
+    ):
         """Initializes the OllamaClient.
 
         Args:
-            base_url (str, optional): The base URL of the service. Defaults
-                to the environment variable OLLAMA_BASE_URL, then to localhost.
+            base_url (str, optional): The base URL of the service. Defaults to
+                the environment variable OLLAMA_BASE_URL, then to localhost.
+            api_key (str, optional): The API key of ollama.com, if any.
+            allow_cloud (bool, optional): See the class attributes.
+            hosted (bool, optional): See the class attributes.
         """
         self.base_url = base_url or os.environ.get(BASE_URL_ENV, DEFAULT_BASE_URL)
+        self.api_key = api_key
+        self.allow_cloud = allow_cloud
+        self.hosted = hosted
+
+    def __repr__(self) -> str:
+        return f"OllamaClient(base_url={self.base_url!r}, api_key='***')"
+
+    def _headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+    def _cloud(self, model: str) -> bool:
+        """Whether a model runs in a cloud, not on the hardware of this server."""
+        return self.hosted or is_cloud_model(model)
+
+    def _refuses(self, model: str) -> bool:
+        return not self.allow_cloud and self._cloud(model)
 
     def get_models(self) -> list:
         """Retrieves a list of available models installed in Ollama.
@@ -70,7 +108,9 @@ class OllamaClient(Provider):
             list: A list of model name strings.
         """
         try:
-            response = requests.get(f"{self.base_url}/api/tags", timeout=5)
+            response = requests.get(
+                f"{self.base_url}/api/tags", headers=self._headers(), timeout=5
+            )
             response.raise_for_status()
             models = [model["name"] for model in response.json().get("models", [])]
             return models
@@ -85,7 +125,9 @@ class OllamaClient(Provider):
             dict: Model name to size in bytes. Cloud models report 0.
         """
         try:
-            response = requests.get(f"{self.base_url}/api/tags", timeout=5)
+            response = requests.get(
+                f"{self.base_url}/api/tags", headers=self._headers(), timeout=5
+            )
             response.raise_for_status()
             return {
                 model["name"]: model.get("size", 0)
@@ -103,10 +145,15 @@ class OllamaClient(Provider):
 
         Returns:
             dict | None: size (total) and size_vram in bytes, or None if the
-                model is not loaded locally (cloud models never are).
+                model is not loaded locally. A cloud model never is: nothing is
+                asked for it.
         """
+        if self._cloud(model):
+            return None
         try:
-            response = requests.get(f"{self.base_url}/api/ps", timeout=5)
+            response = requests.get(
+                f"{self.base_url}/api/ps", headers=self._headers(), timeout=5
+            )
             response.raise_for_status()
             for item in response.json().get("models", []):
                 if model in (item.get("name"), item.get("model")):
@@ -152,14 +199,19 @@ class OllamaClient(Provider):
 
         Returns:
             dict: A dictionary containing success status, response text, stop
-                reason, prompt token count and performance metrics.
+                reason, prompt token count and performance metrics. A cloud
+                model that may not be sent is a failure, and nothing is sent.
         """
+        if self._refuses(model):
+            return {"success": False, "error": CLOUD_REFUSED}
         url, payload = self.build_request(
             model, prompt, system_prompt, format, think, options, keep_alive
         )
 
         try:
-            response = requests.post(url, json=payload, timeout=timeout)
+            response = requests.post(
+                url, json=payload, headers=self._headers(), timeout=timeout
+            )
             response.raise_for_status()
             data = response.json()
 
@@ -195,6 +247,8 @@ class OllamaClient(Provider):
         Returns:
             dict: The result of `generate`, or `cancelled_result()`.
         """
+        if self._refuses(model):
+            return {"success": False, "error": CLOUD_REFUSED}
         url, payload = self.build_request(
             model,
             prompt,
@@ -211,7 +265,11 @@ class OllamaClient(Provider):
 
         try:
             with requests.post(
-                url, json=payload, timeout=timeout, stream=True
+                url,
+                json=payload,
+                headers=self._headers(),
+                timeout=timeout,
+                stream=True,
             ) as response:
                 response.raise_for_status()
                 for line in response.iter_lines():
@@ -276,12 +334,16 @@ class OllamaClient(Provider):
             model (str): The name of the model to unload.
 
         Returns:
-            bool: True if Ollama accepted the request, False otherwise.
+            bool: True if Ollama accepted the request, False otherwise. A cloud
+                model is never loaded here, so it is True and nothing is sent.
         """
+        if self._cloud(model):
+            return True
         try:
             response = requests.post(
                 f"{self.base_url}/api/generate",
                 json={"model": model, "keep_alive": 0},
+                headers=self._headers(),
                 timeout=UNLOAD_TIMEOUT_SEC,
             )
             response.raise_for_status()
@@ -297,7 +359,9 @@ class OllamaClient(Provider):
             str | None: The version, or None if Ollama does not answer.
         """
         try:
-            response = requests.get(f"{self.base_url}/api/version", timeout=5)
+            response = requests.get(
+                f"{self.base_url}/api/version", headers=self._headers(), timeout=5
+            )
             response.raise_for_status()
             version = response.json().get("version")
         except requests.RequestException as e:

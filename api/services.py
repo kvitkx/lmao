@@ -16,6 +16,7 @@ from core.checkpoint import DATA_DIR
 from core.connection import ConnectionStore
 from core.evaluator import EvaluationPipeline
 from core.ollama_client import OllamaClient
+from core.registry import Registry
 from core.server_settings import SettingsStore, effective_ollama_url
 
 from .run_store import RunStore
@@ -38,6 +39,7 @@ class Services:
     settings_store: The server-level settings of the settings screen.
     registry: The live state of the runs.
     runs: The saved runs on disk.
+    providers: The provider registry (see `core.registry`).
     spawn: Starts a worker, spawn(target, *args). Tests replace it.
     """
 
@@ -47,6 +49,7 @@ class Services:
     settings_store: SettingsStore
     registry: TaskRegistry
     runs: RunStore
+    providers: Registry
     spawn: Callable[..., None] = spawn_thread
 
 
@@ -63,6 +66,7 @@ def build_services() -> Services:
         settings_store=settings_store,
         registry=TaskRegistry(),
         runs=RunStore(pipeline.history_dir),
+        providers=Registry(DATA_DIR),
     )
 
 

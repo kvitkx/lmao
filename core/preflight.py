@@ -1,9 +1,11 @@
 """Checks of a connection before a run.
 
-Uses only what every `Provider` has: `get_models` and `generate`. The calls
-are the real ones in miniature: the grading prompt with the grade schema, then
-the sampling options the judge sends. A failed call is a result, never an
-exception. Details come from the provider, which already hides the key.
+Uses only what every `Provider` has: `get_models`, `generate` and
+`generate_stream`. A judge is checked with the real calls in miniature: the
+grading prompt with the grade schema, then the sampling options the judge sends.
+A backend that will run candidates is checked with a plain answer, a streamed
+one and the token usage. A failed call is a result, never an exception. Details
+come from the provider, which already hides the key.
 """
 
 import time
@@ -20,6 +22,7 @@ from .settings import SCOPE_JUDGE, default_of
 
 CHECK_TIMEOUT_SEC = 30
 DETAIL_LIMIT = 200
+CANDIDATE_TOKENS = 16
 
 STATE_DONE = "done"
 STATE_ERROR = "error"
@@ -31,9 +34,15 @@ _LABELS = {
     "sampling": "seed and temperature",
     "usage": "token usage",
     "rate_limit": "rate limit",
+    "generate": "answer",
+    "stream": "streaming",
 }
 # The run cannot work without these; usage only makes the budget checkable.
 _REQUIRED = ("models", "structured", "sampling")
+# Streaming only makes the live preview possible.
+_CANDIDATE_REQUIRED = ("models", "generate")
+
+_OK_PROMPT = "Reply with the single word: ok."
 
 
 def _check(key: str, state: str, detail: str = "", ms: int | None = None) -> dict:
@@ -84,6 +93,12 @@ def _sampling_reply(result: dict) -> tuple[str, str]:
     return STATE_DONE, "accepted"
 
 
+def _answer_reply(result: dict) -> tuple[str, str]:
+    if not result["success"]:
+        return STATE_ERROR, result["error"]
+    return STATE_DONE, "answered"
+
+
 def _usage(replies: list) -> tuple[str, str]:
     if not replies:
         return STATE_SKIPPED, "no successful call to read"
@@ -95,9 +110,38 @@ def _usage(replies: list) -> tuple[str, str]:
     return STATE_ERROR, "the API reports no token usage: the budget cannot be checked"
 
 
-def _report(checks: list) -> dict:
-    ok = all(c["state"] == STATE_DONE for c in checks if c["key"] in _REQUIRED)
+def _report(checks: list, required: tuple = _REQUIRED) -> dict:
+    ok = all(c["state"] == STATE_DONE for c in checks if c["key"] in required)
     return {"ok": ok, "checks": checks}
+
+
+def _models_check(provider: Provider, model: str | None = None) -> dict:
+    """The model list; with a model, also that the model is in it."""
+    names, ms = _timed(provider.get_models)
+    if not names:
+        reason = getattr(provider, "last_error", "")
+        detail = (
+            f"no models ({reason}): check the base url, the key and the network"
+            if reason
+            else "no models: the API is unreachable or rejects the key"
+        )
+        return _check("models", STATE_ERROR, detail, ms)
+    # Some APIs (Google) list the same model as "models/<name>".
+    if model is not None and model not in names and f"models/{model}" not in names:
+        detail = f"{len(names)} listed, but not {model!r}"
+        return _check("models", STATE_ERROR, detail, ms)
+    return _check("models", STATE_DONE, f"{len(names)} listed", ms)
+
+
+def check_models(provider: Provider) -> dict:
+    """Asks a provider for its models and nothing else: the check of a
+    connection before any model is chosen.
+
+    Returns:
+        dict: ok (the list has models) and checks (the one `models` check).
+    """
+    check = _models_check(provider)
+    return {"ok": check["state"] == STATE_DONE, "checks": [check]}
 
 
 def run_preflight(provider: Provider, model: str) -> dict:
@@ -114,21 +158,7 @@ def run_preflight(provider: Provider, model: str) -> dict:
         dict: ok (the three required checks passed) and checks, a list of
             key, label, state (done, error or skipped), detail and ms.
     """
-    names, ms = _timed(provider.get_models)
-    if not names:
-        reason = getattr(provider, "last_error", "")
-        detail = (
-            f"no models ({reason}): check the base url, the key and the network"
-            if reason
-            else "no models: the API is unreachable or rejects the key"
-        )
-        first = _check("models", STATE_ERROR, detail, ms)
-    # Some APIs (Google) list the same model as "models/<name>".
-    elif model not in names and f"models/{model}" not in names:
-        detail = f"{len(names)} listed, but not {model!r}"
-        first = _check("models", STATE_ERROR, detail, ms)
-    else:
-        first = _check("models", STATE_DONE, f"{len(names)} listed", ms)
+    first = _models_check(provider, model)
 
     if first["state"] != STATE_DONE:
         skipped = [
@@ -152,7 +182,7 @@ def run_preflight(provider: Provider, model: str) -> dict:
     sampling, sampling_ms = _generate(
         provider,
         model,
-        "Reply with the single word: ok.",
+        _OK_PROMPT,
         options={
             "temperature": 0,
             "seed": 1,
@@ -167,3 +197,57 @@ def run_preflight(provider: Provider, model: str) -> dict:
     checks.append(_check("usage", state, detail))
     checks.append(_rate_limit())
     return _report(checks)
+
+
+def run_candidate_preflight(provider: Provider, model: str) -> dict:
+    """Checks that a provider can run a candidate model.
+
+    Order: model list, a plain answer, a streamed answer, token usage. If the
+    model list fails, nothing else is called. Streaming is not required: a
+    provider that cannot stream still runs, only without the live preview.
+
+    Args:
+        provider (Provider): The provider to check.
+        model (str): The candidate model to check.
+
+    Returns:
+        dict: ok (the model is listed and answers) and checks, as in
+            `run_preflight`.
+    """
+    first = _models_check(provider, model)
+
+    if first["state"] != STATE_DONE:
+        skipped = [
+            _check(key, STATE_SKIPPED, "not run: the model list failed")
+            for key in ("generate", "stream", "usage")
+        ]
+        return _report([first, *skipped], _CANDIDATE_REQUIRED)
+
+    options = {"num_predict": CANDIDATE_TOKENS}
+    answer, answer_ms = _generate(provider, model, _OK_PROMPT, options=options)
+    state, detail = _answer_reply(answer)
+    checks = [first, _check("generate", state, detail, answer_ms)]
+
+    pieces: list[str] = []
+    streamed, stream_ms = _timed(
+        lambda: provider.generate_stream(
+            model,
+            _OK_PROMPT,
+            think=False,
+            options=options,
+            timeout=CHECK_TIMEOUT_SEC,
+            on_token=pieces.append,
+        )
+    )
+    if not streamed["success"]:
+        state, detail = STATE_ERROR, streamed["error"]
+    elif len(pieces) > 1:
+        state, detail = STATE_DONE, f"{len(pieces)} pieces"
+    else:
+        state, detail = STATE_DONE, "one piece: no streaming"
+    checks.append(_check("stream", state, detail, stream_ms))
+
+    replies = [reply for reply in (answer, streamed) if reply["success"]]
+    state, detail = _usage(replies)
+    checks.append(_check("usage", state, detail))
+    return _report(checks, _CANDIDATE_REQUIRED)
