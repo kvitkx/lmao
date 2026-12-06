@@ -58,3 +58,9 @@ def test_who_can_be_a_candidate_runtime_and_who_can_judge():
 )
 def test_the_lane_follows_the_kind_and_the_address(kind, url, expected):
     assert placement(kind, locate(url)) == expected
+
+
+def test_only_these_kinds_can_be_connected_once():
+    single = [name for name, kind in PROVIDER_KINDS.items() if kind.single]
+
+    assert single == ["ollama", "ollama_cloud", "llama_cpp"]

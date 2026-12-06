@@ -369,3 +369,9 @@ def test_build_request_can_ask_for_a_stream():
     _, payload = OllamaClient().build_request("m", "hi", stream=True)
 
     assert payload["stream"] is True
+
+
+def test_a_given_base_url_wins_over_the_environment(monkeypatch):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
+
+    assert OllamaClient("http://other:11434").base_url == "http://other:11434"

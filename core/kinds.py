@@ -33,6 +33,7 @@ class Kind:
         judge (bool): May serve the judge.
         lane (str | None): The lane of every provider of this kind, or None when
             the address decides.
+        single (bool): At most one provider of this kind can be connected.
     """
 
     name: str
@@ -43,6 +44,7 @@ class Kind:
     candidate: bool
     judge: bool
     lane: str | None = None
+    single: bool = False
 
 
 class Placement(NamedTuple):
@@ -60,11 +62,21 @@ class Placement(NamedTuple):
 PROVIDER_KINDS = {
     kind.name: kind
     for kind in (
-        Kind("ollama", True, False, True, True, True, True, EXCLUSIVE),
+        Kind("ollama", True, False, True, True, True, True, EXCLUSIVE, single=True),
         # The models run in Ollama's cloud: nothing to load, free or meter.
-        Kind("ollama_cloud", True, False, False, False, False, True, PARALLEL),
+        Kind(
+            "ollama_cloud",
+            True,
+            False,
+            False,
+            False,
+            False,
+            True,
+            PARALLEL,
+            single=True,
+        ),
         # /models reports the size of a loaded model but not its memory.
-        Kind("llama_cpp", True, True, True, False, True, True, EXCLUSIVE),
+        Kind("llama_cpp", True, True, True, False, True, True, EXCLUSIVE, single=True),
         Kind("openai_compat", True, False, False, False, True, True),
     )
 }
