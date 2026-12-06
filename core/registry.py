@@ -2,8 +2,8 @@
 
 Two JSON files in the data directory, both readable by the owner only:
 
-- providers.json: where the servers are (id, kind, URL, name, prices) and which
-  URL the user confirmed. No key.
+- providers.json: where the servers are (id, kind, URL, name, prices) and what
+  the user confirmed. No key.
 - secrets.json: the API keys, by provider id.
 
 A key comes from the environment variable LMAO_SECRET_<ID> when it is set, else
@@ -15,20 +15,23 @@ Two providers can come from the environment: `local` (OLLAMA_BASE_URL) and
 and cannot be changed or removed here. Without the variable there is no
 provider: nothing is assumed.
 
-`Registry.client` is the only place that builds a client. It refuses a
-destination on the network that the user has not confirmed, so no request of
-any kind reaches one.
+`Registry.client` is the only place that builds a client. It refuses what the
+user has not confirmed, so no request of any kind goes out:
+
+- a destination on the network (`url`), bound to the exact URL;
+- the cloud models of an Ollama provider (`cloud`), bound to the URL of that
+  Ollama: its prompts leave this machine although its URL does not say so.
 """
 
 import os
 import re
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from . import connection
 from .jsonfile import read_json, write_private_json
-from .kinds import PROVIDER_KINDS
+from .kinds import PROVIDER_KINDS, is_cloud_model
 from .locality import NETWORK, SOURCE_ENV, SOURCE_USER, locate
 from .ollama_client import OllamaClient
 from .openai_client import OpenAIClient
@@ -42,6 +45,11 @@ MAX_LABEL_LENGTH = 80
 
 SECRET_ENV = "env"
 SECRET_FILE = "file"
+
+CONFIRM_URL = "url"
+CONFIRM_CLOUD = "cloud"
+# Where the prompts of a cloud model go when a local Ollama forwards them.
+CLOUD_URL = "https://ollama.com"
 
 # The providers the environment can supply: id -> (kind, variable).
 SEEDS = {
@@ -73,6 +81,10 @@ ERROR_TEXTS = {
         "The key of this provider comes from its environment variable: it "
         "cannot be set here."
     ),
+    "confirm_unknown": "Field 'what' must be 'url' or 'cloud'.",
+    "cloud_unsupported": (
+        "Only an Ollama provider sends the prompts of its cloud models to ollama.com."
+    ),
 }
 
 
@@ -89,17 +101,27 @@ class InvalidProvider(ValueError):
 
 
 class ConfirmationRequired(Exception):
-    """Raised instead of building a client for a destination nobody confirmed.
+    """Raised instead of building a client for something nobody confirmed.
 
     Attributes:
         provider_id (str): The provider.
-        url (str): The URL that needs the confirmation.
+        url (str): Where the calls would go.
+        what (str): `url` (the address of the provider) or `cloud` (its cloud
+            models, which go to ollama.com).
     """
 
-    def __init__(self, provider_id: str, url: str):
-        super().__init__(f"Confirm where provider '{provider_id}' sends its calls.")
+    def __init__(self, provider_id: str, url: str, what: str = CONFIRM_URL):
+        if what == CONFIRM_CLOUD:
+            message = (
+                f"Confirm that provider '{provider_id}' may send the prompts of "
+                f"its cloud models to {url}."
+            )
+        else:
+            message = f"Confirm where provider '{provider_id}' sends its calls."
+        super().__init__(message)
         self.provider_id = provider_id
         self.url = url
+        self.what = what
 
 
 def secret_env(provider_id: str) -> str:
@@ -121,6 +143,8 @@ class ProviderRecord:
             is not confirmed.
         price_in (float | None): Price of a million input tokens, for the budget.
         price_out (float | None): Price of a million output tokens.
+        cloud_url (str | None): The URL of the Ollama for which the user
+            confirmed that its cloud models send their prompts to ollama.com.
     """
 
     id: str
@@ -131,10 +155,15 @@ class ProviderRecord:
     confirmed_url: str | None = None
     price_in: float | None = None
     price_out: float | None = None
+    cloud_url: str | None = None
 
     @property
     def locked(self) -> bool:
         return self.source == SOURCE_ENV
+
+    @property
+    def cloud_confirmed(self) -> bool:
+        return self.cloud_url is not None and self.cloud_url == self.base_url
 
 
 def _url(value: object) -> str:
@@ -163,6 +192,10 @@ def _prices(price_in: object, price_out: object) -> tuple[float | None, float | 
     return low, high
 
 
+def _text_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 def _parse(raw: dict) -> ProviderRecord | None:
     """A stored record, or None if it is damaged: it counts as not saved."""
     provider_id, kind = raw.get("id"), raw.get("kind")
@@ -173,12 +206,19 @@ def _parse(raw: dict) -> ProviderRecord | None:
         and kind in PROVIDER_KINDS
     ):
         return None
-    confirmed = raw.get("confirmed_url")
-    if not (isinstance(confirmed, str) and confirmed):
-        confirmed = None
+    confirmed = _text_or_none(raw.get("confirmed_url"))
+    cloud = _text_or_none(raw.get("cloud_url"))
     if raw.get("source") == SOURCE_ENV:
         # Only what the user added to a provider of the environment.
-        return ProviderRecord(provider_id, kind, "", provider_id, SOURCE_ENV, confirmed)
+        return ProviderRecord(
+            provider_id,
+            kind,
+            "",
+            provider_id,
+            SOURCE_ENV,
+            confirmed,
+            cloud_url=cloud,
+        )
     try:
         url = locate(raw.get("base_url"), SOURCE_USER).url
         label = _label(raw.get("label"), provider_id)
@@ -189,7 +229,14 @@ def _parse(raw: dict) -> ProviderRecord | None:
     except InvalidProvider:
         prices = (None, None)
     return ProviderRecord(
-        provider_id, kind, url, label, SOURCE_USER, confirmed, *prices
+        provider_id,
+        kind,
+        url,
+        label,
+        SOURCE_USER,
+        confirmed,
+        *prices,
+        cloud_url=cloud,
     )
 
 
@@ -200,6 +247,7 @@ def _dump(record: ProviderRecord) -> dict:
             "kind": record.kind,
             "source": SOURCE_ENV,
             "confirmed_url": record.confirmed_url,
+            "cloud_url": record.cloud_url,
         }
     return {
         "id": record.id,
@@ -210,6 +258,7 @@ def _dump(record: ProviderRecord) -> dict:
         "confirmed_url": record.confirmed_url,
         "price_in": record.price_in,
         "price_out": record.price_out,
+        "cloud_url": record.cloud_url,
     }
 
 
@@ -270,7 +319,11 @@ class ProviderStore:
             seeded, _ = self._seeds()
             overlays = {r.id: r for r in stored if r.locked}
             supplied = [
-                replace(record, confirmed_url=overlays[pid].confirmed_url)
+                replace(
+                    record,
+                    confirmed_url=overlays[pid].confirmed_url,
+                    cloud_url=overlays[pid].cloud_url,
+                )
                 if pid in overlays
                 else record
                 for pid, record in seeded.items()
@@ -289,7 +342,9 @@ class ProviderStore:
 
     def _write(self, records: list[ProviderRecord]) -> None:
         items = [
-            _dump(r) for r in records if not r.locked or r.confirmed_url is not None
+            _dump(r)
+            for r in records
+            if not r.locked or r.confirmed_url is not None or r.cloud_url is not None
         ]
         write_private_json(self.path, {"providers": items})
 
@@ -330,8 +385,8 @@ class ProviderStore:
     def update(self, provider_id: str, changes: Mapping[str, object]) -> ProviderRecord:
         """Changes base_url, label, price_in or price_out of a provider of the user.
 
-        A new URL is not confirmed: the confirmation is of the URL, not of the
-        provider.
+        A new URL is confirmed by nothing: a confirmation is of one URL, not of
+        the provider.
 
         Raises:
             InvalidProvider: If the provider is unknown or comes from the
@@ -350,7 +405,7 @@ class ProviderStore:
             if "base_url" in changes:
                 url = _url(changes["base_url"])
                 if url != record.base_url:
-                    new = replace(new, base_url=url, confirmed_url=None)
+                    new = replace(new, base_url=url, confirmed_url=None, cloud_url=None)
             if "label" in changes:
                 new = replace(new, label=_label(changes["label"], provider_id))
             if "price_in" in changes or "price_out" in changes:
@@ -370,20 +425,31 @@ class ProviderStore:
                 raise InvalidProvider("locked")
             self._write([r for r in current if r.id != provider_id])
 
-    def confirm(self, provider_id: str) -> ProviderRecord:
-        """Confirms the current URL of a provider. Only a `network` URL needs it:
-        for any other the record stays as it is.
+    def confirm(self, provider_id: str, what: str = CONFIRM_URL) -> ProviderRecord:
+        """Confirms what the user was asked about, for the current URL.
+
+        `url` confirms the address; only a `network` URL needs it, so for any
+        other the record stays as it is. `cloud` confirms that the cloud models
+        of an Ollama provider send their prompts to ollama.com.
 
         Raises:
-            InvalidProvider: not_found.
+            InvalidProvider: not_found, confirm_unknown, or cloud_unsupported for
+                a kind that has no cloud models behind it.
         """
+        if what not in (CONFIRM_URL, CONFIRM_CLOUD):
+            raise InvalidProvider("confirm_unknown")
         with self._lock:
             current = self.records()
             record = _find(current, provider_id)
-            location = locate(record.base_url, record.source)
-            if location.exposure != NETWORK:
-                return record
-            new = replace(record, confirmed_url=location.url)
+            if what == CONFIRM_CLOUD:
+                if not PROVIDER_KINDS[record.kind].names_cloud:
+                    raise InvalidProvider("cloud_unsupported")
+                new = replace(record, cloud_url=record.base_url)
+            else:
+                location = locate(record.base_url, record.source)
+                if location.exposure != NETWORK:
+                    return record
+                new = replace(record, confirmed_url=location.url)
             self._write([new if r.id == provider_id else r for r in current])
         return new
 
@@ -462,12 +528,24 @@ class SecretStore:
                 write_private_json(self.path, {"keys": keys})
 
 
-# kind -> builds the client of a provider from (url, key). The kinds that are
-# not here have no client yet.
-_CLIENTS: dict[str, Callable[[str, str], Provider]] = {
-    "ollama": lambda url, key: OllamaClient(url),
-    "ollama_cloud": lambda url, key: OllamaClient(url),
-    "openai_compat": OpenAIClient,
+def _ollama(url: str, key: str, cloud_ok: bool) -> Provider:
+    return OllamaClient(url, allow_cloud=cloud_ok)
+
+
+def _ollama_cloud(url: str, key: str, cloud_ok: bool) -> Provider:
+    return OllamaClient(url, key, hosted=True)
+
+
+def _openai_compat(url: str, key: str, cloud_ok: bool) -> Provider:
+    return OpenAIClient(url, key)
+
+
+# kind -> builds the client of a provider from (url, key, cloud models allowed).
+# The kinds that are not here have no client yet.
+_CLIENTS: dict[str, Callable[[str, str, bool], Provider]] = {
+    "ollama": _ollama,
+    "ollama_cloud": _ollama_cloud,
+    "openai_compat": _openai_compat,
 }
 
 
@@ -503,6 +581,12 @@ class Registry:
 
     def key_source(self, provider_id: str) -> str | None:
         return self.secrets.source(provider_id)
+
+    def key_hint(self, provider_id: str) -> str:
+        """The last four characters of a key, to recognise it; empty for a short
+        key or none."""
+        key = self.secrets.key(provider_id)
+        return key[-4:] if key and len(key) >= 8 else ""
 
     def add(
         self,
@@ -548,18 +632,26 @@ class Registry:
             self.providers.remove(provider_id)
             self.secrets.delete(provider_id)
 
-    def confirm(self, provider_id: str) -> ProviderRecord:
-        return self.providers.confirm(provider_id)
+    def confirm(self, provider_id: str, what: str = CONFIRM_URL) -> ProviderRecord:
+        return self.providers.confirm(provider_id, what)
 
-    def client(self, provider_id: str) -> Provider:
+    def client(self, provider_id: str, models: Iterable[str] = ()) -> Provider:
         """Builds the client of a provider, with its key.
 
-        The destination guard: a `network` URL that the user has not confirmed
-        gets no client, so nothing is sent to it, not even a list of models.
+        The guard: a `network` URL that the user has not confirmed gets no
+        client, and neither does an Ollama provider for cloud models whose
+        route to ollama.com is not confirmed. Nothing is sent, not even a list
+        of models. The client itself also refuses a cloud model it was not
+        allowed to send.
+
+        Args:
+            provider_id (str): The provider.
+            models (Iterable[str], optional): The models the client is about to
+                be used for.
 
         Raises:
             InvalidProvider: not_found, or kind_unavailable.
-            ConfirmationRequired: The URL needs the user's confirmation.
+            ConfirmationRequired: Something needs the user's confirmation.
         """
         record = self.providers.get(provider_id)
         try:
@@ -568,7 +660,14 @@ class Registry:
             raise InvalidProvider(e.code) from None
         if location.exposure == NETWORK and record.confirmed_url != location.url:
             raise ConfirmationRequired(record.id, location.url)
+        if (
+            PROVIDER_KINDS[record.kind].names_cloud
+            and not record.cloud_confirmed
+            and any(is_cloud_model(model) for model in models)
+        ):
+            raise ConfirmationRequired(record.id, CLOUD_URL, CONFIRM_CLOUD)
         build = _CLIENTS.get(record.kind)
         if build is None:
             raise InvalidProvider("kind_unavailable")
-        return build(location.url, self.secrets.key(record.id) or "")
+        key = self.secrets.key(record.id) or ""
+        return build(location.url, key, record.cloud_confirmed)

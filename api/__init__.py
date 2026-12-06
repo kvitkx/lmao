@@ -15,6 +15,7 @@ from . import (
     evaluation,
     project_file,
     providers,
+    registry,
     runs,
     server_settings,
     system,
@@ -49,6 +50,7 @@ def create_app(services: Services | None = None) -> Flask:
     for module in (
         system,
         providers,
+        registry,
         evaluation,
         runs,
         connection,
