@@ -41,9 +41,13 @@ updates:
       default-days: 7
       # An upstream rebuild of the pinned base image tag is how OS security
       # fixes arrive here: the python digest moves, scan-published goes red,
-      # and the bump must not wait out the cooldown.
+      # and the bump must not wait out the cooldown. The Playwright image is
+      # excluded for the same reason as the pair below: it must reach the
+      # grouped pull request together with @playwright/test, or
+      # make check-playwright fails.
       exclude:
         - "python"
+        - "mcr.microsoft.com/playwright"
     # Python minor/major upgrades are done by hand (see below).
     ignore:
       - dependency-name: "python"
@@ -69,6 +73,12 @@ updates:
     multi-ecosystem-group: "runtime"
     cooldown:
       default-days: 7
+      # The Playwright pair must move in the same grouped pull request as
+      # the dom-test image in the Dockerfile (make check-playwright): when
+      # one side waits out the cooldown and the other does not, the pair
+      # splits and the check fails.
+      exclude:
+        - "@playwright/test"
 
   # GitHub Actions: workflows and composite actions.
   - package-ecosystem: "github-actions"

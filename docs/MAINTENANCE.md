@@ -12,8 +12,10 @@ Dependabot (`.github/dependabot.yml`) opens two grouped pull requests:
 | `runtime` | weekly, Monday 03:00 UTC | uv, `Dockerfile`, Compose, npm |
 | `ci-tooling` | monthly | GitHub Actions, `docker/tools.Dockerfile` |
 
-Version updates wait out a 7-day cooldown. Security updates and the `python`
-base image do not: upstream rebuilds of the base tag deliver OS security fixes.
+Version updates wait out a 7-day cooldown. Security updates, the `python`
+base image and the Playwright pair do not: upstream rebuilds of the base tag
+deliver OS security fixes, and `@playwright/test` with the `dom-test` image
+must reach the same grouped pull request together (`make check-playwright`).
 
 `dependabot-automerge.yml` arms a squash auto-merge for:
 
