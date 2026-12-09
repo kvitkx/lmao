@@ -1,10 +1,10 @@
-data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1796485332,"id":"chatcmpl-43cGhto0cnkJD2MkIvSYpT1mHdaDFyYS","model":"qwen2.5-0.5b-instruct-q4_k_m","system_fingerprint":"b12977-1579b0254","object":"chat.completion.chunk"}
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":0,"id":"chatcmpl-0","model":"qwen2.5-0.5b-instruct-q4_k_m","system_fingerprint":"b12977-1579b0254","object":"chat.completion.chunk"}
 
-data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"Ok"}}],"created":1796485332,"id":"chatcmpl-43cGhto0cnkJD2MkIvSYpT1mHdaDFyYS","model":"qwen2.5-0.5b-instruct-q4_k_m","system_fingerprint":"b12977-1579b0254","object":"chat.completion.chunk"}
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"Ok"}}],"created":0,"id":"chatcmpl-0","model":"qwen2.5-0.5b-instruct-q4_k_m","system_fingerprint":"b12977-1579b0254","object":"chat.completion.chunk"}
 
-data: {"choices":[{"finish_reason":"length","index":0,"delta":{}}],"created":1796485332,"id":"chatcmpl-43cGhto0cnkJD2MkIvSYpT1mHdaDFyYS","model":"qwen2.5-0.5b-instruct-q4_k_m","system_fingerprint":"b12977-1579b0254","object":"chat.completion.chunk"}
+data: {"choices":[{"finish_reason":"length","index":0,"delta":{}}],"created":0,"id":"chatcmpl-0","model":"qwen2.5-0.5b-instruct-q4_k_m","system_fingerprint":"b12977-1579b0254","object":"chat.completion.chunk"}
 
-data: {"choices":[],"created":1796485332,"id":"chatcmpl-43cGhto0cnkJD2MkIvSYpT1mHdaDFyYS","model":"qwen2.5-0.5b-instruct-q4_k_m","system_fingerprint":"b12977-1579b0254","object":"chat.completion.chunk","usage":{"completion_tokens":1,"prompt_tokens":37,"total_tokens":38,"prompt_tokens_details":{"cached_tokens":36}},"timings":{"cache_n":36,"prompt_n":1,"prompt_ms":12.593,"prompt_per_token_ms":12.593,"prompt_per_second":79.40919558484873,"predicted_n":1,"predicted_ms":0.001,"predicted_per_token_ms":0.0,"predicted_per_second":0.0}}
+data: {"choices":[],"created":0,"id":"chatcmpl-0","model":"qwen2.5-0.5b-instruct-q4_k_m","system_fingerprint":"b12977-1579b0254","object":"chat.completion.chunk","usage":{"completion_tokens":1,"prompt_tokens":37,"total_tokens":38,"prompt_tokens_details":{"cached_tokens":36}},"timings":{"cache_n":36,"prompt_n":1,"prompt_ms":0,"prompt_per_token_ms":0,"prompt_per_second":0,"predicted_n":1,"predicted_ms":0,"predicted_per_token_ms":0,"predicted_per_second":0.0}}
 
 data: [DONE]
 

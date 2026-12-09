@@ -2,4 +2,5 @@ image: ghcr.io/ggml-org/llama.cpp@sha256:274fd90110965ee3c3bf519894745d139eb537c
 image id: sha256:274fd90110965ee3c3bf519894745d139eb537c2ea045225c86a9fec8601a21c
 model: qwen2.5-0.5b-instruct-q4_k_m
 args: --host 0.0.0.0 --port 8080 --models-dir /models --models-max 1 --no-models-autoload --parallel 1 --jinja --ctx-size 2048
-captured: 2026-12-05T15:42:20Z
+cache_prompt false: honored, cached_tokens 0; stream: honored, cached_tokens 0
+captured: 2026-12-09T18:39:33Z
