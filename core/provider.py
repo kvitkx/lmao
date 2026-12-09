@@ -104,6 +104,9 @@ class Provider(ABC):
                 when the token limit was hit), prompt_eval_count and metrics
                 (total_time_sec, load_time_sec, eval_time_sec, tokens_generated,
                 tokens_per_second). On failure: success (False) and error (str).
+                A value the provider cannot measure is None, never an estimate:
+                prompt_eval_count, eval_time_sec, tokens_generated and
+                tokens_per_second.
         """
 
     def generate_stream(

@@ -16,6 +16,7 @@ import requests
 
 from .kinds import is_cloud_model
 from .provider import DEFAULT_TIMEOUT_S, Provider, cancelled_result
+from .transport import refuse_redirect
 
 NS_PER_SEC = 1e9
 UNLOAD_TIMEOUT_SEC = 30
@@ -109,8 +110,12 @@ class OllamaClient(Provider):
         """
         try:
             response = requests.get(
-                f"{self.base_url}/api/tags", headers=self._headers(), timeout=5
+                f"{self.base_url}/api/tags",
+                headers=self._headers(),
+                timeout=5,
+                allow_redirects=False,
             )
+            refuse_redirect(response)
             response.raise_for_status()
             models = [model["name"] for model in response.json().get("models", [])]
             return models
@@ -126,8 +131,12 @@ class OllamaClient(Provider):
         """
         try:
             response = requests.get(
-                f"{self.base_url}/api/tags", headers=self._headers(), timeout=5
+                f"{self.base_url}/api/tags",
+                headers=self._headers(),
+                timeout=5,
+                allow_redirects=False,
             )
+            refuse_redirect(response)
             response.raise_for_status()
             return {
                 model["name"]: model.get("size", 0)
@@ -152,8 +161,12 @@ class OllamaClient(Provider):
             return None
         try:
             response = requests.get(
-                f"{self.base_url}/api/ps", headers=self._headers(), timeout=5
+                f"{self.base_url}/api/ps",
+                headers=self._headers(),
+                timeout=5,
+                allow_redirects=False,
             )
+            refuse_redirect(response)
             response.raise_for_status()
             for item in response.json().get("models", []):
                 if model in (item.get("name"), item.get("model")):
@@ -210,8 +223,13 @@ class OllamaClient(Provider):
 
         try:
             response = requests.post(
-                url, json=payload, headers=self._headers(), timeout=timeout
+                url,
+                json=payload,
+                headers=self._headers(),
+                timeout=timeout,
+                allow_redirects=False,
             )
+            refuse_redirect(response)
             response.raise_for_status()
             data = response.json()
 
@@ -270,7 +288,9 @@ class OllamaClient(Provider):
                 headers=self._headers(),
                 timeout=timeout,
                 stream=True,
+                allow_redirects=False,
             ) as response:
+                refuse_redirect(response)
                 response.raise_for_status()
                 for line in response.iter_lines():
                     if cancel is not None and cancel.is_set():
@@ -345,7 +365,9 @@ class OllamaClient(Provider):
                 json={"model": model, "keep_alive": 0},
                 headers=self._headers(),
                 timeout=UNLOAD_TIMEOUT_SEC,
+                allow_redirects=False,
             )
+            refuse_redirect(response)
             response.raise_for_status()
             return True
         except requests.RequestException as e:
@@ -360,8 +382,12 @@ class OllamaClient(Provider):
         """
         try:
             response = requests.get(
-                f"{self.base_url}/api/version", headers=self._headers(), timeout=5
+                f"{self.base_url}/api/version",
+                headers=self._headers(),
+                timeout=5,
+                allow_redirects=False,
             )
+            refuse_redirect(response)
             response.raise_for_status()
             version = response.json().get("version")
         except requests.RequestException as e:

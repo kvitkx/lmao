@@ -103,8 +103,8 @@ def _usage(replies: list) -> tuple[str, str]:
     if not replies:
         return STATE_SKIPPED, "no successful call to read"
     reply = replies[-1]
-    sent = reply["prompt_eval_count"]
-    made = reply["metrics"]["tokens_generated"]
+    sent = reply["prompt_eval_count"] or 0
+    made = reply["metrics"]["tokens_generated"] or 0
     if sent > 0 and made > 0:
         return STATE_DONE, f"{sent} in · {made} out"
     return STATE_ERROR, "the API reports no token usage: the budget cannot be checked"

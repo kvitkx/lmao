@@ -119,7 +119,7 @@ def summarize_model(
         "errors": errors,
         "judge_errors": judge_errors,
         "n_no_reference": n_no_reference,
-        "median_tps": _median([e["tps"] for e in answered], 2),
+        "median_tps": _median([e["tps"] for e in answered if e["tps"] is not None], 2),
         "median_cps": _median([e["cps"] for e in answered if e["cps"] is not None], 2),
         "median_time_sec": _median([e["time_sec"] for e in answered], 2),
         "avg_chars": round(statistics.fmean(chars)) if chars else None,

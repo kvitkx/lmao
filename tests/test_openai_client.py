@@ -195,7 +195,7 @@ def test_generate_parses_the_reply(mock_post):
 
 @patch("core.openai_client.requests.post")
 @patch("core.openai_client.time")
-def test_generate_measures_wall_time_and_speed(mock_time, mock_post):
+def test_generate_measures_wall_time_and_leaves_the_speed_unknown(mock_time, mock_post):
     mock_time.monotonic.side_effect = [10.0, 12.0]
     mock_post.return_value = _completion(completion_tokens=5)
 
@@ -204,9 +204,9 @@ def test_generate_measures_wall_time_and_speed(mock_time, mock_post):
     assert result["metrics"] == {
         "total_time_sec": 2.0,
         "load_time_sec": 0,
-        "eval_time_sec": 2.0,
+        "eval_time_sec": None,
         "tokens_generated": 5,
-        "tokens_per_second": 2.5,
+        "tokens_per_second": None,
     }
 
 
@@ -228,8 +228,8 @@ def test_generate_uses_defaults_for_a_reply_without_content_or_usage(mock_post):
     assert result["success"] is True
     assert result["response_text"] == ""
     assert result["done_reason"] == "stop"
-    assert result["prompt_eval_count"] == 0
-    assert result["metrics"]["tokens_generated"] == 0
+    assert result["prompt_eval_count"] is None
+    assert result["metrics"]["tokens_generated"] is None
 
 
 @patch("core.openai_client.requests.post")
