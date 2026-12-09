@@ -407,3 +407,10 @@ def test_summarize_questions_groups_the_entries_of_every_label():
     assert result[0]["score_per_gb"] == 40.0
     assert result[1]["n"] == 1
     assert result[2]["n"] == 0
+
+
+def test_a_missing_tps_is_skipped_in_the_median():
+    entries = [_entry(tps=None), _entry(tps=30.0)]
+
+    assert summarize_model("m", entries)["median_tps"] == 30.0
+    assert summarize_model("m", [_entry(tps=None)])["median_tps"] is None

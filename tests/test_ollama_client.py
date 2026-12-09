@@ -14,6 +14,7 @@ from core.provider import DEFAULT_TIMEOUT_S as GENERATE_TIMEOUT_SEC
 
 def _response(payload):
     response = MagicMock()
+    response.status_code = 200
     response.json.return_value = payload
     return response
 
@@ -274,6 +275,7 @@ class _Stream:
 
     def __init__(self, *chunks):
         self.lines = [json.dumps(chunk).encode() for chunk in chunks]
+        self.status_code = 200
         self.closed = False
 
     def __enter__(self):
