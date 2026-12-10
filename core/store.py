@@ -26,11 +26,12 @@ import os
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
+from .kinds import PROVIDER_KINDS
 from .project import (
     Project,
     ProjectError,
@@ -41,7 +42,6 @@ from .project import (
     resolved_params,
     to_text,
 )
-from .provider import JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI
 from .run import (
     PHASE_ANSWER,
     PHASE_GRADING,
@@ -56,7 +56,7 @@ from .scoring import (
     summarize_questions,
 )
 
-FORMAT_VERSION = 6
+FORMAT_VERSION = 7
 _PAGE_SIZE = 500
 DB_NAME = "run.sqlite"
 PROJECT_NAME = "project.jsonl"
@@ -71,14 +71,14 @@ OUTCOME_ERROR = "error"
 
 MODES = ("local", "cloud")
 _RUN_STATES = (RUN_RUNNING, RUN_COMPLETED, RUN_STOPPED, RUN_ERROR)
-_MODEL_FIELDS = ("digest", "quantization", "size_bytes", "memory_bytes", "vram_bytes")
-
-# provider kind of a project -> judge_provider as the UI and the results name it
-_JUDGE_PROVIDER_NAMES = {
-    "ollama": JUDGE_OLLAMA,
-    "ollama_cloud": JUDGE_OLLAMA_CLOUD,
-    "openai_compat": JUDGE_OPENAI,
-}
+_MODEL_FIELDS = (
+    "digest",
+    "quantization",
+    "size_bytes",
+    "memory_bytes",
+    "vram_bytes",
+    "n_ctx",
+)
 
 
 class StoreError(Exception):
@@ -98,6 +98,8 @@ CREATE TABLE run (
     mode TEXT NOT NULL CHECK (mode IN ('local', 'cloud')),
     status TEXT NOT NULL,
     error TEXT,
+    error_kind TEXT CHECK (error_kind IN ('unload_failed')),
+    warnings TEXT NOT NULL DEFAULT '[]',
     total_steps INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     finished_at TEXT
@@ -106,6 +108,8 @@ CREATE TABLE run (
 CREATE TABLE providers (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
+    exposure TEXT CHECK (exposure IN ('loopback', 'host', 'network')),
+    can_unload INTEGER NOT NULL,
     runtime_name TEXT,
     runtime_version TEXT
 );
@@ -118,6 +122,7 @@ CREATE TABLE models (
     size_bytes INTEGER,
     memory_bytes INTEGER,
     vram_bytes INTEGER,
+    n_ctx INTEGER,
     PRIMARY KEY (provider_id, model)
 );
 
@@ -273,11 +278,6 @@ def total_steps(project: Project) -> int:
     return len(project.questions) * (1 + 2 * len(project.candidates)) + 1
 
 
-def judge_provider_name(project: Project) -> str:
-    """The judge provider as the UI and the results name it."""
-    return _JUDGE_PROVIDER_NAMES[project.provider(project.judge.provider).kind]
-
-
 _SUMMED_METRICS = (
     "total_time_sec",
     "load_time_sec",
@@ -431,6 +431,7 @@ class Store:
         mode: str,
         text: str | None = None,
         lmao_version: str | None = None,
+        exposures: Mapping[str, str] | None = None,
         durable: bool = True,
     ) -> Store:
         """Starts a run folder: writes the project file and an empty database.
@@ -443,6 +444,8 @@ class Store:
             text (str, optional): The project file as it was given, kept byte for
                 byte. Defaults to the canonical text of `project`.
             lmao_version (str, optional): The version that makes the run.
+            exposures (Mapping, optional): Where each provider is reachable
+                (`loopback`, `host` or `network`), by provider id.
             durable (bool, optional): False skips the fsync of every step.
 
         Raises:
@@ -492,9 +495,19 @@ class Store:
                         _now(),
                     ),
                 )
+                where = exposures or {}
                 connection.executemany(
-                    "INSERT INTO providers (id, kind) VALUES (?, ?)",
-                    [(p.id, p.kind) for p in project.providers],
+                    "INSERT INTO providers (id, kind, exposure, can_unload) "
+                    "VALUES (?, ?, ?, ?)",
+                    [
+                        (
+                            p.id,
+                            p.kind,
+                            where.get(p.id),
+                            int(PROVIDER_KINDS[p.kind].can_unload),
+                        )
+                        for p in project.providers
+                    ],
                 )
                 connection.execute(
                     "INSERT INTO grading_profiles (id, provider_id, model, params, at) "
@@ -574,19 +587,33 @@ class Store:
             return dict(self._conn.execute("SELECT * FROM run").fetchone())
 
     def set_status(
-        self, status: str, *, error: str | None = None, finished_at: str | None = None
+        self,
+        status: str,
+        *,
+        error: str | None = None,
+        error_kind: str | None = None,
+        finished_at: str | None = None,
     ) -> None:
         """Sets the state of the run. A running run has no end time and no error."""
         if status not in _RUN_STATES:
             raise ValueError(f"status must be one of {_RUN_STATES}.")
         if status == RUN_RUNNING:
-            error, finished_at = None, None
+            error, error_kind, finished_at = None, None, None
         else:
             finished_at = finished_at or _now()
         with self._lock, self._conn:
             self._conn.execute(
-                "UPDATE run SET status = ?, error = ?, finished_at = ? WHERE id = 1",
-                (status, error, finished_at),
+                "UPDATE run SET status = ?, error = ?, error_kind = ?, "
+                "finished_at = ? WHERE id = 1",
+                (status, error, error_kind, finished_at),
+            )
+
+    def set_warnings(self, warnings: list[str]) -> None:
+        """Records what is wrong with the way the servers were set up. Every
+        execution reports it afresh, so the list is replaced."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE run SET warnings = ? WHERE id = 1", (json.dumps(warnings),)
             )
 
     def set_runtime(self, provider_id: str, name: str | None, version: str | None):
@@ -1069,10 +1096,9 @@ class Store:
             }
             answers = self._conn.execute(_ANSWERS_SQL).fetchall()
             grades = {row["answer_id"]: row for row in self._conn.execute(_GRADES_SQL)}
-            models = {
-                (row["provider_id"], row["model"]): row
-                for row in self._conn.execute("SELECT * FROM models")
-            }
+            model_rows = self._conn.execute(
+                "SELECT * FROM models ORDER BY provider_id, model"
+            ).fetchall()
             providers = self._conn.execute("SELECT * FROM providers").fetchall()
             analysis = self._conn.execute(
                 "SELECT summary FROM analyses ORDER BY seq DESC LIMIT 1"
@@ -1080,6 +1106,7 @@ class Store:
             done = self.done_count()
 
         labels = [c.label for c in project.candidates]
+        models = {(row["provider_id"], row["model"]): row for row in model_rows}
         slots = {(a["question_id"], a["candidate_id"]): a for a in answers}
 
         questions = []
@@ -1141,17 +1168,19 @@ class Store:
             }
 
         judge = project.judge
-        judge_kind = project.provider(judge.provider).kind
         return {
             "schema_version": FORMAT_VERSION,
             "task_id": run["run_id"],
             "judge_model": judge.model,
-            "judge_provider": _JUDGE_PROVIDER_NAMES[judge_kind],
+            "judge_provider": judge.provider,
             "mode": run["mode"],
-            "judge_is_candidate": judge_kind != "openai_compat"
-            and any(c.model == judge.model for c in project.candidates),
+            "judge_is_candidate": any(
+                c.provider == judge.provider and c.model == judge.model
+                for c in project.candidates
+            ),
             "status": run["status"],
             "error": run["error"],
+            "error_kind": run["error_kind"],
             "progress": {"done": done, "total": run["total_steps"]},
             "candidates": labels,
             "base_rationale": project.criteria,
@@ -1160,16 +1189,32 @@ class Store:
             "run": {
                 "started_at": run["created_at"],
                 "lmao_version": run["lmao_version"],
+                "warnings": json.loads(run["warnings"]),
                 "providers": [
                     {
                         "id": row["id"],
                         "kind": row["kind"],
+                        "exposure": row["exposure"],
+                        "can_unload": bool(row["can_unload"]),
                         "runtime": {
                             "name": row["runtime_name"],
                             "version": row["runtime_version"],
                         },
                     }
                     for row in providers
+                ],
+                "models": [
+                    {
+                        "provider": row["provider_id"],
+                        "model": row["model"],
+                        "digest": row["digest"],
+                        "quantization": row["quantization"],
+                        "size_bytes": row["size_bytes"],
+                        "memory_bytes": row["memory_bytes"],
+                        "vram_bytes": row["vram_bytes"],
+                        "n_ctx": row["n_ctx"],
+                    }
+                    for row in model_rows
                 ],
             },
             "settings": {

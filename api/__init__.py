@@ -10,11 +10,9 @@ import os
 from flask import Flask
 
 from . import (
-    connection,
     estimate,
     evaluation,
     project_file,
-    providers,
     registry,
     runs,
     server_settings,
@@ -49,11 +47,9 @@ def create_app(services: Services | None = None) -> Flask:
     register_guard(app, parse_allowed_hosts(os.environ.get("LMAO_ALLOWED_HOSTS")))
     for module in (
         system,
-        providers,
         registry,
         evaluation,
         runs,
-        connection,
         estimate,
         server_settings,
         project_file,

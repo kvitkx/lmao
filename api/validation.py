@@ -4,7 +4,7 @@ import re
 
 from flask import request
 
-from core.provider import JUDGE_OLLAMA, JUDGE_PROVIDERS
+from core.registry import ID_RE
 
 from .errors import ApiError
 
@@ -63,8 +63,10 @@ def validate_payload(data: dict) -> str | None:
         value = data.get(field)
         if value is not None and not isinstance(value, dict):
             return f"Field '{field}' must be an object."
-    if data.get("judge_provider", JUDGE_OLLAMA) not in JUDGE_PROVIDERS:
-        return f"Field 'judge_provider' must be one of: {', '.join(JUDGE_PROVIDERS)}."
+    for field in ("judge_provider", "candidate_provider"):
+        value = data.get(field)
+        if not isinstance(value, str) or not ID_RE.fullmatch(value):
+            return f"Field '{field}' must be the id of a connected provider."
     return None
 
 

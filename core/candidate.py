@@ -33,7 +33,8 @@ def answer_candidate(
 
     The model is loaded once, and only if something is left to answer.
     After the first answer that was generated, the memory the loaded model
-    takes is read once and saved with the model.
+    takes and what the server tells about it (quantization, size, context
+    window) are read once and saved with the model.
 
     Args:
         on_answer (Callable, optional): Called with `(question_id, answer_id,
@@ -62,6 +63,11 @@ def answer_candidate(
                         memory_bytes=memory["size"],
                         vram_bytes=memory["size_vram"],
                     )
+                run.store.upsert_model(
+                    candidate.provider,
+                    candidate.model,
+                    **provider.get_model_info(candidate.model),
+                )
             if on_answer:
                 on_answer(question.id, answer_id, status)
 

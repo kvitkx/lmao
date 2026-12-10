@@ -23,7 +23,7 @@ and every answer is graded as soon as it is ready.
 
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from .candidate import answer_candidate
@@ -44,11 +44,6 @@ from .version import lmao_version
 
 MODE_LOCAL = "local"
 MODE_CLOUD = "cloud"
-
-
-def _mode_of(project: Project) -> str:
-    kind = project.provider(project.judge.provider).kind
-    return MODE_LOCAL if kind == "ollama" else MODE_CLOUD
 
 
 class EvaluationPipeline:
@@ -75,6 +70,9 @@ class EvaluationPipeline:
         resolver: ProviderResolver,
         cancel: threading.Event | None = None,
         text: str | None = None,
+        *,
+        mode: str,
+        exposures: Mapping[str, str] | None = None,
     ) -> None:
         """Starts a run: writes its folder and executes it.
 
@@ -87,6 +85,10 @@ class EvaluationPipeline:
                 steps. A step in progress is not interrupted.
             text (str, optional): The project file as it was given, kept byte
                 for byte. Defaults to the canonical text of `project`.
+            mode (str): "local" or "cloud", a snapshot for the report: the
+                caller knows the lane of the judge.
+            exposures (Mapping, optional): Where each provider is reachable
+                (`loopback`, `host` or `network`), by provider id.
 
         Raises:
             StoreError: If the folder already holds a run.
@@ -95,7 +97,8 @@ class EvaluationPipeline:
             os.path.join(self.history_dir, task_id),
             project,
             run_id=task_id,
-            mode=_mode_of(project),
+            mode=mode,
+            exposures=exposures,
             text=text,
             lmao_version=lmao_version(),
             durable=self.durable,
@@ -174,13 +177,15 @@ class EvaluationPipeline:
 
     @staticmethod
     def _prepare(store: Store, resolver: ProviderResolver) -> dict:
-        """Records the engines and the sizes of the models once per execution.
+        """Records the engines, the sizes of the models and the warnings of the
+        servers once per execution.
 
         Returns:
             dict: The server version by provider id.
         """
         project = store.project
         versions = {}
+        warnings = []
         for record in project.providers:
             provider = resolver.get(record.id)
             version = provider.get_version()
@@ -188,6 +193,8 @@ class EvaluationPipeline:
                 record.id, getattr(provider, "runtime_name", None), version
             )
             versions[record.id] = version
+            warnings += [f"{record.id}: {note}" for note in provider.warnings()]
+        store.set_warnings(warnings)
 
         sizes_by_provider = {
             pid: resolver.get(pid).get_model_sizes()

@@ -17,13 +17,6 @@ DEFAULT_TIMEOUT_S = default_of(SCOPE_EXECUTION, "timeout_s")
 # Models stay loaded between the calls of one phase and are unloaded explicitly.
 KEEP_ALIVE = "10m"
 
-# Where the judge of a run is served. `ollama` is the local Ollama (one model in
-# memory at a time); the other two grade in parallel.
-JUDGE_OLLAMA = "ollama"
-JUDGE_OLLAMA_CLOUD = "ollama_cloud"
-JUDGE_OPENAI = "openai"
-JUDGE_PROVIDERS = (JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI)
-
 
 def cancelled_result() -> dict:
     """The result of a call that was cut off because the run was stopped."""
@@ -177,6 +170,15 @@ class Provider(ABC):
                 cannot tell (the default).
         """
         return None
+
+    def get_model_info(self, model: str) -> dict:
+        """Reads what the server tells about a loaded model.
+
+        Returns:
+            dict: Any of quantization (str), size_bytes and n_ctx (the context
+                window the server runs the model with). The default knows none.
+        """
+        return {}
 
     def get_version(self) -> str | None:
         """Returns the version of the runtime behind the provider.

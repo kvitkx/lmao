@@ -23,9 +23,11 @@ UTF-8 text.
 import hashlib
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, replace
 
 from .connection import InvalidConnection, normalize_url
+from .kinds import PROVIDER_KINDS
 from .prompts import (
     GRADE_SCHEMA,
     GRADER_SYSTEM,
@@ -33,7 +35,6 @@ from .prompts import (
     build_answer_prompt,
     build_grading_prompt,
 )
-from .provider import JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI
 from .scoring import thresholds
 from .settings import (
     SCOPE_CANDIDATE,
@@ -50,7 +51,6 @@ X_PREFIX = "x-"
 # A spec may only name variables with this prefix, so it cannot read the
 # environment in general (AWS keys, tokens of other tools).
 SECRET_PREFIX = "LMAO_SECRET_"
-PROVIDER_KINDS = ("ollama", "ollama_cloud", "openai_compat")
 
 MAX_QUESTIONS = 10_000
 MAX_CANDIDATES = 1_000
@@ -773,16 +773,26 @@ def definition_sha256(project: Project) -> str:
 
 # --- from the web UI --------------------------------------------------------
 
-# judge_provider of /api/evaluate -> (provider id, provider kind)
-_JUDGE_PROVIDERS = {
-    JUDGE_OLLAMA: ("local", "ollama"),
-    JUDGE_OLLAMA_CLOUD: ("ollama-cloud", "ollama_cloud"),
-    JUDGE_OPENAI: ("openai", "openai_compat"),
-}
-# provider kind -> judge_provider, the other way round
-_FORM_JUDGES = {kind: name for name, (_, kind) in _JUDGE_PROVIDERS.items()}
-# The form runs every candidate on the local Ollama.
-_LOCAL_KINDS = ("ollama", "ollama_cloud")
+# How a provider of a project file stands against the connected ones.
+ISSUE_BOUND = "bound"
+ISSUE_CONFLICT = "conflict"
+ISSUE_MISSING = "missing"
+
+
+def portable(project: Project) -> Project:
+    """The project without the addresses that mean nothing on another machine.
+
+    A provider that can be connected only once (Ollama, llama.cpp) is known by
+    its kind: where it listens is a fact of the machine, so it is left out. The
+    address of any other provider is part of what it is and stays.
+    """
+    providers = tuple(
+        replace(provider, base_url=None)
+        if PROVIDER_KINDS[provider.kind].single
+        else provider
+        for provider in project.providers
+    )
+    return replace(project, providers=providers)
 
 
 def _object(payload: dict, key: str) -> dict:
@@ -868,50 +878,43 @@ def _question_ids(cases: list) -> list[str]:
 
 def build_project(
     payload: dict,
-    *,
-    ollama_url: str | None = None,
-    openai_url: str | None = None,
+    providers: Mapping[str, Provider],
     execution: Execution | None = None,
 ) -> Project:
     """Turns the validated payload of /api/evaluate into a project.
 
-    The candidates always run on the local Ollama. The generation parameters are
-    written into the project: the registry defaults, then what the form changed
-    (`candidate_params`, `judge_params`), so a resumed run does not depend on
-    what the code says later. `scoring` and `execution` work the same way.
+    The judge and the candidates each name a provider by id. All candidates run
+    on one provider, so the data of a run is comparable. The generation
+    parameters are written into the project: the registry defaults, then what the
+    form changed (`candidate_params`, `judge_params`), so a resumed run does not
+    depend on what the code says later. `scoring` and `execution` work the same
+    way.
 
     Args:
-        payload (dict): judge, candidates, base_rationale, test_cases (each may
-            bring an `id`) and the optional judge_provider, candidate_params,
-            judge_params, scoring and execution.
-        ollama_url (str, optional): The base URL of the local Ollama.
-        openai_url (str, optional): The base URL of the saved connection, for an
-            OpenAI judge. No key: the caller supplies it when the run starts.
+        payload (dict): judge_provider, judge, candidate_provider, candidates,
+            base_rationale, test_cases (each may bring an `id`) and the optional
+            candidate_params, judge_params, scoring and execution.
+        providers (Mapping): The connected providers by id, as project records.
         execution (Execution, optional): The server-level limits; the payload's
             own `execution` wins.
 
     Raises:
-        ProjectError: If a URL, a parameter or a question id is not acceptable
-            or the judge provider is unknown.
+        ProjectError: If a provider is not connected or a parameter or a
+            question id is not acceptable.
     """
-    ollama_url = _base_url(ollama_url, None)
-    judge_kind = payload.get("judge_provider", JUDGE_OLLAMA)
-    if judge_kind not in _JUDGE_PROVIDERS:
-        raise ProjectError(f"unknown judge provider {judge_kind!r}.")
-    judge_provider, provider_kind = _JUDGE_PROVIDERS[judge_kind]
-
-    providers = [Provider("local", "ollama", ollama_url)]
-    if judge_provider != "local":
-        url = _base_url(openai_url, None) if judge_kind == JUDGE_OPENAI else ollama_url
-        if provider_kind == "openai_compat" and url is None:
-            raise ProjectError("the OpenAI judge needs a base URL.")
-        providers.append(Provider(judge_provider, provider_kind, url))
+    judge_provider = payload["judge_provider"]
+    candidate_provider = payload["candidate_provider"]
+    used = {}
+    for provider_id in (candidate_provider, judge_provider):
+        if provider_id not in providers:
+            raise ProjectError(f"unknown provider '{provider_id}'.")
+        used[provider_id] = providers[provider_id]
 
     candidate_params = candidate_params_of(payload)
     candidates = tuple(
         Candidate(
             id=f"c{index}",
-            provider="local",
+            provider=candidate_provider,
             model=model,
             label=model,
             params=dict(candidate_params),
@@ -935,7 +938,7 @@ def build_project(
 
     return Project(
         title="",
-        providers=tuple(providers),
+        providers=tuple(used.values()),
         params={},
         judge=Judge(
             id="judge",
@@ -956,33 +959,55 @@ def _changed(values: dict, defaults: dict) -> dict:
     return {key: value for key, value in values.items() if defaults.get(key) != value}
 
 
-def form_of(project: Project) -> dict:
+def _issue(provider: Provider, known: Mapping[str, Provider]) -> str:
+    """How a provider of a file stands against the connected ones. A file that
+    names no address is bound to the address the registry has; one that names
+    another address never gets the key of the registry."""
+    connected = known.get(provider.id)
+    if connected is None:
+        return ISSUE_MISSING
+    same_address = provider.base_url is None or provider.base_url == connected.base_url
+    if connected.kind == provider.kind and same_address:
+        return ISSUE_BOUND
+    return ISSUE_CONFLICT
+
+
+def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
     """The setup form of a project, in the shape of the /api/evaluate payload.
 
     The inverse of `build_project` for what the form can show: parameters that
     equal the default and default tags are left out, so the form reads as typed.
+    Nothing is registered or contacted: the providers of the file are only
+    compared with the connected ones.
+
+    Args:
+        project (Project): The project.
+        known (Mapping): The connected providers by id, as project records.
 
     Returns:
-        dict: judge, judge_provider, candidates (model names), base_rationale,
-            test_cases (id, tag, question, specific_rationale, reference),
-            candidate_params, judge_params, scoring, execution (retries only) and
-            notes (what the form does not take over).
+        dict: judge_provider, judge, candidate_provider, candidates (model
+            names), base_rationale, test_cases (id, tag, question,
+            specific_rationale, reference), candidate_params, judge_params,
+            scoring, execution (retries only), provider_issues (provider id to
+            `bound`, `conflict` or `missing`) and notes (what the form does not
+            take over).
 
     Raises:
-        ProjectError: If the project uses what the form cannot show: a candidate
-            on another kind of provider, two candidates on one model, different
+        ProjectError: If the project uses what the form cannot show: candidates
+            on more than one provider, two candidates on one model, different
             parameters per candidate, or `backend_options`.
     """
-    judge_kind = project.provider(project.judge.provider).kind
+    runtimes = {candidate.provider for candidate in project.candidates}
+    if len(runtimes) > 1:
+        raise ProjectError(
+            "the candidates run on more than one provider: "
+            "the form supports one runtime."
+        )
+    [candidate_provider] = runtimes
+
     models: list[str] = []
     shared: dict | None = None
     for candidate in project.candidates:
-        kind = project.provider(candidate.provider).kind
-        if kind not in _LOCAL_KINDS:
-            raise ProjectError(
-                f"candidate '{candidate.label}' runs on a {kind} provider: "
-                "the form supports only candidates on Ollama."
-            )
         if candidate.backend_options:
             raise ProjectError(
                 f"candidate '{candidate.label}' has backend_options: "
@@ -1010,9 +1035,17 @@ def form_of(project: Project) -> dict:
             "they come from the settings screen"
         )
 
+    issues = {
+        provider.id: _issue(provider, known)
+        for provider in (
+            project.provider(project.judge.provider),
+            project.provider(candidate_provider),
+        )
+    }
     return {
+        "judge_provider": project.judge.provider,
         "judge": project.judge.model,
-        "judge_provider": _FORM_JUDGES[judge_kind],
+        "candidate_provider": candidate_provider,
         "candidates": models,
         "base_rationale": project.criteria,
         "test_cases": [
@@ -1033,5 +1066,6 @@ def form_of(project: Project) -> dict:
         "execution": (
             {"retries": execution.retries} if execution.retries is not None else {}
         ),
+        "provider_issues": issues,
         "notes": notes,
     }

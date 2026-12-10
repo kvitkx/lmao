@@ -49,3 +49,9 @@ def test_only_these_kinds_can_be_connected_once():
     single = [name for name, kind in PROVIDER_KINDS.items() if kind.single]
 
     assert single == ["ollama", "llama_cpp"]
+
+
+def test_only_runtimes_that_serve_their_own_models_are_verified():
+    verified = [name for name, kind in PROVIDER_KINDS.items() if kind.verify_models]
+
+    assert verified == ["ollama", "llama_cpp"]

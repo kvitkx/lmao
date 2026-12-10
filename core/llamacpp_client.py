@@ -293,6 +293,34 @@ class LlamaCppProvider(OpenAIClient):
                 sizes[entry.get("id")] = size
         return sizes
 
+    def get_model_info(self, model: str) -> dict:
+        """The quantization, the size and the context window of a loaded model.
+
+        The router reports a `meta` only while a model is loaded. `n_ctx` is the
+        window the server runs it with, not the training context.
+        """
+        try:
+            entries = self._get("/models").get("data") or []
+        except Exception as e:
+            print(f"Error reading the model info: {type(e).__name__}")
+            return {}
+        meta = next(
+            (
+                entry.get("meta")
+                for entry in entries
+                if isinstance(entry, dict) and entry.get("id") == model
+            ),
+            None,
+        )
+        if not isinstance(meta, dict):
+            return {}
+        quantization = meta.get("ftype")
+        return {
+            "quantization": quantization if isinstance(quantization, str) else None,
+            "size_bytes": whole_number(meta.get("size")),
+            "n_ctx": whole_number(meta.get("n_ctx")),
+        }
+
     def _props(self) -> dict:
         try:
             return self._get("/props")
