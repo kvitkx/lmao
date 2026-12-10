@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .connection import InvalidConnection, normalize_url
+from .fields import InvalidField, normalize_url
 
 LOOPBACK = "loopback"
 HOST = "host"
@@ -96,24 +96,24 @@ def locate(value: object, source: str = SOURCE_USER) -> Location:
         Location: The normalized URL, its host and what follows from it.
 
     Raises:
-        InvalidConnection: If the URL is not acceptable (see `normalize_url`),
+        InvalidField: If the URL is not acceptable (see `normalize_url`),
             names an unspecified, link-local or metadata address, or has a
             numeric host that a resolver would read differently from a person.
     """
     url = normalize_url(value)
     host = (urlsplit(url).hostname or "").removesuffix(".")
     if not host:
-        raise InvalidConnection("url_invalid")
+        raise InvalidField("url_invalid")
 
     address = _address(host)
     if address is None:
         if _NUMERIC_HOST_RE.fullmatch(host):
-            raise InvalidConnection("url_numeric_host")
+            raise InvalidField("url_numeric_host")
     else:
         if address.is_unspecified:
-            raise InvalidConnection("url_unspecified")
+            raise InvalidField("url_unspecified")
         if address.is_link_local or address == _METADATA_V6:
-            raise InvalidConnection("url_link_local")
+            raise InvalidField("url_link_local")
         host = str(address)
 
     exposure = _exposure(host, address, source)

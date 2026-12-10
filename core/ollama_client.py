@@ -7,7 +7,6 @@ when the client was allowed to send cloud models.
 """
 
 import json
-import os
 import threading
 import time
 from collections.abc import Callable
@@ -20,8 +19,6 @@ from .transport import refuse_redirect
 
 NS_PER_SEC = 1e9
 UNLOAD_TIMEOUT_SEC = 30
-BASE_URL_ENV = "OLLAMA_BASE_URL"
-DEFAULT_BASE_URL = "http://localhost:11434"
 CLOUD_REFUSED = (
     "This model runs in Ollama's cloud and its destination is not confirmed."
 )
@@ -66,17 +63,16 @@ class OllamaClient(Provider):
 
     def __init__(
         self,
-        base_url: str | None = None,
-        allow_cloud: bool = True,
+        base_url: str,
+        allow_cloud: bool = False,
     ):
         """Initializes the OllamaClient.
 
         Args:
-            base_url (str, optional): The base URL of the service. Defaults to
-                the environment variable OLLAMA_BASE_URL, then to localhost.
+            base_url (str): The base URL of the service.
             allow_cloud (bool, optional): See the class attributes.
         """
-        self.base_url = base_url or os.environ.get(BASE_URL_ENV, DEFAULT_BASE_URL)
+        self.base_url = base_url
         self.allow_cloud = allow_cloud
 
     def _refuses(self, model: str) -> bool:

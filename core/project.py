@@ -26,7 +26,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 
-from .connection import InvalidConnection, normalize_url
+from .fields import InvalidField, normalize_url
 from .kinds import PROVIDER_KINDS
 from .prompts import (
     GRADE_SCHEMA,
@@ -327,7 +327,7 @@ def _base_url(value, line) -> str | None:
         return None
     try:
         return normalize_url(value)
-    except InvalidConnection as e:
+    except InvalidField as e:
         raise ProjectError(str(e), line) from None
 
 

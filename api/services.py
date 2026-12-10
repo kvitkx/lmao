@@ -5,6 +5,7 @@ They are created once per app by `create_app` and read from
 and gets its own state.
 """
 
+import logging
 import os
 import threading
 from collections.abc import Callable
@@ -13,14 +14,15 @@ from dataclasses import dataclass
 from flask import current_app
 
 from core.checkpoint import DATA_DIR
-from core.connection import ConnectionStore
 from core.evaluator import EvaluationPipeline
-from core.ollama_client import OllamaClient
+from core.legacy import migrate
 from core.registry import Registry
-from core.server_settings import SettingsStore, effective_ollama_url
+from core.server_settings import SettingsStore
 
 from .run_store import RunStore
 from .tasks import TaskRegistry
+
+_log = logging.getLogger(__name__)
 
 
 def spawn_thread(target: Callable, *args) -> None:
@@ -33,9 +35,7 @@ def spawn_thread(target: Callable, *args) -> None:
 @dataclass
 class Services:
     """Attributes:
-    ollama: The local Ollama (candidates, and the judge unless it is remote).
     pipeline: Runs an evaluation.
-    connection_store: The saved connection to an OpenAI-compatible API (the key).
     settings_store: The server-level settings of the settings screen.
     registry: The live state of the runs.
     runs: The saved runs on disk.
@@ -43,9 +43,7 @@ class Services:
     spawn: Starts a worker, spawn(target, *args). Tests replace it.
     """
 
-    ollama: OllamaClient
     pipeline: EvaluationPipeline
-    connection_store: ConnectionStore
     settings_store: SettingsStore
     registry: TaskRegistry
     runs: RunStore
@@ -55,18 +53,16 @@ class Services:
 
 def build_services() -> Services:
     """The real objects: everything the server stores lives under DATA_DIR."""
-    ollama = OllamaClient()
-    settings_store = SettingsStore(os.path.join(DATA_DIR, "settings.json"))
-    ollama.base_url = effective_ollama_url(settings_store.load()["ollama_base_url"])
+    providers = Registry(DATA_DIR)
+    for note in migrate(providers, DATA_DIR):
+        _log.warning(note)
     pipeline = EvaluationPipeline()
     return Services(
-        ollama=ollama,
         pipeline=pipeline,
-        connection_store=ConnectionStore(os.path.join(DATA_DIR, "connection.json")),
-        settings_store=settings_store,
+        settings_store=SettingsStore(os.path.join(DATA_DIR, "settings.json")),
         registry=TaskRegistry(),
         runs=RunStore(pipeline.history_dir),
-        providers=Registry(DATA_DIR),
+        providers=providers,
     )
 
 
