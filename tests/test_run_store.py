@@ -55,7 +55,7 @@ def test_summary_names_the_run_without_reading_an_answer(runs, make_run):
         "status": "running",
         "progress": {"done": 1, "total": 16},
         "judge_model": "j",
-        "judge_provider": "ollama",
+        "judge_provider": "local",
         "candidates": ["a", "b"],
         "models": 2,
         "questions": 3,

@@ -208,12 +208,20 @@ def test_the_test_of_an_unreachable_ollama_is_a_result_not_an_error(client, serv
     assert (response.get_json()["ok"], response.get_json()["models"]) == (False, 0)
 
 
-def test_a_new_run_gets_the_saved_limits_and_returns_its_question_ids(client, services):
+def test_a_new_run_gets_the_saved_limits_and_returns_its_question_ids(
+    client, services, local
+):
     services.spawn = MagicMock()
     services.settings_store.save(timeout_s=45, workers=2)
-    payload = {"judge": "j", "candidates": ["m"], "test_cases": [{"question": "Q"}]}
+    payload = {
+        "judge_provider": "local",
+        "judge": "j",
+        "candidate_provider": "local",
+        "candidates": ["m"],
+        "test_cases": [{"question": "Q"}],
+    }
 
-    with patch.object(services.ollama, "get_models", return_value=["j", "m"]):
+    with patch("core.ollama_client.OllamaClient.get_models", return_value=["j", "m"]):
         response = client.post("/api/evaluate", json=payload)
 
     assert response.status_code == 202

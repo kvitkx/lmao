@@ -724,7 +724,7 @@ export function runSlice() {
             }
             return {
                 judge: data.judge_model,
-                cloud: data.judge_provider !== "ollama",
+                cloud: data.mode === "cloud",
                 candidates: data.candidates,
                 questions: data.questions_results.map((q) => q.id),
             };

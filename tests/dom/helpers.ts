@@ -228,7 +228,7 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         results: candidates.map((model, i) => answerEntry(model, 95 - 20 * i, i)),
     };
     return {
-        schema_version: 6,
+        schema_version: 7,
         task_id: taskId,
         judge_model: JUDGE,
         judge_provider: "ollama",
@@ -236,6 +236,7 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         judge_is_candidate: false,
         status: "completed",
         error: null,
+        error_kind: null,
         progress: { done: total, total },
         candidates,
         base_rationale: "",
@@ -243,9 +244,13 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         finished_at: "2026-01-01T12:00:30",
         run: {
             started_at: "2026-01-01T12:00:00",
+            warnings: [],
+            models: [],
             lmao_version: "3.2.0",
             providers: [
-                { id: "local", kind: "ollama", runtime: { name: "ollama", version: "0.0.0-test" } },
+                { id: "local", kind: "ollama",
+                exposure: "loopback",
+                can_unload: true, runtime: { name: "ollama", version: "0.0.0-test" } },
             ],
         },
         settings: {

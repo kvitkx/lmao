@@ -7,17 +7,25 @@ import os
 import pytest
 
 from api import create_app
-from core.project import build_project
+from core.project import Provider, build_project
 from core.store import Store
+
+PROVIDERS = {
+    "local": Provider("local", "ollama", "http://localhost:11434"),
+    "remote": Provider("remote", "openai_compat", "https://api.example.com/v1"),
+}
 
 
 @pytest.fixture(autouse=True)
 def isolated_state(tmp_path, monkeypatch):
-    """Runs every test in an empty working directory.
+    """Runs every test in an empty working directory, with no provider that the
+    environment would supply.
 
     The app and the pipeline read and write the relative ``data/`` folder.
     """
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("LLAMACPP_BASE_URL", raising=False)
 
 
 @pytest.fixture
@@ -47,6 +55,21 @@ def registry(services):
 
 
 @pytest.fixture
+def local(services):
+    """The Ollama of the tests, connected: a run can name it."""
+    services.providers.add("local", "ollama", "http://localhost:11434")
+
+
+@pytest.fixture
+def remote(services):
+    """An OpenAI-compatible API with a key, connected and confirmed."""
+    services.providers.add(
+        "remote", "openai_compat", "https://api.example.com/v1", key="sk-secret-1234"
+    )
+    services.providers.confirm("remote")
+
+
+@pytest.fixture
 def client(app):
     """A test client for the app."""
     return app.test_client()
@@ -71,7 +94,7 @@ def make_run():
         models=("m",),
         questions=1,
         tag=None,
-        judge_provider="ollama",
+        judge_provider="local",
         status=None,
     ):
         cases = [{"question": f"Q{i}"} for i in range(1, questions + 1)]
@@ -79,18 +102,19 @@ def make_run():
             cases[0]["tag"] = tag
         project = build_project(
             {
-                "judge": judge,
-                "candidates": list(models),
                 "judge_provider": judge_provider,
+                "judge": judge,
+                "candidate_provider": "local",
+                "candidates": list(models),
                 "test_cases": cases,
             },
-            openai_url="https://api.example.com/v1",
+            PROVIDERS,
         )
         store = Store.create(
             os.path.join(history, task_id),
             project,
             run_id=task_id,
-            mode="local" if judge_provider == "ollama" else "cloud",
+            mode="local" if judge_provider == "local" else "cloud",
             durable=False,
         )
         if status:

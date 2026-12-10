@@ -1,4 +1,4 @@
-// Shape of /api/results/<id> (schema_version 6): the snapshot of a run store.
+// Shape of /api/results/<id> (schema_version 7): the snapshot of a run store.
 // Written by core/store.py (Store.snapshot), read by frontend/report.ts.
 // Keep it in step with FORMAT_VERSION in core/store.py.
 
@@ -13,8 +13,9 @@ export type Status = "ok" | "truncated" | "generation_error" | "judge_error";
 export type ReferenceSource = "generated" | "provided" | "none";
 export type Mode = "local" | "cloud";
 export type RunStatus = "running" | "completed" | "stopped" | "error";
-export type JudgeProvider = "ollama" | "ollama_cloud" | "openai";
-export type ProviderKind = "ollama" | "ollama_cloud" | "openai_compat";
+export type ProviderKind = "ollama" | "llama_cpp" | "openai_compat";
+export type Exposure = "loopback" | "host" | "network";
+export type ErrorKind = "unload_failed";
 export type Confidence = "high" | "low";
 export type RecommendationRule =
     | "fastest_above_threshold"
@@ -134,15 +135,35 @@ export interface ProviderInfo {
     id: string;
     /** What the project declares. */
     kind: ProviderKind;
+    /** Where the provider was reachable; null when the run did not record it. */
+    exposure: Exposure | null;
+    /** The kind can free the memory of a model on request. */
+    can_unload: boolean;
     /** What the run found out: the engine and its server version. */
     runtime: { name: string | null; version: string | null };
+}
+
+/** What is known about a model that took part: only what the server told. */
+export interface ModelInfo {
+    provider: string;
+    model: string;
+    digest: string | null;
+    quantization: string | null;
+    size_bytes: number | null;
+    memory_bytes: number | null;
+    vram_bytes: number | null;
+    /** The context window the server ran the model with. */
+    n_ctx: number | null;
 }
 
 /** How a run was made. */
 export interface RunInfo {
     started_at: string;
     lmao_version: string | null;
+    /** What was wrong with the way the servers were set up; the run went on. */
+    warnings: string[];
     providers: ProviderInfo[];
+    models: ModelInfo[];
 }
 
 /** The parameters the calls were made with, resolved from the project. */
@@ -154,16 +175,17 @@ export interface Settings {
 
 /** The snapshot of a run store. */
 export interface Results {
-    schema_version: 6;
+    schema_version: 7;
     task_id: string;
     judge_model: string;
-    /** Where the judge ran. `mode` is "cloud" for every value but "ollama". */
-    judge_provider: JudgeProvider;
+    /** The id of the provider that served the judge. */
+    judge_provider: string;
     mode: Mode;
     judge_is_candidate: boolean;
     /** "running" in a saved run means the server died mid-run: treat it as stopped. */
     status: RunStatus;
     error: string | null;
+    error_kind: ErrorKind | null;
     progress: { done: number; total: number };
     /** The labels of the candidates. */
     candidates: string[];

@@ -18,8 +18,8 @@ import pytest
 
 from api import evaluation
 from api.validation import sanitize_tag
+from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
-from core.project import build_project
 from core.prompts import GRADE_SCHEMA
 from core.provider import ProviderResolver
 from core.store import KIND_ANSWER, CallRecord
@@ -41,7 +41,9 @@ def _parse_sse(response):
 
 def _payload(**overrides):
     payload = {
+        "judge_provider": "local",
         "judge": "j",
+        "candidate_provider": "local",
         "candidates": ["m"],
         "test_cases": [{"tag": "My Tag!", "question": "Q"}],
     }
@@ -50,8 +52,8 @@ def _payload(**overrides):
 
 
 @pytest.fixture
-def installed_models(services):
-    with patch.object(services.ollama, "get_models", return_value=["j", "m"]):
+def installed_models(local):
+    with patch.object(OllamaClient, "get_models", return_value=["j", "m"]):
         yield
 
 
@@ -139,7 +141,13 @@ def test_run_task_runs_the_pipeline(services):
         evaluation.run_task(services, "t", "project", "provider")
 
     run_evaluation.assert_called_once_with(
-        "t", "project", services.registry.publish, "provider", cancel=None
+        "t",
+        "project",
+        services.registry.publish,
+        "provider",
+        cancel=None,
+        mode=None,
+        exposures=None,
     )
 
 
@@ -164,25 +172,6 @@ def test_run_task_reports_a_crash_to_the_stream(services, registry):
     assert event["type"] == "error"
     assert event["message"] == "Evaluation failed: RuntimeError."
     assert registry.get("t").status == "error"
-
-
-# --- /api/models ------------------------------------------------------------
-
-
-def test_models_endpoint_returns_installed_models(client, services):
-    with patch.object(services.ollama, "get_models", return_value=["a:1b", "b:2b"]):
-        response = client.get("/api/models")
-
-    assert response.status_code == 200
-    assert response.get_json() == {"models": ["a:1b", "b:2b"]}
-
-
-def test_models_endpoint_returns_empty_list_when_ollama_is_down(client, services):
-    with patch.object(services.ollama, "get_models", return_value=[]):
-        response = client.get("/api/models")
-
-    assert response.status_code == 200
-    assert response.get_json() == {"models": []}
 
 
 # --- /api/evaluate ----------------------------------------------------------
@@ -224,8 +213,9 @@ def test_evaluate_rejects_non_json_request(client):
         {"test_cases": [{"question": "Q", "tag": 5}]},
         {"test_cases": [{"question": "Q", "reference": None}]},
         {"base_rationale": 5},
-        {"judge_provider": "yes"},
         {"judge_provider": 5},
+        {"judge_provider": "Bad Id"},
+        {"candidate_provider": None},
     ],
 )
 def test_evaluate_rejects_invalid_payload(client, registry, overrides):
@@ -236,8 +226,16 @@ def test_evaluate_rejects_invalid_payload(client, registry, overrides):
     assert registry.ids() == []
 
 
-def test_evaluate_rejects_models_that_are_not_installed(client, services, registry):
-    with patch.object(services.ollama, "get_models", return_value=["j"]):
+def test_evaluate_rejects_a_provider_that_is_not_connected(client, registry):
+    response = client.post("/api/evaluate", json=_payload())
+
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "unknown provider 'local'."}
+    assert registry.ids() == []
+
+
+def test_evaluate_rejects_models_that_are_not_installed(client, local, registry):
+    with patch.object(OllamaClient, "get_models", return_value=["j"]):
         response = client.post("/api/evaluate", json=_payload())
 
     assert response.status_code == 400
@@ -248,9 +246,7 @@ def test_evaluate_rejects_models_that_are_not_installed(client, services, regist
 def test_evaluate_starts_background_task(
     client, services, registry, installed_models, spawn
 ):
-    payload = _payload()
-
-    response = client.post("/api/evaluate", json=payload)
+    response = client.post("/api/evaluate", json=_payload())
 
     assert response.status_code == 202
     body = response.get_json()
@@ -260,74 +256,55 @@ def test_evaluate_starts_background_task(
     task = registry.get(task_id)
     assert task.status == "started"
     assert task.events[0]["type"] == "info"
-    spawn.assert_called_once_with(
-        evaluation.run_task,
-        services,
-        task_id,
-        build_project(payload, ollama_url=services.ollama.base_url),
-        ProviderResolver({"local": services.ollama}),
-    )
+    args = spawn.call_args.args
+    assert args[:3] == (evaluation.run_task, services, task_id)
+    project, providers, mode, exposures = args[3:]
+    assert (project.judge.provider, project.judge.model) == ("local", "j")
+    assert [(c.provider, c.model) for c in project.candidates] == [("local", "m")]
+    assert project.provider("local").base_url == "http://localhost:11434"
+    assert isinstance(providers, ProviderResolver)
+    assert providers.ids == ("local",)
+    assert isinstance(providers.get("local"), OllamaClient)
+    assert (mode, exposures) == ("local", {"local": "loopback"})
 
 
-def test_evaluate_accepts_the_ollama_cloud_judge(
-    client, services, installed_models, spawn
+def test_evaluate_lets_the_judge_live_on_another_provider(
+    client, installed_models, remote, spawn
 ):
-    response = client.post(
-        "/api/evaluate", json=_payload(judge_provider="ollama_cloud")
-    )
+    payload = _payload(judge="gpt-4.1-mini", judge_provider="remote")
+
+    response = client.post("/api/evaluate", json=payload)
 
     assert response.status_code == 202
-    assert spawn.call_args.args[4].get("ollama-cloud") is services.ollama
+    project, providers, mode, exposures = spawn.call_args.args[3:]
+    assert (project.judge.provider, project.judge.model) == ("remote", "gpt-4.1-mini")
+    assert project.provider("remote").kind == "openai_compat"
+    assert providers.get("local").base_url == "http://localhost:11434"
+    judge = providers.get("remote")
+    assert isinstance(judge, OpenAIClient)
+    assert judge.api_key == "sk-secret-1234"
+    assert mode == "cloud"
+    assert exposures == {"local": "loopback", "remote": "network"}
 
 
-def _save_connection(services, **overrides):
-    fields = {
-        "base_url": "https://api.example.com/v1",
-        "api_key": "sk-secret-1234",
-        "model": "gpt-4.1-mini",
-    }
-    fields.update(overrides)
-    return services.connection_store.save(**fields)
-
-
-def test_evaluate_gives_an_openai_judge_its_saved_connection(client, services, spawn):
-    _save_connection(services)
-    payload = _payload(judge="gpt-4.1-mini", judge_provider="openai")
-
-    with patch.object(services.ollama, "get_models", return_value=["m"]):
-        response = client.post("/api/evaluate", json=payload)
-
-    assert response.status_code == 202
-    task_id, project, providers = spawn.call_args.args[2:]
-    assert task_id == response.get_json()["task_id"]
-    assert (project.judge.provider, project.judge.model) == ("openai", "gpt-4.1-mini")
-    assert project.provider("openai").kind == "openai_compat"
-    assert project.provider("openai").base_url == "https://api.example.com/v1"
-    assert project.provider("openai").auth_env is None
-    assert providers.get("local") is services.ollama
-    judge_provider = providers.get("openai")
-    assert isinstance(judge_provider, OpenAIClient)
-    assert judge_provider.base_url == "https://api.example.com/v1"
-    assert judge_provider.api_key == "sk-secret-1234"
-
-
-def test_evaluate_rejects_an_openai_judge_without_a_connection(
-    client, registry, installed_models
+def test_evaluate_waits_for_the_confirmation_of_a_network_provider(
+    client, services, registry, installed_models, spawn
 ):
-    response = client.post("/api/evaluate", json=_payload(judge_provider="openai"))
+    services.providers.add("remote", "openai_compat", "https://api.example.com/v1")
 
-    assert response.status_code == 400
-    assert response.get_json() == {
-        "error": "The OpenAI judge needs a saved connection."
-    }
+    response = client.post("/api/evaluate", json=_payload(judge_provider="remote"))
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "confirmation_required"
     assert registry.ids() == []
+    spawn.assert_not_called()
 
 
-def test_evaluate_still_checks_the_candidates_of_an_openai_judge(client, services):
-    _save_connection(services)
-
-    with patch.object(services.ollama, "get_models", return_value=[]):
-        response = client.post("/api/evaluate", json=_payload(judge_provider="openai"))
+def test_evaluate_still_checks_the_candidates_of_a_judge_on_an_api(
+    client, local, remote
+):
+    with patch.object(OllamaClient, "get_models", return_value=[]):
+        response = client.post("/api/evaluate", json=_payload(judge_provider="remote"))
 
     assert response.status_code == 400
     assert response.get_json() == {"error": "Models are not installed: m."}
@@ -344,220 +321,6 @@ def test_evaluate_uses_default_tag_when_none_is_usable(
 
     assert response.status_code == 202
     assert re.fullmatch(r"run_run_\d{8}_\d{6}", response.get_json()["task_id"])
-
-
-# --- /api/connection --------------------------------------------------------
-
-
-def test_connection_is_empty_by_default(client):
-    response = client.get("/api/connection")
-
-    assert response.status_code == 200
-    assert response.get_json() == {"connection": None}
-
-
-def test_put_connection_saves_it_and_never_returns_the_key(client, services):
-    body = {
-        "base_url": "https://api.example.com/v1/",
-        "api_key": "sk-secret-1234",
-        "model": "gpt-4.1-mini",
-    }
-
-    put = client.put("/api/connection", json=body)
-    get = client.get("/api/connection")
-
-    expected = {
-        "connection": {
-            "base_url": "https://api.example.com/v1",
-            "model": "gpt-4.1-mini",
-            "price_in": None,
-            "price_out": None,
-            "key_last4": "1234",
-        }
-    }
-    assert put.status_code == 200
-    assert put.get_json() == expected
-    assert get.get_json() == expected
-    assert b"sk-secret" not in put.data
-    assert b"sk-secret" not in get.data
-    assert services.connection_store.load()["api_key"] == "sk-secret-1234"
-
-
-def test_put_connection_without_a_key_keeps_the_saved_one(client, services):
-    _save_connection(services)
-
-    response = client.put(
-        "/api/connection",
-        json={"base_url": "https://api.example.com/v1", "model": "other"},
-    )
-
-    assert response.status_code == 200
-    saved = services.connection_store.load()
-    assert (saved["api_key"], saved["model"]) == ("sk-secret-1234", "other")
-
-
-def test_put_connection_with_a_new_url_needs_the_key_again(client, services):
-    _save_connection(services)
-
-    response = client.put(
-        "/api/connection", json={"base_url": "https://evil.example.com/v1"}
-    )
-
-    assert response.status_code == 400
-    assert "again" in response.get_json()["error"]
-    saved = services.connection_store.load()
-    assert saved["base_url"] == "https://api.example.com/v1"
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        {},
-        {"base_url": "ftp://api.example.com", "api_key": "sk-secret-1234"},
-        {"base_url": "https://api.example.com/v1"},
-        {"base_url": "https://api.example.com/v1", "api_key": 5},
-    ],
-)
-def test_put_connection_rejects_invalid_fields(client, services, body):
-    response = client.put("/api/connection", json=body)
-
-    assert response.status_code == 400
-    assert response.get_json()["error"]
-    assert services.connection_store.load() is None
-
-
-def test_put_connection_rejects_a_non_object_and_non_json(client):
-    array = client.put("/api/connection", json=[1])
-    text = client.put("/api/connection", data="not json")
-
-    assert array.status_code == 400
-    assert array.get_json() == {"error": "Invalid JSON payload"}
-    assert text.status_code == 415
-
-
-def test_delete_connection_removes_it(client, services):
-    _save_connection(services)
-
-    first = client.delete("/api/connection")
-    second = client.delete("/api/connection")
-
-    assert first.status_code == second.status_code == 200
-    assert first.get_json() == {"connection": None}
-    assert services.connection_store.load() is None
-
-
-def test_the_connection_and_the_history_share_one_directory(services):
-    connection_dir = Path(services.connection_store.path).parent
-
-    assert connection_dir == Path(services.pipeline.history_dir).parent
-
-
-def test_put_connection_returns_the_text_of_the_error(client):
-    response = client.put(
-        "/api/connection",
-        json={"base_url": "ftp://api.example.com", "api_key": "sk-secret-1234"},
-    )
-
-    assert response.status_code == 400
-    assert response.get_json() == {
-        "error": "Field 'base_url' must start with http:// or https://."
-    }
-
-
-def test_put_connection_saves_the_prices(client):
-    body = {
-        "base_url": "https://api.example.com/v1",
-        "api_key": "sk-secret-1234",
-        "price_in": 0.4,
-        "price_out": 1.6,
-    }
-
-    response = client.put("/api/connection", json=body)
-
-    assert response.status_code == 200
-    connection = response.get_json()["connection"]
-    assert (connection["price_in"], connection["price_out"]) == (0.4, 1.6)
-    assert client.get("/api/connection").get_json()["connection"] == connection
-
-
-@pytest.mark.parametrize(
-    "prices",
-    [
-        {"price_in": 1},
-        {"price_in": -1, "price_out": 1},
-        {"price_in": "1", "price_out": 1},
-    ],
-)
-def test_put_connection_rejects_bad_prices(client, services, prices):
-    body = {
-        "base_url": "https://api.example.com/v1",
-        "api_key": "sk-secret-1234",
-        **prices,
-    }
-
-    response = client.put("/api/connection", json=body)
-
-    assert response.status_code == 400
-    assert response.get_json()["error"]
-    assert services.connection_store.load() is None
-
-
-# --- /api/connection/test ---------------------------------------------------
-
-PREFLIGHT_REPORT = {"ok": True, "checks": []}
-
-
-def test_connection_test_needs_a_saved_connection(client):
-    response = client.post("/api/connection/test")
-
-    assert response.status_code == 400
-    assert response.get_json() == {"error": "There is no saved connection to test."}
-
-
-def test_connection_test_needs_a_model(client, services):
-    _save_connection(services, model="")
-
-    response = client.post("/api/connection/test")
-
-    assert response.status_code == 400
-    assert response.get_json() == {"error": "Choose a model to test."}
-
-
-def test_connection_test_runs_the_preflight_on_the_saved_connection(client, services):
-    _save_connection(services)
-
-    with patch(
-        "api.connection.run_preflight", return_value=PREFLIGHT_REPORT
-    ) as preflight:
-        response = client.post("/api/connection/test")
-
-    assert response.status_code == 200
-    assert response.get_json() == PREFLIGHT_REPORT
-    provider, model = preflight.call_args.args
-    assert isinstance(provider, OpenAIClient)
-    assert provider.base_url == "https://api.example.com/v1"
-    assert provider.api_key == "sk-secret-1234"
-    assert model == "gpt-4.1-mini"
-
-
-def test_connection_test_takes_the_model_from_the_request(client, services):
-    _save_connection(services)
-
-    with patch(
-        "api.connection.run_preflight", return_value=PREFLIGHT_REPORT
-    ) as preflight:
-        client.post("/api/connection/test", json={"model": " other "})
-
-    assert preflight.call_args.args[1] == "other"
-
-
-@pytest.mark.parametrize("body", [[1], {"model": 5}])
-def test_connection_test_rejects_a_bad_body(client, services, body):
-    _save_connection(services)
-
-    response = client.post("/api/connection/test", json=body)
-
-    assert response.status_code == 400
 
 
 # --- /api/budget ------------------------------------------------------------
@@ -586,7 +349,7 @@ def test_budget_rejects_an_empty_payload(client):
     assert response.get_json() == {"error": "Invalid JSON payload"}
 
 
-def test_budget_counts_calls_and_tokens_for_a_local_judge(client):
+def test_budget_counts_calls_and_tokens_for_a_local_judge(client, local):
     response = client.post("/api/budget", json=_payload())
 
     assert response.status_code == 200
@@ -602,27 +365,27 @@ def test_budget_counts_calls_and_tokens_for_a_local_judge(client):
     assert body["cost"] is None
 
 
-def test_budget_prices_an_openai_judge_from_the_saved_connection(client, services):
-    _save_connection(services, price_in=2.0, price_out=8.0)
+def test_budget_prices_a_judge_from_the_prices_of_its_provider(
+    client, services, local, remote
+):
+    services.providers.update("remote", {"price_in": 2.0, "price_out": 8.0})
 
-    body = client.post("/api/budget", json=_payload(judge_provider="openai")).get_json()
+    body = client.post("/api/budget", json=_payload(judge_provider="remote")).get_json()
 
     assert body["leaves_machine"] is True
     assert 0 < body["cost"]["low"] <= body["cost"]["high"]
 
 
-def test_budget_has_no_cost_without_saved_prices(client, services):
-    _save_connection(services)
-
-    body = client.post("/api/budget", json=_payload(judge_provider="openai")).get_json()
+def test_budget_has_no_cost_without_prices(client, local, remote):
+    body = client.post("/api/budget", json=_payload(judge_provider="remote")).get_json()
 
     assert body["leaves_machine"] is True
     assert body["cost"] is None
 
 
-def test_budget_has_no_cost_for_the_ollama_cloud_judge(client):
+def test_budget_of_a_cloud_model_leaves_the_machine(client, local):
     body = client.post(
-        "/api/budget", json=_payload(judge_provider="ollama_cloud")
+        "/api/budget", json=_payload(judge="gpt-oss:120b-cloud")
     ).get_json()
 
     assert body["leaves_machine"] is True
@@ -1014,13 +777,11 @@ def test_resume_starts_a_thread_with_the_saved_run(
     assert task.status == "started"
     assert [event["type"] for event in task.events] == ["info", "reference_done"]
     assert not task.cancel.is_set()
-    spawn.assert_called_once_with(
-        evaluation.run_task,
-        services,
-        RESUME_ID,
-        None,
-        ProviderResolver({"local": services.ollama}),
-    )
+    args = spawn.call_args.args
+    assert args[:4] == (evaluation.run_task, services, RESUME_ID, None)
+    assert isinstance(args[4], ProviderResolver)
+    assert args[4].ids == ("local",)
+    assert len(args) == 5
 
 
 @pytest.mark.parametrize("status", ["stopped", "error", "running"])
@@ -1067,11 +828,11 @@ def test_resume_rejects_unknown_and_unsafe_ids(client):
 
 
 def test_resume_checks_that_the_models_are_still_installed(
-    client, services, registry, make_run
+    client, local, registry, make_run
 ):
     _save_partial(make_run)
 
-    with patch.object(services.ollama, "get_models", return_value=["j"]):
+    with patch.object(OllamaClient, "get_models", return_value=["j"]):
         response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
 
     assert response.status_code == 400
@@ -1079,15 +840,29 @@ def test_resume_checks_that_the_models_are_still_installed(
     assert registry.get(RESUME_ID) is None
 
 
-def test_resume_of_an_openai_judge_needs_the_saved_connection(client, make_run):
-    _save_partial(make_run, judge_provider="openai")
+def test_resume_is_refused_when_a_provider_is_no_longer_connected(
+    client, registry, make_run
+):
+    _save_partial(make_run)
 
     response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
 
-    assert response.status_code == 400
-    assert response.get_json() == {
-        "error": "The OpenAI judge needs a saved connection."
-    }
+    assert response.status_code == 409
+    assert "not connected" in response.get_json()["error"]
+    assert registry.get(RESUME_ID) is None
+
+
+def test_resume_is_refused_when_a_provider_points_elsewhere(
+    client, services, registry, installed_models, make_run
+):
+    _save_partial(make_run)
+    services.providers.update("local", {"base_url": "http://localhost:11500"})
+
+    response = client.post(f"/api/evaluate/{RESUME_ID}/resume")
+
+    assert response.status_code == 409
+    assert "points elsewhere" in response.get_json()["error"]
+    assert registry.get(RESUME_ID) is None
 
 
 def test_history_marks_a_dead_run_as_stopped_and_hides_a_live_one(
@@ -1109,7 +884,7 @@ def test_history_marks_a_dead_run_as_stopped_and_hides_a_live_one(
 # --- /api/preview -----------------------------------------------------------
 
 
-def test_preview_shows_a_local_grading_call_with_placeholders(client):
+def test_preview_shows_a_local_grading_call_with_placeholders(client, local):
     response = client.post("/api/preview", json=_payload(base_rationale="Be strict."))
 
     assert response.status_code == 200
@@ -1126,9 +901,8 @@ def test_preview_shows_a_local_grading_call_with_placeholders(client):
     assert body["curl"].startswith("curl -X POST ")
 
 
-def test_preview_of_an_openai_judge_hides_the_key(client, services):
-    _save_connection(services)
-    payload = _payload(judge="gpt-4.1-mini", judge_provider="openai")
+def test_preview_of_a_judge_on_an_api_hides_the_key(client, remote):
+    payload = _payload(judge="gpt-4.1-mini", judge_provider="remote")
 
     response = client.post("/api/preview", json=payload)
 
@@ -1142,8 +916,17 @@ def test_preview_of_an_openai_judge_hides_the_key(client, services):
     assert body["leaves_machine"] is True
 
 
-def test_preview_of_an_openai_judge_needs_the_saved_connection(client):
-    response = client.post("/api/preview", json=_payload(judge_provider="openai"))
+def test_preview_waits_for_the_confirmation_of_a_network_provider(client, services):
+    services.providers.add("remote", "openai_compat", "https://api.example.com/v1")
+
+    response = client.post("/api/preview", json=_payload(judge_provider="remote"))
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "confirmation_required"
+
+
+def test_preview_of_a_provider_that_is_not_connected_is_a_client_error(client):
+    response = client.post("/api/preview", json=_payload(judge_provider="remote"))
 
     assert response.status_code == 400
 
@@ -1395,7 +1178,7 @@ def test_the_tokens_of_a_finished_answer_are_dropped_but_the_slots_stay(registry
 
 @pytest.mark.parametrize(
     "path",
-    ["/", "/health", "/api/models", "/static/favicon.svg", "/api/connection"],
+    ["/", "/health", "/api/providers", "/static/favicon.svg", "/api/settings"],
 )
 def test_foreign_host_is_rejected_with_403_json(client, path):
     response = client.get(path, headers={"Host": "evil.example:5000"})
@@ -1437,37 +1220,30 @@ def test_cancel_with_matching_origin_is_accepted(client, registry):
     assert task.cancel.is_set()
 
 
-def test_put_connection_with_foreign_origin_leaves_saved_connection_unchanged(
-    client, services
+def test_changing_a_provider_with_a_foreign_origin_leaves_it_unchanged(
+    client, services, remote
 ):
-    _save_connection(services)
-
-    response = client.put(
-        "/api/connection",
-        json={"base_url": "https://attacker.example/v1", "api_key": "sk-new"},
+    response = client.patch(
+        "/api/providers/remote",
+        json={"base_url": "https://attacker.example/v1"},
         headers={"Origin": "http://evil.example"},
     )
 
     assert response.status_code == 403
     assert "evil.example" not in response.get_json()["error"]
-    saved = services.connection_store.load()
-    assert saved["base_url"] == "https://api.example.com/v1"
-    assert saved["api_key"] == "sk-secret-1234"
+    assert services.providers.get("remote").base_url == "https://api.example.com/v1"
 
 
-def test_delete_connection_with_foreign_origin_leaves_saved_connection_unchanged(
-    client, services
+def test_disconnecting_a_provider_with_a_foreign_origin_leaves_it_connected(
+    client, services, remote
 ):
-    _save_connection(services)
-
     response = client.delete(
-        "/api/connection",
-        headers={"Origin": "http://evil.example"},
+        "/api/providers/remote", headers={"Origin": "http://evil.example"}
     )
 
     assert response.status_code == 403
     assert "evil.example" not in response.get_json()["error"]
-    assert services.connection_store.load() is not None
+    assert services.providers.get("remote").id == "remote"
 
 
 def test_allowed_hosts_env_permits_configured_host(monkeypatch):

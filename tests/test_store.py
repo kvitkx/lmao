@@ -19,7 +19,6 @@ from core.store import (
     CallRecord,
     Store,
     StoreError,
-    judge_provider_name,
     total_steps,
 )
 
@@ -193,7 +192,7 @@ def test_a_run_of_another_format_is_refused(tmp_path):
         Store.open(str(tmp_path / "run"))
 
 
-def test_format_6_creates_hosts_and_resets_tables(tmp_path):
+def test_format_7_creates_hosts_and_resets_tables(tmp_path):
     store = _create(tmp_path / "run")
     store.close()
     database = sqlite3.connect(tmp_path / "run" / DB_NAME)
@@ -336,11 +335,11 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
 
     data = store.snapshot()
 
-    assert data["schema_version"] == 6
+    assert data["schema_version"] == 7
     assert data["task_id"] == RUN_ID
     assert (data["judge_model"], data["judge_provider"], data["mode"]) == (
         "j",
-        "ollama",
+        "local",
         "local",
     )
     assert data["judge_is_candidate"] is False
@@ -352,6 +351,8 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
         {
             "id": "local",
             "kind": "ollama",
+            "exposure": None,
+            "can_unload": True,
             "runtime": {"name": "ollama", "version": "0.21.0"},
         }
     ]
@@ -590,10 +591,6 @@ def test_footprints_name_every_candidate(store):
     }
 
 
-def test_the_judge_provider_is_named_as_the_ui_names_it(store):
-    assert judge_provider_name(store.project) == "ollama"
-
-
 def test_pending_readers_reflect_partial_regenerated_and_error_rows(tmp_path):
     store = _create(tmp_path / "run", _project(questions=2, candidates=("a", "b")))
     store.add_reference("q1", "Four.", "generated")
@@ -722,3 +719,52 @@ def test_paged_pending_grades_sees_every_row_once_while_writing(tmp_path, monkey
     assert len(seen) == len(set(seen)) == 10
     assert set(seen) == set(expected)
     store.close()
+
+
+def test_a_provider_records_where_it_is_and_whether_it_can_unload(tmp_path):
+    store = _create(tmp_path / "run", exposures={"local": "host"})
+
+    [provider] = store.snapshot()["run"]["providers"]
+
+    assert (provider["exposure"], provider["can_unload"]) == ("host", True)
+    store.close()
+
+
+def test_the_warnings_of_the_servers_are_kept_and_replaced(store):
+    assert store.snapshot()["run"]["warnings"] == []
+
+    store.set_warnings(["local: a", "local: b"])
+    assert store.snapshot()["run"]["warnings"] == ["local: a", "local: b"]
+
+    store.set_warnings([])
+    assert store.snapshot()["run"]["warnings"] == []
+
+
+def test_a_failed_run_says_why_and_a_resumed_one_forgets_it(store):
+    store.set_status("error", error="boom", error_kind="unload_failed")
+    assert store.snapshot()["error_kind"] == "unload_failed"
+
+    store.set_status("running")
+    assert store.snapshot()["error_kind"] is None
+    with pytest.raises(sqlite3.IntegrityError):
+        store.set_status("error", error="x", error_kind="nope")
+
+
+def test_what_the_server_tells_about_a_model_is_kept_in_the_run(store):
+    store.upsert_model(
+        "local", "a", quantization="Q4_K - Medium", size_bytes=5, n_ctx=2048
+    )
+    store.upsert_model("local", "a", n_ctx=None)  # None keeps what is known
+
+    [model] = store.snapshot()["run"]["models"]
+
+    assert model == {
+        "provider": "local",
+        "model": "a",
+        "digest": None,
+        "quantization": "Q4_K - Medium",
+        "size_bytes": 5,
+        "memory_bytes": None,
+        "vram_bytes": None,
+        "n_ctx": 2048,
+    }

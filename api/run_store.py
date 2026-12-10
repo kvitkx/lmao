@@ -9,7 +9,7 @@ import re
 import shutil
 
 from core.jsonfile import read_json, write_json
-from core.store import Store, StoreError, judge_provider_name
+from core.store import Store, StoreError
 
 from .errors import ApiError
 
@@ -92,7 +92,7 @@ class RunStore:
                     "total": state["total_steps"],
                 },
                 "judge_model": project.judge.model,
-                "judge_provider": judge_provider_name(project),
+                "judge_provider": project.judge.provider,
                 "candidates": [c.model for c in project.candidates],
                 "models": len(project.candidates),
                 "questions": len(project.questions),

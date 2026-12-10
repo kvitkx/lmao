@@ -43,6 +43,8 @@ class Kind:
         single (bool): At most one provider of this kind can be connected.
         names_cloud (bool): A model named `...-cloud` or `...:cloud` runs in a
             cloud behind this provider, whatever the provider's own address is.
+        verify_models (bool): The models are files on the machine of the server,
+            so the list of the server says which ones a run can use.
     """
 
     name: str
@@ -53,6 +55,7 @@ class Kind:
     lane: str | None = None
     single: bool = False
     names_cloud: bool = False
+    verify_models: bool = False
 
 
 class Placement(NamedTuple):
@@ -79,6 +82,7 @@ PROVIDER_KINDS = {
             lane=EXCLUSIVE,
             single=True,
             names_cloud=True,
+            verify_models=True,
         ),
         # /models reports the size of a loaded model but not its memory.
         Kind(
@@ -89,6 +93,7 @@ PROVIDER_KINDS = {
             can_meter=False,
             lane=EXCLUSIVE,
             single=True,
+            verify_models=True,
         ),
         Kind(
             "openai_compat",
