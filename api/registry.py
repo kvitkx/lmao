@@ -4,7 +4,13 @@ from flask import Blueprint, jsonify, request
 
 from core.kinds import PROVIDER_KINDS, is_cloud_model, placement
 from core.locality import NETWORK, locate
-from core.preflight import check_models, run_candidate_preflight, run_preflight
+from core.preflight import (
+    STATE_DONE,
+    check_models,
+    run_candidate_preflight,
+    run_preflight,
+)
+from core.provider import Provider
 from core.registry import ProviderRecord, Registry, secret_env
 
 from .errors import ApiError
@@ -183,6 +189,35 @@ def provider_models(provider_id: str):
     return jsonify({"models": models}), 200
 
 
+def _unload_after_test(
+    provider: Provider, kind: str, model: str | None, report: dict
+) -> list[str]:
+    """Frees the model a test may have loaded, so the test leaves the server as it
+    found it. A run is different: it keeps a model loaded for all its questions.
+
+    Nothing was loaded without a model or when the model list failed, and a cloud
+    model is never in the memory of the server.
+
+    Returns:
+        list[str]: A warning when the model could not be unloaded.
+    """
+    spec = PROVIDER_KINDS[kind]
+    listed = any(
+        check["key"] == "models" and check["state"] == STATE_DONE
+        for check in report["checks"]
+    )
+    if (
+        model is None
+        or not listed
+        or not spec.can_unload
+        or (spec.names_cloud and is_cloud_model(model))
+    ):
+        return []
+    if provider.unload(model):
+        return []
+    return [f"{model} stays loaded: unloading it after the test failed"]
+
+
 @bp.post("/api/providers/<provider_id>/test")
 def check_provider(provider_id: str):
     """Tests a provider. The key never comes from the request.
@@ -191,11 +226,13 @@ def check_provider(provider_id: str):
     which is the check of a backend that is just being connected. With a model,
     `profile` picks the check: `candidate` (an answer, streaming, usage; the
     default for a kind that can run candidates) or `judge` (structured output,
-    seed and temperature).
+    seed and temperature). A model the test loaded is unloaded afterwards, so the
+    test leaves the server as it found it.
 
     Returns:
         Response: ok, checks (see core/preflight.py), version and warnings
-            (what is wrong with the way the server was started).
+            (what is wrong with the way the server was started, and a model
+            that could not be unloaded).
     """
     data = _optional_body()
     model = data.get("model")
@@ -217,10 +254,11 @@ def check_provider(provider_id: str):
         report = run_preflight(provider, name)
     else:
         report = run_candidate_preflight(provider, name)
+    leftover = _unload_after_test(provider, record.kind, name, report)
     return jsonify(
         {
             **report,
             "version": provider.get_version(),
-            "warnings": provider.warnings(),
+            "warnings": [*provider.warnings(), *leftover],
         }
     ), 200
