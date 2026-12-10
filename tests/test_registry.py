@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from core.kinds import PROVIDER_KINDS
+from core.llamacpp_client import LlamaCppProvider
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
 from core.registry import (
@@ -296,11 +298,23 @@ def test_the_confirmation_of_an_environment_provider_is_of_its_url(tmp_path):
         moved.client("local")
 
 
-def test_a_kind_without_a_client_and_an_unknown_provider_are_refused(tmp_path):
-    registry = _registry(tmp_path, ENV)
+def test_every_kind_has_a_client(tmp_path):
+    registry = _registry(tmp_path)
+    for number, kind in enumerate(PROVIDER_KINDS):
+        registry.add(f"p{number}", kind, "http://localhost:8000")
 
-    assert _code(registry.client, "llamacpp") == "kind_unavailable"
-    assert _code(registry.client, "nope") == "not_found"
+    assert [type(registry.client(r.id)) for r in registry.records()]
+
+
+def test_the_llama_cpp_of_the_environment_gets_its_own_client(tmp_path):
+    client = _registry(tmp_path, ENV).client("llamacpp")
+
+    assert isinstance(client, LlamaCppProvider)
+    assert client.base_url == "http://llamacpp:8080"
+
+
+def test_an_unknown_provider_is_refused(tmp_path):
+    assert _code(_registry(tmp_path, ENV).client, "nope") == "not_found"
 
 
 # --- keys -------------------------------------------------------------------

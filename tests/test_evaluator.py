@@ -1422,3 +1422,20 @@ def test_live_and_replayed_events_agree_on_progress_with_skipped_grading():
 
     assert [e["progress"] for e in live_done] == [e["progress"] for e in replayed]
     assert [e["type"] for e in live_done] == [e["type"] for e in replayed]
+
+
+def test_an_overflow_reported_by_the_judge_is_not_retried():
+    overflow = {
+        "success": False,
+        "error": "400: too long",
+        "overflow": {"prompt_tokens": 9000, "context": 2048},
+    }
+    ollama = FakeOllama(grades=[overflow, ok(grade_json(40))])
+    pipeline = Pipeline(ollama)
+
+    run(pipeline)
+
+    assert len(ollama.grading_calls) == 2
+    cand_a = results_by_model(pipeline)["cand-a"]
+    assert cand_a["status"] == "judge_error"
+    assert "context window" in cand_a["error"]

@@ -264,7 +264,7 @@ def test_the_test_runs_the_check_that_fits(client, providers):
     assert (only_models.call_count, candidate.call_count, judge.call_count) == (1, 1, 1)
     assert isinstance(candidate.call_args.args[0], OpenAIClient)
     assert candidate.call_args.args[1] == "m"
-    assert bare.get_json() == {**REPORT, "version": None}
+    assert bare.get_json() == {**REPORT, "version": None, "warnings": []}
     assert default.status_code == as_judge.status_code == 200
 
 
@@ -313,7 +313,7 @@ def test_a_cloud_model_is_not_tested_before_its_route_is_confirmed(client, provi
         "https://ollama.com",
     )
     assert confirmed.get_json()["provider"]["cloud_confirmed"] is True
-    assert done.get_json() == {**REPORT, "version": "0.40.18"}
+    assert done.get_json() == {**REPORT, "version": "0.40.18", "warnings": []}
     assert run.call_args.args[0].allow_cloud is True
     assert run.call_args.args[1] == "gpt-oss:120b-cloud"
 

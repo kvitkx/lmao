@@ -32,6 +32,8 @@ from .scoring import (
 )
 from .store import KIND_GRADE, KIND_REFERENCE, KIND_SUMMARY, CallRecord
 
+CONTEXT_OVERFLOW = "Judge prompt does not fit the context window."
+
 
 def judge_generate(
     run: Run,
@@ -203,6 +205,9 @@ def grade(run: Run, inp: dict) -> tuple[dict | None, str | None, str | None]:
         )
         if not result["success"]:
             error = result["error"]
+            # The provider knows the prompt does not fit: another try fails alike.
+            if "overflow" in result:
+                return None, CONTEXT_OVERFLOW, call_id
             continue
 
         # Ollama silently cuts a prompt that does not fit the context window.
@@ -211,7 +216,7 @@ def grade(run: Run, inp: dict) -> tuple[dict | None, str | None, str | None]:
             and context is not None
             and result["prompt_eval_count"] >= context
         ):
-            return None, "Judge prompt does not fit the context window.", call_id
+            return None, CONTEXT_OVERFLOW, call_id
 
         try:
             return parse_grade(result["response_text"]), None, call_id

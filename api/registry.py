@@ -194,7 +194,8 @@ def check_provider(provider_id: str):
     seed and temperature).
 
     Returns:
-        Response: ok, checks (see core/preflight.py) and version.
+        Response: ok, checks (see core/preflight.py), version and warnings
+            (what is wrong with the way the server was started).
     """
     data = _optional_body()
     model = data.get("model")
@@ -216,4 +217,10 @@ def check_provider(provider_id: str):
         report = run_preflight(provider, name)
     else:
         report = run_candidate_preflight(provider, name)
-    return jsonify({**report, "version": provider.get_version()}), 200
+    return jsonify(
+        {
+            **report,
+            "version": provider.get_version(),
+            "warnings": provider.warnings(),
+        }
+    ), 200
