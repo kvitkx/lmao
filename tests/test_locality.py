@@ -6,7 +6,7 @@ import socket
 
 import pytest
 
-from core.connection import ERROR_TEXTS, InvalidConnection
+from core.fields import ERROR_TEXTS, InvalidField
 from core.locality import (
     HOST,
     LOOPBACK,
@@ -127,7 +127,7 @@ def test_the_url_is_normalized():
     ],
 )
 def test_an_address_that_cannot_be_judged_or_must_not_be_called_is_refused(url, code):
-    with pytest.raises(InvalidConnection) as error:
+    with pytest.raises(InvalidField) as error:
         locate(url)
 
     assert error.value.code == code

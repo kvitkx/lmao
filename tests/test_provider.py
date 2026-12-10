@@ -50,7 +50,7 @@ def test_ollama_client_is_a_provider():
 
 def test_only_a_local_ollama_truncates_prompts():
     assert _Minimal().truncates_prompts is False
-    assert OllamaClient().truncates_prompts is True
+    assert OllamaClient("http://x:1").truncates_prompts is True
 
 
 def test_default_streaming_makes_one_call_and_sends_the_whole_text_as_a_token():
@@ -92,7 +92,7 @@ def test_neutral_parameters_become_the_option_names_of_generate():
 
 
 def test_only_a_local_ollama_names_its_runtime():
-    assert OllamaClient().runtime_name == "ollama"
+    assert OllamaClient("http://x:1").runtime_name == "ollama"
     assert _Minimal().runtime_name is None
 
 

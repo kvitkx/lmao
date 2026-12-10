@@ -29,7 +29,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
-from . import connection
+from . import fields
 from .jsonfile import read_json, write_private_json
 from .kinds import PROVIDER_KINDS, is_cloud_model
 from .llamacpp_client import LlamaCppProvider
@@ -61,7 +61,7 @@ SEEDS = {
 # Why a change is refused. The texts of the URL, key and price fields are the
 # ones of the old connection.
 ERROR_TEXTS = {
-    **connection.ERROR_TEXTS,
+    **fields.ERROR_TEXTS,
     "id_invalid": (
         "Field 'id' must be 1 to 32 characters: lowercase letters, digits and "
         "'_', starting with a letter."
@@ -169,7 +169,7 @@ class ProviderRecord:
 def _url(value: object) -> str:
     try:
         return locate(value, SOURCE_USER).url
-    except connection.InvalidConnection as e:
+    except fields.InvalidField as e:
         raise InvalidProvider(e.code) from None
 
 
@@ -183,9 +183,9 @@ def _label(value: object, provider_id: str) -> str:
 
 def _prices(price_in: object, price_out: object) -> tuple[float | None, float | None]:
     try:
-        low = connection.clean_price(price_in)
-        high = connection.clean_price(price_out)
-    except connection.InvalidConnection as e:
+        low = fields.clean_price(price_in)
+        high = fields.clean_price(price_out)
+    except fields.InvalidField as e:
         raise InvalidProvider(e.code) from None
     if (low is None) != (high is None):
         raise InvalidProvider("price_pair")
@@ -222,7 +222,7 @@ def _parse(raw: dict) -> ProviderRecord | None:
     try:
         url = locate(raw.get("base_url"), SOURCE_USER).url
         label = _label(raw.get("label"), provider_id)
-    except connection.InvalidConnection, InvalidProvider:
+    except fields.InvalidField, InvalidProvider:
         return None
     try:
         prices = _prices(raw.get("price_in"), raw.get("price_out"))
@@ -304,7 +304,7 @@ class ProviderStore:
                 continue
             try:
                 url = locate(value, SOURCE_ENV).url
-            except connection.InvalidConnection as e:
+            except fields.InvalidField as e:
                 problems[provider_id] = str(e).replace("'base_url'", f"'{variable}'")
                 continue
             records[provider_id] = ProviderRecord(
@@ -478,8 +478,8 @@ class SecretStore:
 
     def _env_key(self, provider_id: str) -> str | None:
         try:
-            return connection.clean_key(self._env.get(secret_env(provider_id))) or None
-        except connection.InvalidConnection:
+            return fields.clean_key(self._env.get(secret_env(provider_id))) or None
+        except fields.InvalidField:
             return None
 
     def key(self, provider_id: str) -> str | None:
@@ -503,8 +503,8 @@ class SecretStore:
                 already supplies one.
         """
         try:
-            key = connection.clean_key(value)
-        except connection.InvalidConnection as e:
+            key = fields.clean_key(value)
+        except fields.InvalidField as e:
             raise InvalidProvider(e.code) from None
         if key and self._env_key(provider_id):
             raise InvalidProvider("key_from_env")
@@ -655,7 +655,7 @@ class Registry:
         record = self.providers.get(provider_id)
         try:
             location = locate(record.base_url, record.source)
-        except connection.InvalidConnection as e:
+        except fields.InvalidField as e:
             raise InvalidProvider(e.code) from None
         if location.exposure == NETWORK and record.confirmed_url != location.url:
             raise ConfirmationRequired(record.id, location.url)
