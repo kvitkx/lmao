@@ -49,8 +49,6 @@ def _view(registry: Registry, record: ProviderRecord) -> dict:
         },
         "price_in": record.price_in,
         "price_out": record.price_out,
-        "candidate": kind.candidate,
-        "judge": kind.judge,
         "can": {
             "list": kind.can_list,
             "load": kind.can_load,
@@ -65,8 +63,6 @@ def _kinds(records: list[ProviderRecord]) -> list[dict]:
     return [
         {
             "name": name,
-            "candidate": kind.candidate,
-            "judge": kind.judge,
             "single": kind.single,
             "connected": name in connected,
             "addable": not (kind.single and name in connected),
@@ -87,7 +83,7 @@ def list_providers():
     """Lists what is connected, and which kinds can be connected.
 
     Returns:
-        Response: providers (no key in any), kinds (name, candidate, judge,
+        Response: providers (no key in any), kinds (name,
             single, connected, addable) and problems (provider id -> why its
             environment variable was ignored).
     """
@@ -225,7 +221,7 @@ def check_provider(provider_id: str):
     The body is optional. Without a `model` only the model list is asked for,
     which is the check of a backend that is just being connected. With a model,
     `profile` picks the check: `candidate` (an answer, streaming, usage; the
-    default for a kind that can run candidates) or `judge` (structured output,
+    default) or `judge` (structured output,
     seed and temperature). A model the test loaded is unloaded afterwards, so the
     test leaves the server as it found it.
 
@@ -241,8 +237,7 @@ def check_provider(provider_id: str):
 
     registry = get_services().providers
     record = registry.get(provider_id)
-    default = "candidate" if PROVIDER_KINDS[record.kind].candidate else "judge"
-    profile = data.get("profile", default)
+    profile = data.get("profile", "candidate")
     if profile not in PROFILES:
         raise ApiError("Field 'profile' must be 'judge' or 'candidate'.")
 

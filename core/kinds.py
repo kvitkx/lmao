@@ -38,8 +38,6 @@ class Kind:
         can_load (bool): Loads a model on request. Ollama loads on first use.
         can_unload (bool): Frees the memory of a model on request.
         can_meter (bool): Reports the memory a loaded model takes.
-        candidate (bool): May be the runtime of the candidates of a run.
-        judge (bool): May serve the judge.
         lane (str | None): The lane of every provider of this kind, or None when
             the address decides.
         single (bool): At most one provider of this kind can be connected.
@@ -52,8 +50,6 @@ class Kind:
     can_load: bool
     can_unload: bool
     can_meter: bool
-    candidate: bool
-    judge: bool
     lane: str | None = None
     single: bool = False
     names_cloud: bool = False
@@ -80,24 +76,9 @@ PROVIDER_KINDS = {
             can_load=False,
             can_unload=True,
             can_meter=True,
-            candidate=True,
-            judge=True,
             lane=EXCLUSIVE,
             single=True,
             names_cloud=True,
-        ),
-        # The direct API of ollama.com: the models run in Ollama's cloud, so
-        # there is nothing to load, free or meter.
-        Kind(
-            "ollama_cloud",
-            can_list=True,
-            can_load=False,
-            can_unload=False,
-            can_meter=False,
-            candidate=False,
-            judge=True,
-            lane=PARALLEL,
-            single=True,
         ),
         # /models reports the size of a loaded model but not its memory.
         Kind(
@@ -106,8 +87,6 @@ PROVIDER_KINDS = {
             can_load=True,
             can_unload=True,
             can_meter=False,
-            candidate=True,
-            judge=True,
             lane=EXCLUSIVE,
             single=True,
         ),
@@ -117,8 +96,6 @@ PROVIDER_KINDS = {
             can_load=False,
             can_unload=False,
             can_meter=False,
-            candidate=True,
-            judge=True,
         ),
     )
 }

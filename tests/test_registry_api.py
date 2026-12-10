@@ -42,7 +42,6 @@ def test_nothing_is_connected_at_first(client, providers):
     assert body["problems"] == {}
     assert [(k["name"], k["connected"], k["addable"]) for k in body["kinds"]] == [
         ("ollama", False, True),
-        ("ollama_cloud", False, True),
         ("llama_cpp", False, True),
         ("openai_compat", False, True),
     ]
@@ -110,7 +109,7 @@ def test_an_id_and_a_single_kind_are_taken_once(client, providers):
     kinds = client.get("/api/providers").get_json()["kinds"]
     assert [(k["name"], k["addable"]) for k in kinds][:2] == [
         ("ollama", False),
-        ("ollama_cloud", True),
+        ("llama_cpp", True),
     ]
 
 
@@ -320,27 +319,6 @@ def test_a_cloud_model_is_not_tested_before_its_route_is_confirmed(client, provi
     assert done.get_json() == {**REPORT, "version": "0.40.18", "warnings": []}
     assert run.call_args.args[0].allow_cloud is True
     assert run.call_args.args[1] == "gpt-oss:120b-cloud"
-
-
-def test_the_direct_api_is_tested_as_a_judge(client, providers):
-    _add(
-        client,
-        id="ollama_com",
-        kind="ollama_cloud",
-        base_url="https://ollama.com",
-        key="sk-ollama-1234",
-    )
-    client.post("/api/providers/ollama_com/confirm")
-
-    with (
-        patch("api.registry.run_preflight", return_value=REPORT) as judge,
-        patch.object(OllamaClient, "get_version", return_value=None),
-    ):
-        response = client.post("/api/providers/ollama_com/test", json={"model": "m"})
-
-    assert response.status_code == 200
-    assert judge.call_args.args[0].hosted is True
-    assert judge.call_args.args[0].api_key == "sk-ollama-1234"
 
 
 # --- the test leaves the server as it found it ------------------------------
