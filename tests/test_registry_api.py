@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from core.llamacpp_client import LlamaCppProvider
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
 from core.registry import Registry
@@ -13,6 +14,9 @@ from core.registry import Registry
 PUBLIC = "https://api.example.com/v1"
 LOCAL = {"id": "vllm", "kind": "openai_compat", "base_url": "http://localhost:8000/v1"}
 REPORT = {"ok": True, "checks": []}
+LLAMA = {"id": "llama", "kind": "llama_cpp", "base_url": "http://localhost:8080"}
+LISTED = {"ok": True, "checks": [{"key": "models", "state": "done"}]}
+UNLISTED = {"ok": False, "checks": [{"key": "models", "state": "error"}]}
 
 
 @pytest.fixture
@@ -337,3 +341,61 @@ def test_the_direct_api_is_tested_as_a_judge(client, providers):
     assert response.status_code == 200
     assert judge.call_args.args[0].hosted is True
     assert judge.call_args.args[0].api_key == "sk-ollama-1234"
+
+
+# --- the test leaves the server as it found it ------------------------------
+
+
+def _test_llama(client, report, unloaded=True):
+    _add(client, **LLAMA)
+    with (
+        patch("api.registry.run_candidate_preflight", return_value=report),
+        patch.object(LlamaCppProvider, "unload", return_value=unloaded) as unload,
+        patch.object(LlamaCppProvider, "warnings", return_value=[]),
+        patch.object(LlamaCppProvider, "get_version", return_value=None),
+    ):
+        response = client.post("/api/providers/llama/test", json={"model": "m"})
+    return response, unload
+
+
+def test_a_model_the_test_loaded_is_unloaded_afterwards(client, providers):
+    response, unload = _test_llama(client, LISTED)
+
+    assert response.get_json()["warnings"] == []
+    unload.assert_called_once_with("m")
+
+
+def test_a_model_that_stays_loaded_is_a_warning_not_a_failure(client, providers):
+    response, _ = _test_llama(client, LISTED, unloaded=False)
+
+    assert response.status_code == 200
+    assert response.get_json()["ok"] is True
+    [warning] = response.get_json()["warnings"]
+    assert "stays loaded" in warning
+
+
+def test_nothing_is_unloaded_when_the_model_was_not_listed(client, providers):
+    _, unload = _test_llama(client, UNLISTED)
+
+    unload.assert_not_called()
+
+
+def test_a_cloud_model_and_a_kind_that_cannot_unload_are_left_alone(client, providers):
+    _add(client, id="local", kind="ollama", base_url="http://localhost:11434")
+    _add(client, **LOCAL)
+    client.post("/api/providers/local/confirm", json={"what": "cloud"})
+
+    with (
+        patch("api.registry.run_candidate_preflight", return_value=LISTED),
+        patch.object(OllamaClient, "get_version", return_value=None),
+        patch.object(OllamaClient, "unload") as ollama_unload,
+        patch.object(OpenAIClient, "unload") as openai_unload,
+    ):
+        cloud = client.post(
+            "/api/providers/local/test", json={"model": "gpt-oss:120b-cloud"}
+        )
+        remote = client.post("/api/providers/vllm/test", json={"model": "m"})
+
+    assert cloud.status_code == remote.status_code == 200
+    ollama_unload.assert_not_called()
+    openai_unload.assert_not_called()
