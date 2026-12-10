@@ -89,16 +89,16 @@ def test_the_kind_must_be_a_known_one(tmp_path, kind):
 
 def test_an_id_is_taken_once_and_some_kinds_can_be_connected_once(tmp_path):
     registry = _registry(tmp_path)
-    registry.add("cloud", "ollama_cloud", "http://localhost:11434")
+    registry.add("daemon", "ollama", "http://localhost:11434")
     registry.add("a", "openai_compat", "http://localhost:8000/v1")
 
     assert _code(registry.add, "a", "openai_compat", PUBLIC) == "id_taken"
     assert (
-        _code(registry.add, "cloud2", "ollama_cloud", "http://localhost:11434")
+        _code(registry.add, "daemon2", "ollama", "http://localhost:11434")
         == "kind_taken"
     )
     registry.add("b", "openai_compat", "http://localhost:8001/v1")
-    assert [r.id for r in registry.records()] == ["cloud", "a", "b"]
+    assert [r.id for r in registry.records()] == ["daemon", "a", "b"]
 
 
 def test_a_refused_provider_leaves_nothing_behind(tmp_path):

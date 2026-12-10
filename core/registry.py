@@ -532,10 +532,6 @@ def _ollama(url: str, key: str, cloud_ok: bool) -> Provider:
     return OllamaClient(url, allow_cloud=cloud_ok)
 
 
-def _ollama_cloud(url: str, key: str, cloud_ok: bool) -> Provider:
-    return OllamaClient(url, key, hosted=True)
-
-
 def _openai_compat(url: str, key: str, cloud_ok: bool) -> Provider:
     return OpenAIClient(url, key)
 
@@ -547,7 +543,6 @@ def _llama_cpp(url: str, key: str, cloud_ok: bool) -> Provider:
 # kind -> builds the client of a provider from (url, key, cloud models allowed).
 _CLIENTS: dict[str, Callable[[str, str, bool], Provider]] = {
     "ollama": _ollama,
-    "ollama_cloud": _ollama_cloud,
     "llama_cpp": _llama_cpp,
     "openai_compat": _openai_compat,
 }

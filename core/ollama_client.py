@@ -56,13 +56,9 @@ class OllamaClient(Provider):
 
     Attributes:
         base_url (str): The base URL of the Ollama service.
-        api_key (str): Sent as a Bearer token when not empty (the direct API of
-            ollama.com). Never printed.
         allow_cloud (bool): Whether a model named `...-cloud` or `...:cloud` may
             be sent. The registry gives True only after the user confirmed that
             the prompts of such models leave this machine.
-        hosted (bool): The service itself is Ollama's cloud (ollama.com): its
-            models are never loaded, unloaded or metered.
     """
 
     truncates_prompts = True
@@ -71,36 +67,20 @@ class OllamaClient(Provider):
     def __init__(
         self,
         base_url: str | None = None,
-        api_key: str = "",
         allow_cloud: bool = True,
-        hosted: bool = False,
     ):
         """Initializes the OllamaClient.
 
         Args:
             base_url (str, optional): The base URL of the service. Defaults to
                 the environment variable OLLAMA_BASE_URL, then to localhost.
-            api_key (str, optional): The API key of ollama.com, if any.
             allow_cloud (bool, optional): See the class attributes.
-            hosted (bool, optional): See the class attributes.
         """
         self.base_url = base_url or os.environ.get(BASE_URL_ENV, DEFAULT_BASE_URL)
-        self.api_key = api_key
         self.allow_cloud = allow_cloud
-        self.hosted = hosted
-
-    def __repr__(self) -> str:
-        return f"OllamaClient(base_url={self.base_url!r}, api_key='***')"
-
-    def _headers(self) -> dict:
-        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-
-    def _cloud(self, model: str) -> bool:
-        """Whether a model runs in a cloud, not on the hardware of this server."""
-        return self.hosted or is_cloud_model(model)
 
     def _refuses(self, model: str) -> bool:
-        return not self.allow_cloud and self._cloud(model)
+        return not self.allow_cloud and is_cloud_model(model)
 
     def get_models(self) -> list:
         """Retrieves a list of available models installed in Ollama.
@@ -111,7 +91,6 @@ class OllamaClient(Provider):
         try:
             response = requests.get(
                 f"{self.base_url}/api/tags",
-                headers=self._headers(),
                 timeout=5,
                 allow_redirects=False,
             )
@@ -132,7 +111,6 @@ class OllamaClient(Provider):
         try:
             response = requests.get(
                 f"{self.base_url}/api/tags",
-                headers=self._headers(),
                 timeout=5,
                 allow_redirects=False,
             )
@@ -157,12 +135,11 @@ class OllamaClient(Provider):
                 model is not loaded locally. A cloud model never is: nothing is
                 asked for it.
         """
-        if self._cloud(model):
+        if is_cloud_model(model):
             return None
         try:
             response = requests.get(
                 f"{self.base_url}/api/ps",
-                headers=self._headers(),
                 timeout=5,
                 allow_redirects=False,
             )
@@ -225,7 +202,6 @@ class OllamaClient(Provider):
             response = requests.post(
                 url,
                 json=payload,
-                headers=self._headers(),
                 timeout=timeout,
                 allow_redirects=False,
             )
@@ -285,7 +261,6 @@ class OllamaClient(Provider):
             with requests.post(
                 url,
                 json=payload,
-                headers=self._headers(),
                 timeout=timeout,
                 stream=True,
                 allow_redirects=False,
@@ -357,13 +332,12 @@ class OllamaClient(Provider):
             bool: True if Ollama accepted the request, False otherwise. A cloud
                 model is never loaded here, so it is True and nothing is sent.
         """
-        if self._cloud(model):
+        if is_cloud_model(model):
             return True
         try:
             response = requests.post(
                 f"{self.base_url}/api/generate",
                 json={"model": model, "keep_alive": 0},
-                headers=self._headers(),
                 timeout=UNLOAD_TIMEOUT_SEC,
                 allow_redirects=False,
             )
@@ -383,7 +357,6 @@ class OllamaClient(Provider):
         try:
             response = requests.get(
                 f"{self.base_url}/api/version",
-                headers=self._headers(),
                 timeout=5,
                 allow_redirects=False,
             )

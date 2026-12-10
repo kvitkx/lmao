@@ -123,27 +123,6 @@ def test_only_an_ollama_provider_has_cloud_models_to_confirm(tmp_path):
     assert isinstance(registry.client("vllm", models=["x-cloud"]), OpenAIClient)
 
 
-def test_the_direct_api_is_a_provider_with_its_own_url_and_key(tmp_path):
-    registry = _registry(tmp_path)
-    registry.add(
-        "ollama_com", "ollama_cloud", "https://ollama.com", key="sk-ollama-1234"
-    )
-
-    with pytest.raises(ConfirmationRequired) as error:
-        registry.client("ollama_com")
-    assert error.value.what == "url"
-
-    registry.confirm("ollama_com")
-    client = registry.client("ollama_com", models=["gpt-oss:120b"])
-
-    assert isinstance(client, OllamaClient)
-    assert (client.base_url, client.api_key, client.hosted) == (
-        "https://ollama.com",
-        "sk-ollama-1234",
-        True,
-    )
-
-
 # --- the client -------------------------------------------------------------
 
 
@@ -178,31 +157,3 @@ def test_a_cloud_model_is_never_unloaded_or_metered(mock_post, mock_get):
 
     mock_post.assert_not_called()
     mock_get.assert_not_called()
-
-
-@patch("core.ollama_client.requests.get")
-@patch("core.ollama_client.requests.post")
-def test_the_hosted_api_sends_its_key_and_never_loads_or_unloads(mock_post, mock_get):
-    mock_get.return_value = _response({"models": [{"name": "gpt-oss:120b"}]})
-    client = OllamaClient("https://ollama.com", "sk-ollama-1234", hosted=True)
-
-    assert client.get_models() == ["gpt-oss:120b"]
-    assert mock_get.call_args.kwargs["headers"] == {
-        "Authorization": "Bearer sk-ollama-1234"
-    }
-    assert client.unload("gpt-oss:120b") is True
-    assert client.get_loaded("gpt-oss:120b") is None
-    mock_post.assert_not_called()
-
-
-@patch("core.ollama_client.requests.get")
-def test_a_client_without_a_key_sends_no_authorization(mock_get):
-    mock_get.return_value = _response({"models": []})
-
-    OllamaClient("http://x:1").get_models()
-
-    assert mock_get.call_args.kwargs["headers"] == {}
-
-
-def test_a_client_never_shows_its_key():
-    assert "sk-secret" not in repr(OllamaClient("http://x:1", "sk-secret-1234"))
