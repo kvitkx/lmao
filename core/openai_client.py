@@ -48,7 +48,33 @@ def _error_message(response) -> str:
     return str(message)[:ERROR_TEXT_LIMIT]
 
 
-def _count(value) -> int | None:
+class RejectedRequest(requests.HTTPError):
+    """An error status from the server.
+
+    Attributes:
+        body (dict): The `error` object of the reply; empty when it has none.
+    """
+
+    def __init__(self, message: str, response, body: dict):
+        super().__init__(message, response=response)
+        self.body = body
+
+
+def rejection(response) -> RejectedRequest:
+    """The error for a reply with an error status. Closes the reply."""
+    message = _error_message(response)
+    try:
+        body = response.json()["error"]
+    except ValueError, KeyError, TypeError:
+        body = None
+    status = response.status_code
+    response.close()
+    return RejectedRequest(
+        f"{status}: {message}", response, body if isinstance(body, dict) else {}
+    )
+
+
+def whole_number(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
@@ -60,7 +86,7 @@ def _object(data: dict, key: str) -> dict:
 def _decode_rate(timings: dict) -> float | None:
     """Tokens per second of the decode phase alone, from the `timings` of a
     llama.cpp reply. A reply of one token reports 0.0: that is no measurement."""
-    count = _count(timings.get("predicted_n"))
+    count = whole_number(timings.get("predicted_n"))
     rate = timings.get("predicted_per_second")
     if (
         count is None
@@ -82,14 +108,14 @@ def _result(text: str, finish, usage: dict, timings: dict, elapsed: float) -> di
         "success": True,
         "response_text": text,
         "done_reason": finish or "stop",
-        "prompt_eval_count": _count(usage.get("prompt_tokens")),
+        "prompt_eval_count": whole_number(usage.get("prompt_tokens")),
         "metrics": {
             "total_time_sec": round(elapsed, 2),
             "load_time_sec": 0,
             # The API does not split prompt and generation time, and the whole
             # call includes the network: there is no eval time to report.
             "eval_time_sec": None,
-            "tokens_generated": _count(usage.get("completion_tokens")),
+            "tokens_generated": whole_number(usage.get("completion_tokens")),
             "tokens_per_second": _decode_rate(timings),
         },
     }
@@ -148,12 +174,20 @@ class OpenAIClient(Provider):
     def chat_url(self) -> str:
         return f"{self.base_url}/chat/completions"
 
+    @property
+    def models_url(self) -> str:
+        return f"{self.base_url}/models"
+
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
     def _redact(self, text: str) -> str:
         """Hides the API key in text that is shown to the user or stored."""
         return text.replace(self.api_key, "***") if self.api_key else text
+
+    def _failure(self, error: Exception) -> dict:
+        """The result of a call that failed. A subclass can add what it knows."""
+        return {"success": False, "error": self._redact(str(error))}
 
     def get_models(self) -> list:
         """Retrieves the ids of the models the API serves.
@@ -164,7 +198,7 @@ class OpenAIClient(Provider):
         self.last_error = ""
         try:
             response = requests.get(
-                f"{self.base_url}/models",
+                self.models_url,
                 headers=self._headers(),
                 timeout=MODELS_TIMEOUT_SEC,
                 allow_redirects=False,
@@ -220,7 +254,7 @@ class OpenAIClient(Provider):
                 elapsed,
             )
         except Exception as e:
-            return {"success": False, "error": self._redact(str(e))}
+            return self._failure(e)
 
     def generate_stream(
         self,
@@ -299,7 +333,7 @@ class OpenAIClient(Provider):
                 "".join(parts), finish, usage, timings, time.monotonic() - started
             )
         except Exception as e:
-            return {"success": False, "error": self._redact(str(e))}
+            return self._failure(e)
 
     def build_request(
         self,
@@ -385,11 +419,7 @@ class OpenAIClient(Provider):
             break
 
         if not response.ok:
-            message = _error_message(response)
-            response.close()
-            raise requests.HTTPError(
-                f"{response.status_code}: {message}", response=response
-            )
+            raise rejection(response)
         return response
 
     def _adjust(self, payload: dict, message: str) -> dict | None:

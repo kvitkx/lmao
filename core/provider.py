@@ -185,6 +185,13 @@ class Provider(ABC):
         """
         return None
 
+    def warnings(self) -> list[str]:
+        """Says what is wrong with the way the server was set up, for a run.
+
+        The default has nothing to say.
+        """
+        return []
+
 
 class ProviderResolver:
     """Maps a provider id from a project to its `Provider` instance."""

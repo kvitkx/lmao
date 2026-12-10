@@ -32,6 +32,7 @@ from dataclasses import dataclass, replace
 from . import connection
 from .jsonfile import read_json, write_private_json
 from .kinds import PROVIDER_KINDS, is_cloud_model
+from .llamacpp_client import LlamaCppProvider
 from .locality import NETWORK, SOURCE_ENV, SOURCE_USER, locate
 from .ollama_client import OllamaClient
 from .openai_client import OpenAIClient
@@ -68,7 +69,6 @@ ERROR_TEXTS = {
     "id_taken": "A provider with this id already exists.",
     "kind_unknown": f"Field 'kind' must be one of: {', '.join(PROVIDER_KINDS)}.",
     "kind_taken": "This kind of provider can be connected only once.",
-    "kind_unavailable": "This kind of provider is not available yet.",
     "label_invalid": (
         f"Field 'label' must be a name of up to {MAX_LABEL_LENGTH} characters."
     ),
@@ -540,11 +540,15 @@ def _openai_compat(url: str, key: str, cloud_ok: bool) -> Provider:
     return OpenAIClient(url, key)
 
 
+def _llama_cpp(url: str, key: str, cloud_ok: bool) -> Provider:
+    return LlamaCppProvider(url, key)
+
+
 # kind -> builds the client of a provider from (url, key, cloud models allowed).
-# The kinds that are not here have no client yet.
 _CLIENTS: dict[str, Callable[[str, str, bool], Provider]] = {
     "ollama": _ollama,
     "ollama_cloud": _ollama_cloud,
+    "llama_cpp": _llama_cpp,
     "openai_compat": _openai_compat,
 }
 
@@ -650,7 +654,7 @@ class Registry:
                 be used for.
 
         Raises:
-            InvalidProvider: not_found, or kind_unavailable.
+            InvalidProvider: not_found.
             ConfirmationRequired: Something needs the user's confirmation.
         """
         record = self.providers.get(provider_id)
@@ -666,8 +670,5 @@ class Registry:
             and any(is_cloud_model(model) for model in models)
         ):
             raise ConfirmationRequired(record.id, CLOUD_URL, CONFIRM_CLOUD)
-        build = _CLIENTS.get(record.kind)
-        if build is None:
-            raise InvalidProvider("kind_unavailable")
         key = self.secrets.key(record.id) or ""
-        return build(location.url, key, record.cloud_confirmed)
+        return _CLIENTS[record.kind](location.url, key, record.cloud_confirmed)
