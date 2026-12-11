@@ -19,6 +19,8 @@ from .transport import refuse_redirect
 
 NS_PER_SEC = 1e9
 UNLOAD_TIMEOUT_SEC = 30
+UNLOAD_POLLS = 20
+UNLOAD_POLL_SEC = 0.5
 CLOUD_REFUSED = (
     "This model runs in Ollama's cloud and its destination is not confirmed."
 )
@@ -325,8 +327,10 @@ class OllamaClient(Provider):
             model (str): The name of the model to unload.
 
         Returns:
-            bool: True if Ollama accepted the request, False otherwise. A cloud
-                model is never loaded here, so it is True and nothing is sent.
+            bool: True once the model is gone from memory (checked after the
+                request), False if the request failed or the model is still loaded
+                after about ten seconds. A cloud model is never loaded here, so it
+                is True and nothing is sent.
         """
         if is_cloud_model(model):
             return True
@@ -339,10 +343,15 @@ class OllamaClient(Provider):
             )
             refuse_redirect(response)
             response.raise_for_status()
-            return True
         except requests.RequestException as e:
             print(f"Error unloading {model}: {e}")
             return False
+        for _ in range(UNLOAD_POLLS):
+            if self.get_loaded(model) is None:
+                return True
+            time.sleep(UNLOAD_POLL_SEC)
+        print(f"{model} is still loaded after {UNLOAD_POLLS * UNLOAD_POLL_SEC:g} s.")
+        return False
 
     def get_version(self) -> str | None:
         """Reads the version of the Ollama server.

@@ -5,8 +5,10 @@ asks it for every client before its worker starts, so a destination nobody
 confirmed is a 409 at the request and never a failed run.
 """
 
+from typing import NamedTuple
+
 from core.evaluator import MODE_CLOUD, MODE_LOCAL
-from core.kinds import PARALLEL, PROVIDER_KINDS, is_cloud_model, placement
+from core.kinds import EXCLUSIVE, PROVIDER_KINDS, is_cloud_model, placement
 from core.locality import NETWORK, locate
 from core.project import Project
 from core.project import Provider as ProjectProvider
@@ -45,16 +47,65 @@ def leaves_machine(record: ProviderRecord, model: str) -> bool:
     return locate(record.base_url, record.source).exposure == NETWORK
 
 
-def run_mode(record: ProviderRecord, model: str) -> str:
-    """`cloud` when the judge runs beside the candidates instead of sharing
-    their hardware, else `local`. A snapshot for the report."""
-    lane = placement(record.kind, locate(record.base_url, record.source), model).lane
-    return MODE_CLOUD if lane == PARALLEL else MODE_LOCAL
+class RunFacts(NamedTuple):
+    """What the registry knows about a run when it starts.
+
+    Attributes:
+        mode (str): `local` or `cloud`, see `run_mode`.
+        exposures (dict): Where each provider is reachable, by provider id.
+        notes (list): What the run cannot do on its own, saved as warnings.
+    """
+
+    mode: str
+    exposures: dict[str, str]
+    notes: list[str]
 
 
-def describe_run(registry: Registry, project: Project) -> tuple[str, dict[str, str]]:
-    """The mode of a run and where each of its providers is reachable, as the
-    registry sees them now."""
+def run_mode(judge: ProviderRecord, model: str, candidates: ProviderRecord) -> str:
+    """`local` when the judge shares the hardware of the candidates, else `cloud`.
+
+    A judge on hardware of its own (an API, a cloud model, another machine)
+    grades while the candidates still answer. One that shares their hardware
+    waits its turn, one model in memory at a time. A snapshot for the report,
+    and what picks the runner of the run.
+    """
+    judged = placement(judge.kind, locate(judge.base_url, judge.source), model)
+    answering = placement(
+        candidates.kind, locate(candidates.base_url, candidates.source)
+    )
+    shared = judged.lane == EXCLUSIVE and judged.group == answering.group
+    return MODE_LOCAL if shared else MODE_CLOUD
+
+
+def _unload_notes(records: dict[str, ProviderRecord], project: Project) -> list[str]:
+    """A provider that shares hardware with the run, serves several of its models
+    and cannot free memory on request: the models may end up in memory together."""
+    models: dict[str, set[str]] = {}
+    for provider_id, model in [
+        (project.judge.provider, project.judge.model),
+        *((c.provider, c.model) for c in project.candidates),
+    ]:
+        models.setdefault(provider_id, set()).add(model)
+
+    notes = []
+    for provider_id, used in models.items():
+        record = records[provider_id]
+        where = placement(record.kind, locate(record.base_url, record.source))
+        if (
+            where.lane == EXCLUSIVE
+            and len(used) > 1
+            and not PROVIDER_KINDS[record.kind].can_unload
+        ):
+            notes.append(
+                f"{provider_id}: the server cannot free the memory of a model, so "
+                f"the {len(used)} models of this run may share it"
+            )
+    return notes
+
+
+def describe_run(registry: Registry, project: Project) -> RunFacts:
+    """The mode of a run, where each of its providers is reachable and what the
+    run cannot do on its own, as the registry sees them now."""
     records = {record.id: record for record in registry.records()}
     judge = project.judge
     exposures = {
@@ -63,7 +114,10 @@ def describe_run(registry: Registry, project: Project) -> tuple[str, dict[str, s
         ).exposure
         for provider in project.providers
     }
-    return run_mode(records[judge.provider], judge.model), exposures
+    mode = run_mode(
+        records[judge.provider], judge.model, records[project.candidates[0].provider]
+    )
+    return RunFacts(mode, exposures, _unload_notes(records, project))
 
 
 def resolve_clients(registry: Registry, project: Project) -> ProviderResolver:

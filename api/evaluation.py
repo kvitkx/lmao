@@ -9,7 +9,13 @@ from core.checkpoint import RESUMABLE_RUNS, replay_events
 from core.project import Execution, Project, ProjectError, build_project
 from core.provider import ProviderResolver
 
-from .clients import check_unchanged, describe_run, known_providers, resolve_clients
+from .clients import (
+    RunFacts,
+    check_unchanged,
+    describe_run,
+    known_providers,
+    resolve_clients,
+)
 from .errors import ApiError
 from .run_store import NOT_FOUND
 from .services import Services, get_services
@@ -24,8 +30,7 @@ def run_task(
     task_id: str,
     project: Project | None,
     providers: ProviderResolver,
-    mode: str | None = None,
-    exposures: dict[str, str] | None = None,
+    facts: RunFacts,
 ) -> None:
     """Runs the pipeline in a worker thread and reports a crash to the stream.
 
@@ -38,7 +43,11 @@ def run_task(
     try:
         if project is None:
             svc.pipeline.resume_evaluation(
-                task_id, svc.registry.publish, providers, cancel=cancel
+                task_id,
+                svc.registry.publish,
+                providers,
+                cancel=cancel,
+                notes=facts.notes,
             )
         else:
             svc.pipeline.run_evaluation(
@@ -47,8 +56,9 @@ def run_task(
                 svc.registry.publish,
                 providers,
                 cancel=cancel,
-                mode=mode,
-                exposures=exposures,
+                mode=facts.mode,
+                exposures=facts.exposures,
+                notes=facts.notes,
             )
     except Exception as e:
         # Only the class of the failure reaches the stream; the traceback is in
@@ -92,16 +102,18 @@ def start_evaluation():
         raise ApiError(e.message) from e
 
     providers = resolve_clients(svc.providers, project)
-    mode, exposures = describe_run(svc.providers, project)
+    facts = describe_run(svc.providers, project)
 
     first_tag = sanitize_tag(data["test_cases"][0].get("tag", "run"))
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     task_id = f"run_{first_tag}_{timestamp}"
 
-    svc.registry.add(
+    queued = svc.registry.add_if_idle(
         task_id, events=[{"type": "info", "message": "Task queued for execution."}]
     )
-    svc.spawn(run_task, svc, task_id, project, providers, mode, exposures)
+    if queued is None:
+        raise ApiError("A run is already in progress.", 409)
+    svc.spawn(run_task, svc, task_id, project, providers, facts)
 
     questions = [question.id for question in project.questions]
     return jsonify(
@@ -164,10 +176,13 @@ def resume_evaluation(task_id: str):
     check_unchanged(svc.providers, project)
     providers = resolve_clients(svc.providers, project)
 
-    svc.registry.add(
+    facts = describe_run(svc.providers, project)
+    queued = svc.registry.add_if_idle(
         task_id, events=[{"type": "info", "message": "Run resumed."}, *replayed]
     )
-    svc.spawn(run_task, svc, task_id, None, providers)
+    if queued is None:
+        raise ApiError("A run is already in progress.", 409)
+    svc.spawn(run_task, svc, task_id, None, providers, facts)
 
     return jsonify({"task_id": task_id, "status": "started"}), 202
 

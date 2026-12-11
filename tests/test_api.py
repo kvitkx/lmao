@@ -17,12 +17,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from api import evaluation
+from api.clients import RunFacts
 from api.validation import sanitize_tag
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
 from core.prompts import GRADE_SCHEMA
 from core.provider import ProviderResolver
 from core.store import KIND_ANSWER, CallRecord
+
+FACTS = RunFacts("local", {"local": "loopback"}, [])
 
 
 def _write_json(path, data):
@@ -137,8 +140,10 @@ def test_publish_ignores_unknown_task(registry):
 
 
 def test_run_task_runs_the_pipeline(services):
+    facts = RunFacts("cloud", {"local": "loopback"}, ["note"])
+
     with patch.object(services.pipeline, "run_evaluation") as run_evaluation:
-        evaluation.run_task(services, "t", "project", "provider")
+        evaluation.run_task(services, "t", "project", "provider", facts)
 
     run_evaluation.assert_called_once_with(
         "t",
@@ -146,17 +151,20 @@ def test_run_task_runs_the_pipeline(services):
         services.registry.publish,
         "provider",
         cancel=None,
-        mode=None,
-        exposures=None,
+        mode="cloud",
+        exposures={"local": "loopback"},
+        notes=["note"],
     )
 
 
 def test_run_task_without_a_project_resumes_the_saved_run(services):
+    facts = RunFacts("local", {}, ["note"])
+
     with patch.object(services.pipeline, "resume_evaluation") as resume_evaluation:
-        evaluation.run_task(services, "t", None, "provider")
+        evaluation.run_task(services, "t", None, "provider", facts)
 
     resume_evaluation.assert_called_once_with(
-        "t", services.registry.publish, "provider", cancel=None
+        "t", services.registry.publish, "provider", cancel=None, notes=["note"]
     )
 
 
@@ -166,7 +174,7 @@ def test_run_task_reports_a_crash_to_the_stream(services, registry):
     with patch.object(
         services.pipeline, "run_evaluation", side_effect=RuntimeError("boom")
     ):
-        evaluation.run_task(services, "t", {}, "providers")
+        evaluation.run_task(services, "t", {}, "providers", FACTS)
 
     [event] = registry.get("t").events
     assert event["type"] == "error"
@@ -258,14 +266,14 @@ def test_evaluate_starts_background_task(
     assert task.events[0]["type"] == "info"
     args = spawn.call_args.args
     assert args[:3] == (evaluation.run_task, services, task_id)
-    project, providers, mode, exposures = args[3:]
+    project, providers, facts = args[3:]
     assert (project.judge.provider, project.judge.model) == ("local", "j")
     assert [(c.provider, c.model) for c in project.candidates] == [("local", "m")]
     assert project.provider("local").base_url == "http://localhost:11434"
     assert isinstance(providers, ProviderResolver)
     assert providers.ids == ("local",)
     assert isinstance(providers.get("local"), OllamaClient)
-    assert (mode, exposures) == ("local", {"local": "loopback"})
+    assert facts == FACTS
 
 
 def test_evaluate_lets_the_judge_live_on_another_provider(
@@ -276,15 +284,14 @@ def test_evaluate_lets_the_judge_live_on_another_provider(
     response = client.post("/api/evaluate", json=payload)
 
     assert response.status_code == 202
-    project, providers, mode, exposures = spawn.call_args.args[3:]
+    project, providers, facts = spawn.call_args.args[3:]
     assert (project.judge.provider, project.judge.model) == ("remote", "gpt-4.1-mini")
     assert project.provider("remote").kind == "openai_compat"
     assert providers.get("local").base_url == "http://localhost:11434"
     judge = providers.get("remote")
     assert isinstance(judge, OpenAIClient)
     assert judge.api_key == "sk-secret-1234"
-    assert mode == "cloud"
-    assert exposures == {"local": "loopback", "remote": "network"}
+    assert facts == RunFacts("cloud", {"local": "loopback", "remote": "network"}, [])
 
 
 def test_evaluate_waits_for_the_confirmation_of_a_network_provider(
@@ -781,7 +788,8 @@ def test_resume_starts_a_thread_with_the_saved_run(
     assert args[:4] == (evaluation.run_task, services, RESUME_ID, None)
     assert isinstance(args[4], ProviderResolver)
     assert args[4].ids == ("local",)
-    assert len(args) == 5
+    assert len(args) == 6
+    assert args[5] == FACTS
 
 
 @pytest.mark.parametrize("status", ["stopped", "error", "running"])
@@ -1271,3 +1279,17 @@ def test_sec_fetch_site_is_ignored_when_host_and_origin_match(client, registry):
 
     assert response.status_code == 202
     assert task.cancel.is_set()
+
+
+def test_a_run_that_slips_past_the_early_check_is_still_refused(
+    client, registry, installed_models, spawn, monkeypatch
+):
+    registry.add("live")
+    monkeypatch.setattr(registry, "active_id", lambda: None)
+
+    response = client.post("/api/evaluate", json=_payload())
+
+    assert response.status_code == 409
+    assert response.get_json() == {"error": "A run is already in progress."}
+    assert registry.ids() == ["live"]
+    spawn.assert_not_called()
