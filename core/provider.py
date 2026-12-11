@@ -217,10 +217,23 @@ class ProviderResolver:
         return isinstance(other, ProviderResolver) and self._clients == other._clients
 
 
+class UnloadFailed(RuntimeError):
+    """Raised when a model that must make room for the next one stays in memory."""
+
+
 @contextmanager
 def loaded(provider: Provider, model: str):
-    """Unloads the model from its own provider when the block ends, even on errors."""
+    """Frees the model from its own provider when the block ends.
+
+    After a normal end the unload is verified and tried once more: a model that
+    stays in memory would skew the next one, so that ends the run (`UnloadFailed`).
+    After an error the unload is a single try and the error stays the one that
+    counts.
+    """
     try:
         yield
-    finally:
+    except BaseException:
         provider.unload(model)
+        raise
+    if not (provider.unload(model) or provider.unload(model)):
+        raise UnloadFailed(f"Could not free the memory of '{model}'.")

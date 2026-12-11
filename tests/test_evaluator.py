@@ -30,7 +30,7 @@ from core.prompts import (
     SUMMARY_SYSTEM,
     build_answer_prompt,
 )
-from core.provider import Provider, ProviderResolver
+from core.provider import Provider, ProviderResolver, UnloadFailed
 from core.scoring import thresholds
 from core.settings import SCOPE_JUDGE, default_of
 from core.store import Store
@@ -1481,3 +1481,50 @@ def test_the_warnings_of_the_servers_are_saved_and_the_run_goes_on():
 
     assert events[-1]["type"] == "completed"
     assert saved(pipeline)["run"]["warnings"] == ["local: loads models by itself"]
+
+
+class StubbornFake(FakeOllama):
+    """Keeps cand-a in memory for the first `fails` attempts to unload it."""
+
+    def __init__(self, fails, **kwargs):
+        super().__init__(**kwargs)
+        self.fails = fails
+        self.attempts = 0
+
+    def unload(self, model):
+        if model == "cand-a":
+            self.attempts += 1
+            if self.attempts <= self.fails:
+                return False
+        return super().unload(model)
+
+
+def test_an_unload_that_fails_once_is_tried_again_and_the_run_goes_on():
+    ollama = StubbornFake(fails=1)
+
+    events = run(Pipeline(ollama))
+
+    assert events[-1]["type"] == "completed"
+    assert ollama.attempts == 2
+
+
+def test_a_model_that_stays_in_memory_ends_the_run_with_a_reason():
+    ollama = StubbornFake(fails=2)
+    pipeline = Pipeline(ollama)
+
+    with pytest.raises(UnloadFailed):
+        run(pipeline)
+
+    data = saved(pipeline)
+    assert (data["status"], data["error_kind"]) == ("error", "unload_failed")
+    assert "cand-a" in data["error"]
+    assert ollama.attempts == 2
+
+
+def test_the_error_of_a_call_is_not_hidden_by_a_failed_unload():
+    ollama = StubbornFake(fails=5, answers={"cand-a": RuntimeError("boom")})
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run(Pipeline(ollama))
+
+    assert ollama.attempts == 1

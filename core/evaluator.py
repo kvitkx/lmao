@@ -23,7 +23,7 @@ and every answer is graded as soon as it is ready.
 
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from .candidate import answer_candidate
@@ -36,7 +36,7 @@ from .judging import (
     summarize,
 )
 from .project import Project
-from .provider import ProviderResolver, loaded
+from .provider import ProviderResolver, UnloadFailed, loaded
 from .run import PHASE_GRADING, Run, RunCancelled
 from .scoring import STATUS_GENERATION_ERROR
 from .store import Store
@@ -73,6 +73,7 @@ class EvaluationPipeline:
         *,
         mode: str,
         exposures: Mapping[str, str] | None = None,
+        notes: Sequence[str] = (),
     ) -> None:
         """Starts a run: writes its folder and executes it.
 
@@ -89,6 +90,8 @@ class EvaluationPipeline:
                 caller knows the lane of the judge.
             exposures (Mapping, optional): Where each provider is reachable
                 (`loopback`, `host` or `network`), by provider id.
+            notes (Sequence, optional): What the caller found out about the
+                setup of the providers; saved as warnings of the run.
 
         Raises:
             StoreError: If the folder already holds a run.
@@ -103,7 +106,7 @@ class EvaluationPipeline:
             lmao_version=lmao_version(),
             durable=self.durable,
         )
-        self._run(store, update_status_cb, resolver, cancel)
+        self._run(store, update_status_cb, resolver, cancel, notes)
 
     def resume_evaluation(
         self,
@@ -111,6 +114,7 @@ class EvaluationPipeline:
         update_status_cb: Callable,
         resolver: ProviderResolver,
         cancel: threading.Event | None = None,
+        notes: Sequence[str] = (),
     ) -> None:
         """Continues a stopped or failed run from its saved results.
 
@@ -121,7 +125,7 @@ class EvaluationPipeline:
             os.path.join(self.history_dir, task_id), durable=self.durable
         )
         store.set_status(RUN_RUNNING)
-        self._run(store, update_status_cb, resolver, cancel)
+        self._run(store, update_status_cb, resolver, cancel, notes)
 
     # --- orchestration ------------------------------------------------------
 
@@ -131,6 +135,7 @@ class EvaluationPipeline:
         update_status_cb: Callable,
         resolver: ProviderResolver,
         cancel: threading.Event | None,
+        notes: Sequence[str],
     ) -> None:
         try:
             state = store.status()
@@ -144,7 +149,7 @@ class EvaluationPipeline:
                 done=store.done_count(),
                 store=store,
                 project=store.project,
-                versions=self._prepare(store, resolver),
+                versions=self._prepare(store, resolver, notes),
             )
             runner = self._run_cloud if state["mode"] == MODE_CLOUD else self._run_local
             try:
@@ -160,6 +165,9 @@ class EvaluationPipeline:
                     },
                 )
                 return
+            except UnloadFailed as e:
+                store.set_status(RUN_ERROR, error=str(e), error_kind="unload_failed")
+                raise
             except Exception as e:
                 # The text of an exception of a model SDK can name the request
                 # and its URL; only its class reaches the results. The traceback
@@ -176,7 +184,9 @@ class EvaluationPipeline:
             store.close()
 
     @staticmethod
-    def _prepare(store: Store, resolver: ProviderResolver) -> dict:
+    def _prepare(
+        store: Store, resolver: ProviderResolver, notes: Sequence[str]
+    ) -> dict:
         """Records the engines, the sizes of the models and the warnings of the
         servers once per execution.
 
@@ -185,7 +195,7 @@ class EvaluationPipeline:
         """
         project = store.project
         versions = {}
-        warnings = []
+        warnings = list(notes)
         for record in project.providers:
             provider = resolver.get(record.id)
             version = provider.get_version()

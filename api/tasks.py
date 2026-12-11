@@ -89,6 +89,19 @@ class TaskRegistry:
             self._tasks[task_id] = task
         return task
 
+    def add_if_idle(self, task_id: str, events: list | None = None) -> Task | None:
+        """Registers a task unless a run is in progress; None then.
+
+        One lock covers the check and the add, so of two requests that start at
+        the same moment only one gets a task.
+        """
+        with self._cv:
+            if any(task.status == STARTED for task in self._tasks.values()):
+                return None
+            task = Task(events=events if events is not None else [])
+            self._tasks[task_id] = task
+            return task
+
     def get(self, task_id: str) -> Task | None:
         with self._cv:
             return self._tasks.get(task_id)

@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from core.ollama_client import UNLOAD_TIMEOUT_SEC, OllamaClient
+from core.ollama_client import UNLOAD_POLLS, UNLOAD_TIMEOUT_SEC, OllamaClient
 from core.provider import DEFAULT_TIMEOUT_S as GENERATE_TIMEOUT_SEC
 
 URL = "http://ollama:11434"
@@ -176,9 +176,11 @@ def test_generate_returns_error_on_connection_failure(mock_post):
     assert result == {"success": False, "error": "connection refused"}
 
 
+@patch("core.ollama_client.requests.get")
 @patch("core.ollama_client.requests.post")
-def test_unload_sends_keep_alive_zero_without_prompt(mock_post):
+def test_unload_sends_keep_alive_zero_without_prompt(mock_post, mock_get):
     mock_post.return_value = _response({})
+    mock_get.return_value = _response({"models": []})
 
     assert _client().unload("m") is True
 
@@ -374,3 +376,33 @@ def test_build_request_can_ask_for_a_stream():
     _, payload = _client().build_request("m", "hi", stream=True)
 
     assert payload["stream"] is True
+
+
+@patch("core.ollama_client.time.sleep")
+@patch("core.ollama_client.requests.get")
+@patch("core.ollama_client.requests.post")
+def test_unload_waits_until_the_model_is_gone(mock_post, mock_get, mock_sleep):
+    mock_post.return_value = _response({})
+    held = _response(
+        {"models": [{"name": "m", "model": "m", "size": 1, "size_vram": 1}]}
+    )
+    gone = _response({"models": []})
+    mock_get.side_effect = [held, held, gone]
+
+    assert _client().unload("m") is True
+
+    assert mock_sleep.call_count == 2
+
+
+@patch("core.ollama_client.time.sleep")
+@patch("core.ollama_client.requests.get")
+@patch("core.ollama_client.requests.post")
+def test_unload_reports_a_model_that_stays_in_memory(mock_post, mock_get, mock_sleep):
+    mock_post.return_value = _response({})
+    mock_get.return_value = _response(
+        {"models": [{"name": "m", "model": "m", "size": 1, "size_vram": 1}]}
+    )
+
+    assert _client().unload("m") is False
+
+    assert mock_sleep.call_count == UNLOAD_POLLS

@@ -71,3 +71,36 @@ def test_wait_for_reports_a_dropped_event_as_ready_and_empty():
     task = registry.add("t", events=[None])
 
     assert registry.wait_for(task, 0, timeout=0) == (True, None)
+
+
+def test_only_one_of_many_simultaneous_starts_gets_a_task():
+    registry = TaskRegistry()
+    barrier = threading.Barrier(8)
+    results = []
+
+    def start(number):
+        barrier.wait()
+        results.append(registry.add_if_idle(f"t{number}"))
+
+    threads = [threading.Thread(target=start, args=(n,)) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sum(task is not None for task in results) == 1
+    assert len(registry.ids()) == 1
+
+
+def test_a_finished_run_does_not_block_the_next_one():
+    registry = TaskRegistry()
+    registry.add_if_idle("first")
+
+    assert registry.add_if_idle("second") is None
+
+    registry.publish("first", {"type": "completed"})
+    task = registry.add_if_idle("second", events=[{"type": "info"}])
+
+    assert task is not None
+    assert task.events == [{"type": "info"}]
+    assert registry.active_id() == "second"

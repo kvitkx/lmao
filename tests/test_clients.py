@@ -124,12 +124,19 @@ def test_a_run_may_be_resumed_only_while_its_providers_are_as_they_were(registry
     assert (gone.value.status, "not connected" in gone.value.message) == (409, True)
 
 
-def test_the_mode_follows_the_lane_of_the_judge(registry):
+def test_the_mode_follows_the_hardware_of_the_judge(registry):
     local = registry.get("local")
+    remote = registry.get("remote")
+    registry.add("lan", "openai_compat", "http://192.168.1.5:8000/v1")
+    registry.add("box", "llama_cpp", "http://192.168.1.5:8080")
+    lan, box = registry.get("lan"), registry.get("box")
 
-    assert run_mode(local, "j") == "local"
-    assert run_mode(local, CLOUD) == "cloud"
-    assert run_mode(registry.get("remote"), "gpt") == "cloud"
+    assert run_mode(local, "j", local) == "local"  # the same hardware: one at a time
+    assert run_mode(local, CLOUD, local) == "cloud"  # a cloud model runs elsewhere
+    assert run_mode(remote, "gpt", local) == "cloud"  # an API
+    assert run_mode(lan, "gpt", local) == "cloud"  # another machine of the network
+    assert run_mode(lan, "gpt", box) == "local"  # the same machine of the network
+    assert run_mode(local, "j", remote) == "cloud"  # the candidates are at an API
 
 
 def test_prompts_leave_the_machine_for_a_cloud_model_or_a_network_provider(registry):
@@ -141,7 +148,34 @@ def test_prompts_leave_the_machine_for_a_cloud_model_or_a_network_provider(regis
 
 
 def test_a_run_is_described_by_its_mode_and_the_exposure_of_its_providers(registry):
-    mode, exposures = describe_run(registry, _project(registry, "remote", "gpt"))
+    facts = describe_run(registry, _project(registry, "remote", "gpt"))
 
-    assert mode == "cloud"
-    assert exposures == {"local": "loopback", "remote": "network"}
+    assert facts.mode == "cloud"
+    assert facts.exposures == {"local": "loopback", "remote": "network"}
+    assert facts.notes == []
+
+
+def test_a_provider_that_cannot_free_memory_is_noted_when_it_serves_several_models(
+    registry,
+):
+    registry.add("vllm", "openai_compat", "http://localhost:8000/v1")
+    known = known_providers(registry)
+
+    def project(candidates):
+        return build_project(
+            {
+                "judge_provider": "local",
+                "judge": "j",
+                "candidate_provider": "vllm",
+                "candidates": candidates,
+                "test_cases": [{"question": "Q?"}],
+            },
+            known,
+        )
+
+    one = describe_run(registry, project(["a"]))
+    two = describe_run(registry, project(["a", "b"]))
+
+    assert one.notes == []
+    assert len(two.notes) == 1
+    assert two.notes[0].startswith("vllm: ")
