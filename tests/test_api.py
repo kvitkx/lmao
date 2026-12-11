@@ -904,6 +904,7 @@ def test_preview_shows_a_local_grading_call_with_placeholders(client, local):
     assert "<question>" in body["body"]["prompt"]
     assert "<candidate answer>" in body["body"]["prompt"]
     assert "Be strict." in body["body"]["prompt"]
+    assert "BEGIN_USER_DATA" not in body["body"]["prompt"]
     assert "Authorization" not in body["headers"]
     assert body["leaves_machine"] is False
     assert body["curl"].startswith("curl -X POST ")
