@@ -139,6 +139,17 @@ def test_the_mode_follows_the_hardware_of_the_judge(registry):
     assert run_mode(local, "j", remote) == "cloud"  # the candidates are at an API
 
 
+def test_a_lane_chosen_by_the_user_decides_the_mode(registry):
+    registry.add("box", "llama_cpp", "http://192.168.1.5:8080")
+    registry.add("lan", "openai_compat", "http://192.168.1.5:8000/v1")
+    box = registry.get("box")
+
+    assert run_mode(registry.get("lan"), "gpt", box) == "local"
+    registry.update("lan", {"lane": "parallel"})
+
+    assert run_mode(registry.get("lan"), "gpt", box) == "cloud"
+
+
 def test_prompts_leave_the_machine_for_a_cloud_model_or_a_network_provider(registry):
     local = registry.get("local")
 

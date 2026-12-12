@@ -106,7 +106,12 @@ PROVIDER_KINDS = {
 }
 
 
-def placement(kind: str, location: Location, model: str | None = None) -> Placement:
+def placement(
+    kind: str,
+    location: Location,
+    model: str | None = None,
+    lane: str | None = None,
+) -> Placement:
     """Where a provider of a kind at an address runs.
 
     Args:
@@ -114,6 +119,8 @@ def placement(kind: str, location: Location, model: str | None = None) -> Placem
         location (Location): The result of `locate` for its base URL.
         model (str, optional): The model about to run. A cloud model behind an
             Ollama provider runs in the parallel lane, whatever the address.
+        lane (str, optional): The lane the user chose for the provider. It wins
+            over the kind and the address, but not over a cloud model.
 
     Returns:
         Placement: The lane, and for an exclusive provider the group it shares.
@@ -121,7 +128,7 @@ def placement(kind: str, location: Location, model: str | None = None) -> Placem
     spec = PROVIDER_KINDS[kind]
     if spec.names_cloud and model is not None and is_cloud_model(model):
         return Placement(PARALLEL, None)
-    lane = spec.lane
-    if lane is None:
-        lane = EXCLUSIVE if location.private else PARALLEL
-    return Placement(lane, location.group if lane == EXCLUSIVE else None)
+    chosen = lane or spec.lane
+    if chosen is None:
+        chosen = EXCLUSIVE if location.private else PARALLEL
+    return Placement(chosen, location.group if chosen == EXCLUSIVE else None)

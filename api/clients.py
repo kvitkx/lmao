@@ -44,7 +44,7 @@ def leaves_machine(record: ProviderRecord, model: str) -> bool:
     network."""
     if PROVIDER_KINDS[record.kind].names_cloud and is_cloud_model(model):
         return True
-    return locate(record.base_url, record.source).exposure == NETWORK
+    return locate(record.base_url, record.url_source).exposure == NETWORK
 
 
 class RunFacts(NamedTuple):
@@ -69,9 +69,13 @@ def run_mode(judge: ProviderRecord, model: str, candidates: ProviderRecord) -> s
     waits its turn, one model in memory at a time. A snapshot for the report,
     and what picks the runner of the run.
     """
-    judged = placement(judge.kind, locate(judge.base_url, judge.source), model)
+    judged = placement(
+        judge.kind, locate(judge.base_url, judge.url_source), model, judge.lane
+    )
     answering = placement(
-        candidates.kind, locate(candidates.base_url, candidates.source)
+        candidates.kind,
+        locate(candidates.base_url, candidates.url_source),
+        lane=candidates.lane,
     )
     shared = judged.lane == EXCLUSIVE and judged.group == answering.group
     return MODE_LOCAL if shared else MODE_CLOUD
@@ -90,7 +94,11 @@ def _unload_notes(records: dict[str, ProviderRecord], project: Project) -> list[
     notes = []
     for provider_id, used in models.items():
         record = records[provider_id]
-        where = placement(record.kind, locate(record.base_url, record.source))
+        where = placement(
+            record.kind,
+            locate(record.base_url, record.url_source),
+            lane=record.lane,
+        )
         if (
             where.lane == EXCLUSIVE
             and len(used) > 1
@@ -110,7 +118,7 @@ def describe_run(registry: Registry, project: Project) -> RunFacts:
     judge = project.judge
     exposures = {
         provider.id: locate(
-            records[provider.id].base_url, records[provider.id].source
+            records[provider.id].base_url, records[provider.id].url_source
         ).exposure
         for provider in project.providers
     }

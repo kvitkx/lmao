@@ -11,9 +11,10 @@ from secrets.json. Nothing returns a key: `Registry.client` hands it to the
 client that sends it.
 
 Two providers can come from the environment: `local` (OLLAMA_BASE_URL) and
-`llamacpp` (LLAMACPP_BASE_URL). The URL of such a provider is the environment's
-and cannot be changed or removed here. Without the variable there is no
-provider: nothing is assumed.
+`llamacpp` (LLAMACPP_BASE_URL). Their URL is the environment's until the user
+saves another one; that, a name and a lane are kept in providers.json and can
+be dropped to return to the environment. Such a provider cannot be removed
+here. Without the variable there is no provider: nothing is assumed.
 
 `Registry.client` is the only place that builds a client. It refuses what the
 user has not confirmed, so no request of any kind goes out:
@@ -31,7 +32,7 @@ from dataclasses import dataclass, replace
 
 from . import fields
 from .jsonfile import read_json, write_private_json
-from .kinds import PROVIDER_KINDS, is_cloud_model
+from .kinds import EXCLUSIVE, PARALLEL, PROVIDER_KINDS, is_cloud_model
 from .llamacpp_client import LlamaCppProvider
 from .locality import NETWORK, SOURCE_ENV, SOURCE_USER, locate
 from .ollama_client import OllamaClient
@@ -73,10 +74,11 @@ ERROR_TEXTS = {
         f"Field 'label' must be a name of up to {MAX_LABEL_LENGTH} characters."
     ),
     "not_found": "Provider not found.",
-    "locked": (
-        "This provider comes from the environment: it cannot be changed or "
-        "removed here."
+    "locked": "This provider comes from the environment: it cannot be removed here.",
+    "locked_field": (
+        "This provider comes from the environment: its prices cannot be set."
     ),
+    "lane_invalid": "Field 'lane' must be 'exclusive' or 'parallel'.",
     "key_from_env": (
         "The key of this provider comes from its environment variable: it "
         "cannot be set here."
@@ -145,6 +147,10 @@ class ProviderRecord:
         price_out (float | None): Price of a million output tokens.
         cloud_url (str | None): The URL of the Ollama for which the user
             confirmed that its cloud models send their prompts to ollama.com.
+        lane (str | None): The lane the user chose; None lets the kind and the
+            address decide (see `core.kinds.placement`).
+        url_saved (bool): For a provider of the environment: the user saved a
+            URL of their own, which is judged as typed, not as the environment's.
     """
 
     id: str
@@ -156,10 +162,19 @@ class ProviderRecord:
     price_in: float | None = None
     price_out: float | None = None
     cloud_url: str | None = None
+    lane: str | None = None
+    url_saved: bool = False
 
     @property
     def locked(self) -> bool:
         return self.source == SOURCE_ENV
+
+    @property
+    def url_source(self) -> str:
+        """How `locate` judges the URL: only the environment's own is trusted."""
+        if self.source == SOURCE_ENV and not self.url_saved:
+            return SOURCE_ENV
+        return SOURCE_USER
 
     @property
     def cloud_confirmed(self) -> bool:
@@ -179,6 +194,14 @@ def _label(value: object, provider_id: str) -> str:
     if not isinstance(value, str) or not 0 < len(value.strip()) <= MAX_LABEL_LENGTH:
         raise InvalidProvider("label_invalid")
     return value.strip()
+
+
+def _lane(value: object) -> str | None:
+    if value is None:
+        return None
+    if value not in (EXCLUSIVE, PARALLEL):
+        raise InvalidProvider("lane_invalid")
+    return value
 
 
 def _prices(price_in: object, price_out: object) -> tuple[float | None, float | None]:
@@ -208,16 +231,31 @@ def _parse(raw: dict) -> ProviderRecord | None:
         return None
     confirmed = _text_or_none(raw.get("confirmed_url"))
     cloud = _text_or_none(raw.get("cloud_url"))
+    lane = raw.get("lane")
+    if lane not in (EXCLUSIVE, PARALLEL):
+        lane = None
     if raw.get("source") == SOURCE_ENV:
         # Only what the user added to a provider of the environment.
+        url, label = "", provider_id
+        if raw.get("base_url") is not None:
+            try:
+                url = locate(raw["base_url"], SOURCE_USER).url
+            except fields.InvalidField:
+                url = ""
+        try:
+            label = _label(raw.get("label"), provider_id)
+        except InvalidProvider:
+            pass
         return ProviderRecord(
             provider_id,
             kind,
-            "",
-            provider_id,
+            url,
+            label,
             SOURCE_ENV,
             confirmed,
             cloud_url=cloud,
+            lane=lane,
+            url_saved=bool(url),
         )
     try:
         url = locate(raw.get("base_url"), SOURCE_USER).url
@@ -237,18 +275,25 @@ def _parse(raw: dict) -> ProviderRecord | None:
         confirmed,
         *prices,
         cloud_url=cloud,
+        lane=lane,
     )
 
 
 def _dump(record: ProviderRecord) -> dict:
     if record.locked:
-        return {
+        data = {
             "id": record.id,
             "kind": record.kind,
             "source": SOURCE_ENV,
             "confirmed_url": record.confirmed_url,
             "cloud_url": record.cloud_url,
+            "lane": record.lane,
         }
+        if record.url_saved:
+            data["base_url"] = record.base_url
+        if record.label != record.id:
+            data["label"] = record.label
+        return data
     return {
         "id": record.id,
         "kind": record.kind,
@@ -259,7 +304,20 @@ def _dump(record: ProviderRecord) -> dict:
         "price_in": record.price_in,
         "price_out": record.price_out,
         "cloud_url": record.cloud_url,
+        "lane": record.lane,
     }
+
+
+def _kept(record: ProviderRecord) -> bool:
+    """A provider of the environment is stored only for what the user added."""
+    return (
+        not record.locked
+        or record.confirmed_url is not None
+        or record.cloud_url is not None
+        or record.lane is not None
+        or record.url_saved
+        or record.label != record.id
+    )
 
 
 def _find(records: list[ProviderRecord], provider_id: str) -> ProviderRecord:
@@ -318,16 +376,20 @@ class ProviderStore:
             stored = self._stored()
             seeded, _ = self._seeds()
             overlays = {r.id: r for r in stored if r.locked}
-            supplied = [
-                replace(
-                    record,
-                    confirmed_url=overlays[pid].confirmed_url,
-                    cloud_url=overlays[pid].cloud_url,
-                )
-                if pid in overlays
-                else record
-                for pid, record in seeded.items()
-            ]
+            supplied = []
+            for pid, record in seeded.items():
+                saved = overlays.get(pid)
+                if saved is not None:
+                    record = replace(
+                        record,
+                        label=saved.label,
+                        base_url=saved.base_url or record.base_url,
+                        confirmed_url=saved.confirmed_url,
+                        cloud_url=saved.cloud_url,
+                        lane=saved.lane,
+                        url_saved=saved.url_saved,
+                    )
+                supplied.append(record)
             # A user's provider with the id of one from the environment is hidden.
             users = [r for r in stored if not r.locked and r.id not in seeded]
             return [*supplied, *users]
@@ -341,11 +403,7 @@ class ProviderStore:
         return _find(self.records(), provider_id)
 
     def _write(self, records: list[ProviderRecord]) -> None:
-        items = [
-            _dump(r)
-            for r in records
-            if not r.locked or r.confirmed_url is not None or r.cloud_url is not None
-        ]
+        items = [_dump(r) for r in records if _kept(r)]
         write_private_json(self.path, {"providers": items})
 
     def add(
@@ -356,6 +414,7 @@ class ProviderStore:
         label: object = None,
         price_in: object = None,
         price_out: object = None,
+        lane: object = None,
     ) -> ProviderRecord:
         """Saves a new provider of the user.
 
@@ -370,6 +429,7 @@ class ProviderStore:
         url = _url(base_url)
         name = _label(label, provider_id)
         low, high = _prices(price_in, price_out)
+        chosen = _lane(lane)
         with self._lock:
             current = self.records()
             if any(r.id == provider_id for r in current):
@@ -377,38 +437,50 @@ class ProviderStore:
             if PROVIDER_KINDS[kind].single and any(r.kind == kind for r in current):
                 raise InvalidProvider("kind_taken")
             record = ProviderRecord(
-                provider_id, kind, url, name, SOURCE_USER, None, low, high
+                provider_id, kind, url, name, SOURCE_USER, None, low, high, lane=chosen
             )
             self._write([*current, record])
         return record
 
     def update(self, provider_id: str, changes: Mapping[str, object]) -> ProviderRecord:
-        """Changes base_url, label, price_in or price_out of a provider of the user.
+        """Changes base_url, label, lane, price_in or price_out of a provider.
 
         A new URL is confirmed by nothing: a confirmation is of one URL, not of
-        the provider.
+        the provider. A provider of the environment keeps what is saved apart
+        from the environment: a None for base_url, label or lane drops it, and
+        it has no prices.
 
         Raises:
-            InvalidProvider: If the provider is unknown or comes from the
-                environment, or a value is not acceptable.
+            InvalidProvider: If the provider is unknown or a value is not
+                acceptable.
             ValueError: For any other field (a mistake of the caller).
         """
-        unknown = set(changes) - {"base_url", "label", "price_in", "price_out"}
+        unknown = set(changes) - {"base_url", "label", "lane", "price_in", "price_out"}
         if unknown:
             raise ValueError(f"unknown provider field '{sorted(unknown)[0]}'.")
         with self._lock:
             current = self.records()
             record = _find(current, provider_id)
-            if record.locked:
-                raise InvalidProvider("locked")
             new = record
             if "base_url" in changes:
-                url = _url(changes["base_url"])
+                saved = False
+                if record.locked:
+                    env_url = self._seeds()[0][provider_id].base_url
+                    value = changes["base_url"]
+                    url = env_url if value is None else _url(value)
+                    saved = url != env_url
+                else:
+                    url = _url(changes["base_url"])
                 if url != record.base_url:
                     new = replace(new, base_url=url, confirmed_url=None, cloud_url=None)
+                new = replace(new, url_saved=saved)
             if "label" in changes:
                 new = replace(new, label=_label(changes["label"], provider_id))
+            if "lane" in changes:
+                new = replace(new, lane=_lane(changes["lane"]))
             if "price_in" in changes or "price_out" in changes:
+                if record.locked:
+                    raise InvalidProvider("locked_field")
                 low, high = _prices(
                     changes.get("price_in", record.price_in),
                     changes.get("price_out", record.price_out),
@@ -446,7 +518,7 @@ class ProviderStore:
                     raise InvalidProvider("cloud_unsupported")
                 new = replace(record, cloud_url=record.base_url)
             else:
-                location = locate(record.base_url, record.source)
+                location = locate(record.base_url, record.url_source)
                 if location.exposure != NETWORK:
                     return record
                 new = replace(record, confirmed_url=location.url)
@@ -596,12 +668,13 @@ class Registry:
         key: object = None,
         price_in: object = None,
         price_out: object = None,
+        lane: object = None,
     ) -> ProviderRecord:
         """Saves a provider and its key. Nothing is saved if anything is refused."""
         with self._lock:
             clean = self.secrets.check(str(provider_id), key)
             record = self.providers.add(
-                provider_id, kind, base_url, label, price_in, price_out
+                provider_id, kind, base_url, label, price_in, price_out, lane
             )
             if clean:
                 try:
@@ -654,7 +727,7 @@ class Registry:
         """
         record = self.providers.get(provider_id)
         try:
-            location = locate(record.base_url, record.source)
+            location = locate(record.base_url, record.url_source)
         except fields.InvalidField as e:
             raise InvalidProvider(e.code) from None
         if location.exposure == NETWORK and record.confirmed_url != location.url:

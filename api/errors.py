@@ -8,6 +8,7 @@ from core.registry import ConfirmationRequired, InvalidProvider
 _PROVIDER_STATUS = {
     "not_found": 404,
     "locked": 409,
+    "locked_field": 409,
     "id_taken": 409,
     "kind_taken": 409,
 }

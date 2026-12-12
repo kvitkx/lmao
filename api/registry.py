@@ -20,13 +20,13 @@ from .validation import json_object
 bp = Blueprint("registry", __name__)
 
 PROFILES = ("judge", "candidate")
-_EDITABLE = ("base_url", "label", "price_in", "price_out")
+_EDITABLE = ("base_url", "label", "lane", "price_in", "price_out")
 
 
 def _view(registry: Registry, record: ProviderRecord) -> dict:
     """The only form of a provider an API response may contain: no key."""
-    location = locate(record.base_url, record.source)
-    where = placement(record.kind, location)
+    location = locate(record.base_url, record.url_source)
+    where = placement(record.kind, location, lane=record.lane)
     kind = PROVIDER_KINDS[record.kind]
     return {
         "id": record.id,
@@ -39,6 +39,8 @@ def _view(registry: Registry, record: ProviderRecord) -> dict:
         "private": location.private,
         "lane": where.lane,
         "group": where.group,
+        "lane_override": record.lane,
+        "url_saved": record.url_saved,
         "confirmed": location.exposure != NETWORK
         or record.confirmed_url == location.url,
         "cloud_confirmed": record.cloud_confirmed if kind.names_cloud else None,
@@ -102,8 +104,9 @@ def list_providers():
 def add_provider():
     """Connects a provider.
 
-    Expects id, kind and base_url, and optionally label, key, price_in and
-    price_out (prices per million tokens, both or neither).
+    Expects id, kind and base_url, and optionally label, lane (`exclusive` or
+    `parallel`), key, price_in and price_out (prices per million tokens, both or
+    neither).
 
     Returns:
         Response: 201 with the provider, or a refusal with a `code`.
@@ -115,6 +118,7 @@ def add_provider():
         data.get("kind"),
         data.get("base_url"),
         label=data.get("label"),
+        lane=data.get("lane"),
         key=data.get("key"),
         price_in=data.get("price_in"),
         price_out=data.get("price_out"),
@@ -124,9 +128,11 @@ def add_provider():
 
 @bp.patch("/api/providers/<provider_id>")
 def edit_provider(provider_id: str):
-    """Changes the fields that are sent: base_url, label, price_in, price_out and
-    key. An empty key keeps the saved one; a new base_url forgets it and is not
-    confirmed.
+    """Changes the fields that are sent: base_url, label, lane, price_in, price_out
+    and key. An empty key keeps the saved one; a new base_url forgets it and is
+    not confirmed. A provider of the environment takes base_url, label and lane
+    too (a null drops the saved value and returns to the environment's) but no
+    prices, and it cannot be removed.
 
     Returns:
         Response: The provider, or a refusal with a `code`.

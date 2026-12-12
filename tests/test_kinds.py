@@ -55,3 +55,15 @@ def test_only_runtimes_that_serve_their_own_models_are_verified():
     verified = [name for name, kind in PROVIDER_KINDS.items() if kind.verify_models]
 
     assert verified == ["ollama", "llama_cpp"]
+
+
+def test_a_lane_chosen_by_the_user_wins_over_the_kind_and_the_address():
+    here = locate("http://localhost:11434")
+    lan = locate("http://192.168.1.5:8000/v1")
+
+    assert placement("ollama", here, lane=PARALLEL) == Placement(PARALLEL, None)
+    assert placement("openai_compat", lan, lane=EXCLUSIVE) == Placement(
+        EXCLUSIVE, "192.168.1.5"
+    )
+    # a cloud model has no hardware of this machine to share
+    assert placement("ollama", here, "x:cloud", EXCLUSIVE) == Placement(PARALLEL, None)

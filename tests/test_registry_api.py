@@ -75,6 +75,18 @@ def test_a_provider_is_connected_and_its_key_never_comes_back(client, providers)
     assert listed.get_json()["providers"] == [view]
 
 
+def test_a_lane_chosen_by_the_user_overrides_the_address(client, providers):
+    view = _add(client, **LOCAL, lane="parallel")
+
+    assert (view["lane"], view["group"], view["lane_override"]) == (
+        "parallel",
+        None,
+        "parallel",
+    )
+    refused = client.post("/api/providers", json={**LOCAL, "id": "b", "lane": "fast"})
+    assert (refused.status_code, refused.get_json()["code"]) == (400, "lane_invalid")
+
+
 @pytest.mark.parametrize(
     "body, code",
     [
@@ -166,9 +178,17 @@ def test_a_provider_of_the_environment_is_locked(client, services, tmp_path):
     assert body["problems"] == {
         "llamacpp": "Field 'LLAMACPP_BASE_URL' must start with http:// or https://."
     }
-    patched = client.patch("/api/providers/local", json={"label": "x"})
+    patched = client.patch(
+        "/api/providers/local", json={"label": "x", "lane": "parallel"}
+    )
     deleted = client.delete("/api/providers/local")
-    assert (patched.status_code, patched.get_json()["code"]) == (409, "locked")
+    edited = patched.get_json()["provider"]
+    assert patched.status_code == 200
+    assert (edited["label"], edited["lane"], edited["lane_override"]) == (
+        "x",
+        "parallel",
+        "parallel",
+    )
     assert (deleted.status_code, deleted.get_json()["code"]) == (409, "locked")
 
 

@@ -204,7 +204,6 @@ def test_the_environment_supplies_two_locked_providers(tmp_path):
         "http://llamacpp:8080",
     )
     assert _code(registry.remove, "local") == "locked"
-    assert _code(registry.update, "local", {"label": "x"}) == "locked"
     assert _code(registry.add, "local", "openai_compat", PUBLIC) == "id_taken"
     assert _code(registry.add, "other", "ollama", "http://localhost:1") == "kind_taken"
 
@@ -227,6 +226,76 @@ def test_an_unusable_environment_value_is_reported_not_used(tmp_path):
     assert registry.env_problems() == {
         "local": "Field 'OLLAMA_BASE_URL' must start with http:// or https://."
     }
+
+
+def test_a_provider_of_the_environment_can_be_renamed_moved_and_given_a_lane(
+    tmp_path,
+):
+    registry = _registry(tmp_path, ENV)
+
+    registry.update("local", {"label": "My Ollama", "lane": "parallel"})
+    moved = registry.update("local", {"base_url": "http://gpu-box:11434"})
+
+    again = _registry(tmp_path, ENV)
+    record = again.get("local")
+    assert (record.label, record.lane) == ("My Ollama", "parallel")
+    assert (record.base_url, record.url_saved) == ("http://gpu-box:11434", True)
+    assert moved.confirmed_url is None
+    # typed by the user, a single-label name is a host of the network
+    with pytest.raises(ConfirmationRequired):
+        again.client("local")
+
+
+def test_dropping_the_saved_values_returns_a_provider_to_the_environment(tmp_path):
+    registry = _registry(tmp_path, ENV)
+    registry.update(
+        "local",
+        {"base_url": "http://gpu-box:11434", "label": "x", "lane": "parallel"},
+    )
+
+    back = registry.update("local", {"base_url": None, "label": None, "lane": None})
+
+    assert (back.base_url, back.label, back.lane, back.url_saved) == (
+        "http://ollama:11434",
+        "local",
+        None,
+        False,
+    )
+    saved = json.loads((tmp_path / "data" / "providers.json").read_text())
+    assert saved == {"providers": []}
+
+
+def test_the_url_of_the_environment_typed_again_is_not_a_saved_one(tmp_path):
+    registry = _registry(tmp_path, ENV)
+
+    record = registry.update("local", {"base_url": "http://ollama:11434/"})
+
+    assert (record.base_url, record.url_saved) == ("http://ollama:11434", False)
+    assert registry.client("local").base_url == "http://ollama:11434"
+
+
+def test_a_provider_of_the_environment_has_no_prices(tmp_path):
+    registry = _registry(tmp_path, ENV)
+
+    code = _code(registry.update, "local", {"price_in": 1, "price_out": 2})
+
+    assert code == "locked_field"
+
+
+def test_a_lane_is_chosen_by_the_user_and_checked(tmp_path):
+    registry = _registry(tmp_path)
+
+    record = registry.add(
+        "vllm", "openai_compat", "http://localhost:8000/v1", lane="parallel"
+    )
+
+    assert record.lane == "parallel"
+    assert _registry(tmp_path).get("vllm").lane == "parallel"
+    assert registry.update("vllm", {"lane": None}).lane is None
+    assert _code(registry.update, "vllm", {"lane": "fast"}) == "lane_invalid"
+    assert (
+        _code(registry.add, "x", "openai_compat", PUBLIC, lane="fast") == "lane_invalid"
+    )
 
 
 # --- the destination guard --------------------------------------------------
