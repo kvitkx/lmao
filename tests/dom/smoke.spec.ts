@@ -11,7 +11,9 @@ import {
     fillForm,
     historyEntry,
     json,
+    LOCAL_PROVIDER,
     mockApi,
+    providerOf,
     runResults,
     sse,
     stoppedStream,
@@ -234,4 +236,46 @@ test("the parameters of a run open from the setup panel", async ({ page }) => {
     await expect(page.getByText("defaults", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "edit", exact: true }).click();
     await expect(page.getByLabel("max output tokens")).toBeVisible();
+});
+
+test("the provider manager lists what is connected and saves an edit", async ({ page }) => {
+    let patched: unknown;
+    const api = providerOf({
+        id: "openai",
+        label: "openai",
+        base_url: "https://api.openai.com/v1",
+        exposure: "network",
+        private: false,
+        lane: "parallel",
+        confirmed: false,
+    });
+    await mockApi(page, {
+        providers: [LOCAL_PROVIDER, api],
+        kinds: [
+            { name: "ollama", single: true, connected: true, addable: false },
+            { name: "llama_cpp", single: true, connected: false, addable: true },
+            { name: "openai_compat", single: false, connected: true, addable: true },
+        ],
+        routes: {
+            "PATCH /api/providers/local": (route) => {
+                patched = route.request().postDataJSON();
+                return json(route, { provider: LOCAL_PROVIDER });
+            },
+        },
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "settings", exact: true }).click();
+    await expect(page.getByText("01 providers")).toBeVisible();
+    await expect(page.getByText("http://ollama:11434 · from the environment")).toBeVisible();
+    await expect(page.getByText("destination not confirmed", { exact: false })).toBeVisible();
+    const providers = page.locator("section", { hasText: "01 providers" });
+    // llama.cpp is not connected: it is offered, not listed
+    await expect(providers.getByText("llama.cpp", { exact: true })).toBeHidden();
+
+    await providers.getByRole("button", { name: "edit", exact: true }).first().click();
+    await page.getByLabel("name (optional)").fill("My Ollama");
+    await page.getByRole("button", { name: "save provider" }).click();
+
+    await expect.poll(() => patched).toEqual({ label: "My Ollama" });
 });

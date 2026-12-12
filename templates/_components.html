@@ -250,6 +250,57 @@
 {%- endmacro %}
 
 
+{# badge: a text tag of a provider or a model (compose, local, internet,
+   exclusive, parallel, cloud, unconfirmed). `text` and `tone` are Alpine
+   expressions; tone is muted, fg (chosen by the user) or warn (needs attention). #}
+{% macro badge(text, tone) -%}
+<span class="inline-flex items-center px-8 border" :class="badgeClass({{ tone }})"
+      x-text="{{ text }}"></span>
+{%- endmacro %}
+
+{# provider-form: connects or edits one provider. The state is `providerForm` of
+   the page: mode `add` asks for an id, `edit` does not. A provider of the
+   environment has no prices, and an empty url returns to the environment's. #}
+{% macro provider_form() -%}
+<form @submit.prevent="saveProvider()" novalidate class="border border-line p-15 flex flex-col gap-12">
+    <div class="flex justify-between items-center gap-15">
+        <span x-text="providerMode === 'add' ? 'connect · ' + kindLabel(providerForm.kind) : 'edit · ' + providerForm.id"></span>
+        <button type="button" @click="cancelProviderForm()" class="text-fg-muted hover:text-fg">cancel</button>
+    </div>
+    <div x-show="providerMode === 'add'">{{ field("id", "providerForm.id") }}</div>
+    {{ field("name (optional)", "providerForm.label", placeholder_expr="providerForm.id") }}
+    {{ field("base url", "providerForm.base_url", placeholder_expr="baseUrlPlaceholder") }}
+    <div x-show="providerForm.kind !== 'ollama' && !keyEnvNote">
+        {{ field("api key", "providerForm.api_key", type="password", placeholder_expr="keyPlaceholder") }}
+    </div>
+    <p x-show="keyEnvNote" x-cloak class="text-fg-muted break-words" x-text="keyEnvNote"></p>
+    <div class="flex flex-col gap-8">
+        <span class="text-fg-muted">lane</span>
+        <div class="flex" role="radiogroup" aria-label="lane">
+            <template x-for="o in laneOptions" :key="o.label">
+                <button type="button" role="radio" :aria-checked="providerForm.lane === o.value"
+                        @click="providerForm.lane = o.value" class="px-15 py-9 border"
+                        :class="providerForm.lane === o.value ? 'bg-fg text-bg border-fg' : 'border-line text-fg-muted hover:text-fg'"
+                        x-text="o.label"></button>
+            </template>
+        </div>
+        <p class="text-fg-muted break-words" x-text="laneHint"></p>
+    </div>
+    <div x-show="!providerLocked && providerForm.kind === 'openai_compat'" class="grid grid-cols-2 gap-12">
+        {{ field("price in, $/1M", "providerForm.price_in", placeholder="optional") }}
+        {{ field("price out, $/1M", "providerForm.price_out", placeholder="optional") }}
+    </div>
+    <p x-show="providerLocked" x-cloak class="text-fg-muted break-words">this provider comes from the environment: an empty url returns to the environment's.</p>
+    {{ warn_notice("providerError", "providerError") }}
+    <div class="flex items-center gap-15">
+        <button type="submit" :disabled="providerBusy"
+                class="bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">save provider</button>
+        <button type="button" x-show="providerCanReset" x-cloak @click="resetProvider()"
+                class="text-fg-muted hover:text-fg">reset to environment</button>
+    </div>
+</form>
+{%- endmacro %}
+
 {# rank-badge. A 20px square with the two-digit rank by mean score. `rank` is a
    text expression, `kind` is recommended (filled), best (thick border: best
    score or fastest) or plain (thin border). #}

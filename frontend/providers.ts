@@ -210,6 +210,36 @@ export function testLine(report: ProviderTest | null, busy: boolean, kind: Provi
 
 // --- confirmations -------------------------------------------------------------
 
+export interface ProviderStatus extends StatusLine {
+    action: "" | "confirm";
+}
+
+// The line under a provider: a destination nobody confirmed comes before the test.
+export function providerStatus(
+    provider: Provider,
+    report: ProviderTest | null,
+    busy: boolean,
+): ProviderStatus {
+    if (!provider.confirmed) {
+        return {
+            dot: false,
+            tone: "text-warn",
+            text: "destination not confirmed: nothing is sent there until you confirm",
+            action: "confirm",
+        };
+    }
+    return { ...testLine(report, busy, provider.kind), action: "" };
+}
+
+export const LANE_OPTIONS: { value: "" | Lane; label: string }[] = [
+    { value: "", label: "automatic" },
+    { value: "exclusive", label: "exclusive" },
+    { value: "parallel", label: "parallel" },
+];
+
+export const LANE_HINT =
+    "automatic: a provider on this machine or a private network shares its hardware with the models of the run, one model at a time; an api runs in parallel. exclusive and parallel overrule that.";
+
 // What has to be confirmed before a call may go out (409 confirmation_required).
 export interface Confirmation {
     provider: string;

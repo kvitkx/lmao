@@ -373,3 +373,25 @@ test("editBody of a provider of the environment: an empty URL returns to the env
     assert.deepEqual(lib.editBody({ ...lib.providerFormOf(local), label: "My Ollama" }, local), { label: "My Ollama" });
     assert.deepEqual(lib.editBody({ ...lib.providerFormOf(local), price_in: "1", price_out: "2" }, local), {});
 });
+
+test("providerStatus: an unconfirmed destination comes before the test", () => {
+    const unconfirmed = lib.providerStatus(provider({ confirmed: false }), null, false);
+
+    assert.equal(unconfirmed.action, "confirm");
+    assert.equal(unconfirmed.tone, "text-warn");
+    assert.ok(unconfirmed.text.startsWith("destination not confirmed"));
+    assert.deepEqual(lib.providerStatus(provider(), null, false), {
+        dot: false,
+        tone: "text-fg-muted",
+        text: "not tested yet",
+        action: "",
+    });
+    assert.equal(lib.providerStatus(provider(), null, true).text, "testing…");
+});
+
+test("the lane options start with the automatic one, which sends nothing", () => {
+    assert.deepEqual(
+        lib.LANE_OPTIONS.map((option) => option.value),
+        ["", "exclusive", "parallel"],
+    );
+});

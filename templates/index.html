@@ -342,13 +342,85 @@
     <div class="w-full max-w-560 flex flex-col gap-22">
         <div class="flex flex-col gap-8">
             <div class="text-heading">settings</div>
-            <div class="text-fg-muted">server-level values. the parameters of one run are in 05 parameters of the setup panel.</div>
+            <div class="text-fg-muted">providers and server-level values. the parameters of one run are in 05 parameters of the setup panel.</div>
         </div>
 
         <section class="flex flex-col gap-12">
-            {{ ui.section_label("01 ollama") }}
-            {{ ui.field("base url", "settingsForm.ollama_base_url", placeholder_expr="ollamaPlaceholder", enter="saveSettings()") }}
-            <p class="text-fg-muted break-words" x-text="ollamaHint"></p>
+            {{ ui.section_label("01 providers") }}
+            {{ ui.warn_notice("providersError", "providersError") }}
+            <template x-for="line in problemList" :key="line">
+                {{ ui.warn_notice("true", "line") }}
+            </template>
+            <p x-show="providersLoaded && !providersError && providers.length === 0" x-cloak
+               class="text-fg-muted">no provider connected. connect ollama or llama.cpp to run candidates, or an openai-compatible api.</p>
+
+            <div class="flex flex-col">
+                <template x-for="p in providers" :key="p.id">
+                    <div x-data="{ removing: false }" class="py-15 border-b border-line">
+                        <template x-if="!(providerMode === 'edit' && providerFormId === p.id)">
+                            <div class="flex flex-col gap-6">
+                                <div class="flex justify-between items-baseline gap-12">
+                                    <span class="min-w-0 break-words text-subheading" x-text="p.label"></span>
+                                    <span x-show="!removing" class="shrink-0 flex items-center gap-15 text-fg-muted">
+                                        <template x-for="a in actionsOf(p)" :key="a">
+                                            <button type="button"
+                                                    @click="a === 'remove' ? (removing = true) : providerAction(a, p)"
+                                                    :disabled="a === 'test' && providerTesting[p.id]"
+                                                    class="enabled:hover:text-fg disabled:cursor-not-allowed" x-text="a"></button>
+                                        </template>
+                                    </span>
+                                    <span x-show="removing" x-cloak class="shrink-0 flex items-center gap-15 text-fg-muted">
+                                        <span>remove this provider?</span>
+                                        <button type="button" class="text-warn hover:text-fg"
+                                                @click="removeProvider(p.id).then(() => (removing = false))">remove</button>
+                                        <button type="button" @click="removing = false" class="hover:text-fg">cancel</button>
+                                    </span>
+                                </div>
+                                <div class="flex flex-wrap gap-8">
+                                    <template x-for="b in badgesOf(p)" :key="b.text">
+                                        {{ ui.badge("b.text", "b.tone") }}
+                                    </template>
+                                </div>
+                                <div class="text-fg-muted break-words" x-text="metaOf(p)"></div>
+                                <div class="flex items-center gap-8" :class="providerStatus(p).tone">
+                                    {{ ui.activity_dot("providerStatus(p).dot") }}
+                                    <span class="min-w-0 flex-1 break-words" x-text="providerStatus(p).text"></span>
+                                    <button type="button" x-show="providerStatus(p).action" x-cloak
+                                            @click="confirmProvider(p.id, 'url')"
+                                            class="shrink-0 text-fg hover:text-fg-muted">confirm</button>
+                                </div>
+                                <template x-for="w in (providerTests[p.id]?.warnings ?? [])" :key="w">
+                                    <div class="text-warn break-words" x-text="w"></div>
+                                </template>
+                                <div x-show="p.cloud_confirmed === false" x-cloak class="flex items-center gap-8 text-fg-muted">
+                                    <span class="min-w-0 flex-1 break-words">cloud models (…-cloud) send their prompts to ollama.com · not confirmed</span>
+                                    <button type="button" @click="confirmProvider(p.id, 'cloud')"
+                                            class="shrink-0 text-fg hover:text-fg-muted">confirm</button>
+                                </div>
+                            </div>
+                        </template>
+                        <template x-if="providerMode === 'edit' && providerFormId === p.id">
+                            {{ ui.provider_form() }}
+                        </template>
+                    </div>
+                </template>
+            </div>
+
+            <div x-show="providerMode !== 'add' && addKinds.length" x-cloak class="flex flex-col gap-12">
+                <button type="button" x-show="!pickingKind" @click="startAdd()"
+                        class="self-start border border-fg-muted text-fg px-22 py-13 hover:border-fg">+ add provider</button>
+                <div x-show="pickingKind" x-cloak class="flex items-center gap-15 text-fg-muted">
+                    <span>connect</span>
+                    <template x-for="k in addKinds" :key="k">
+                        <button type="button" @click="openAdd(k)" class="text-fg hover:text-fg-muted" x-text="kindLabel(k)"></button>
+                    </template>
+                    <button type="button" @click="pickingKind = false" class="hover:text-fg">cancel</button>
+                </div>
+            </div>
+            <template x-if="providerMode === 'add'">
+                {{ ui.provider_form() }}
+            </template>
+            <p class="text-fg-muted break-words">ollama and llama.cpp can be connected once. a key from the environment (LMAO_SECRET_&lt;ID&gt;) wins over a saved one and cannot be changed here.</p>
         </section>
 
         <section class="flex flex-col gap-12">
@@ -368,16 +440,10 @@
         </section>
 
         {{ ui.warn_notice("settingsError", "settingsError") }}
-        <div class="flex items-center gap-8" :class="settingsLine.tone">
-            {{ ui.activity_dot("settingsLine.dot") }}
-            <span class="min-w-0 break-words" x-text="settingsLine.text"></span>
-        </div>
         <div class="flex items-center gap-15">
-            <button type="button" @click="saveSettings()" :disabled="settingsBusy || settingsTesting"
+            <button type="button" @click="saveSettings()" :disabled="settingsBusy"
                     class="bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">save</button>
-            <button type="button" @click="testSettings()" :disabled="settingsBusy || settingsTesting"
-                    class="text-fg-muted enabled:hover:text-fg disabled:cursor-not-allowed">test</button>
-            <button type="button" @click="resetSettings()" :disabled="settingsBusy || settingsTesting"
+            <button type="button" @click="resetSettings()" :disabled="settingsBusy"
                     class="text-fg-muted enabled:hover:text-fg disabled:cursor-not-allowed">reset to defaults</button>
         </div>
     </div>

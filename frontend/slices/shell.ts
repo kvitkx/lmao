@@ -19,6 +19,7 @@ export function shellSlice() {
             void this.loadHistory();
             void this.loadConnection();
             void this.loadSettings();
+            void this.loadProviders();
             // A judge that is not among the models of its provider becomes the first one.
             Alpine.effect(() => this.ensureJudge());
             this.watchEstimate();
