@@ -459,3 +459,21 @@ export function editBody(form: ProviderForm, provider: Provider): ProviderBody {
     }
     return body;
 }
+
+// --- models ------------------------------------------------------------------
+
+// The judge of an api is named by hand: its list is only a suggestion. The
+// models of ollama and llama.cpp are files of the server: they are chosen.
+export function namesByHand(provider: Pick<Provider, "kind">): boolean {
+    return provider.kind === "openai_compat";
+}
+
+// The first model that runs here, else the first one: a cloud model is never
+// picked for the user, because it needs a confirmation.
+export function pickDefaultModel(models: ModelEntry[]): string {
+    return (models.find((model) => !model.cloud) ?? models[0])?.name ?? "";
+}
+
+export function modelLabel(display: (name: string) => string, model: ModelEntry): string {
+    return model.cloud ? `${display(model.name)} · cloud` : display(model.name);
+}

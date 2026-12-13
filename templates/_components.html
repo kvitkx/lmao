@@ -301,6 +301,64 @@
 </form>
 {%- endmacro %}
 
+{# The chevron of a select. #}
+{% macro chevron() -%}
+<svg class="absolute right-12 top-1/2 -translate-y-1/2 pointer-events-none text-fg-muted"
+     width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
+    <path d="M2 4l4 4 4-4"/>
+</svg>
+{%- endmacro %}
+
+{# A select of the connected providers. `current` is the Alpine expression of the
+   chosen id, `change` the action that gets the new one as $event.target.value. #}
+{% macro provider_select(current, change) -%}
+<label class="flex flex-col gap-8">
+    <span class="text-fg-muted">provider</span>
+    <span class="relative block">
+        <select @change="{{ change }}"
+                class="w-full appearance-none bg-bg border border-line pl-12 pr-36 py-10 text-fg focus:border-fg outline-none">
+            <template x-for="p in providers" :key="p.id">
+                <option :value="p.id" :selected="p.id === {{ current }}" x-text="p.label" class="bg-bg"></option>
+            </template>
+        </select>
+        {{ chevron() }}
+    </span>
+</label>
+{%- endmacro %}
+
+{# A row of badges. `badges` is an Alpine expression of a list of {text, tone}. #}
+{% macro badge_row(badges) -%}
+<div x-show="{{ badges }}.length" x-cloak class="flex flex-wrap gap-8">
+    <template x-for="b in {{ badges }}" :key="b.text">
+        {{ badge("b.text", "b.tone") }}
+    </template>
+</div>
+{%- endmacro %}
+
+{# Nothing is connected yet: the setup points to the settings. #}
+{% macro no_provider() -%}
+<div x-show="providersLoaded && providers.length === 0" x-cloak class="border border-line p-15 flex flex-col gap-12">
+    <span>no provider connected</span>
+    <p class="text-fg-muted">connect ollama or llama.cpp to run candidates, or an openai-compatible api to judge.</p>
+    <button type="button" @click="openSettings()"
+            class="w-full text-left border border-fg-muted text-fg px-22 py-13 hover:border-fg">+ connect a provider</button>
+</div>
+{%- endmacro %}
+
+{# A destination or a cloud route that has to be confirmed before a call goes
+   out. `notice` is an Alpine expression of {title, lines, button} or null. #}
+{% macro confirm_notice(notice, action) -%}
+<div x-show="{{ notice }}" x-cloak class="border border-warn px-15 py-12 flex flex-col gap-8">
+    <span class="text-warn break-words" x-text="{{ notice }}?.title"></span>
+    <template x-for="l in ({{ notice }}?.lines ?? [])" :key="l">
+        <span class="text-fg-muted break-words" x-text="l"></span>
+    </template>
+    <button type="button" @click="{{ action }}"
+            class="w-full text-left border border-fg-muted text-fg px-22 py-13 hover:border-fg"
+            x-text="{{ notice }}?.button"></button>
+</div>
+{%- endmacro %}
+
 {# rank-badge. A 20px square with the two-digit rank by mean score. `rank` is a
    text expression, `kind` is recommended (filled), best (thick border: best
    score or fastest) or plain (thin border). #}

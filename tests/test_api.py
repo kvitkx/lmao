@@ -259,6 +259,7 @@ def test_evaluate_starts_background_task(
     assert response.status_code == 202
     body = response.get_json()
     assert body["status"] == "started"
+    assert body["mode"] == "local"
     task_id = body["task_id"]
     assert re.fullmatch(r"run_My_Tag__\d{8}_\d{6}", task_id)
     task = registry.get(task_id)

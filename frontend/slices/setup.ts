@@ -1,11 +1,7 @@
-// The setup form: models, the judge, the test cases, validation and submit.
+// The setup form: the providers and their models, the judge, the test cases,
+// validation and submit.
 
-import {
-    type FormCase,
-    isBlankCase,
-    type PayloadCase,
-    payloadCase,
-} from "../cases.ts";
+import { type FormCase, type PayloadCase, payloadCase } from "../cases.ts";
 import { pad2, shortName, shortNames } from "../names.ts";
 import { paramsFromForm, type ParamsPayload } from "../params.ts";
 import {
@@ -17,8 +13,23 @@ import {
     PROJECT_TOO_LARGE,
     ProjectFileError,
 } from "../project.ts";
-import { hostOf, judgeChoices as judgeModelsOf, type JudgeProvider } from "../remote.ts";
-import { errorText, magic, slice } from "./shared.ts";
+import {
+    type Badge,
+    type Confirmation,
+    confirmNotice,
+    type ModelEntry,
+    modelBadges,
+    modelLabel,
+    namesByHand,
+    type Notice,
+    parseConfirmation,
+    pendingConfirmation,
+    pickDefaultModel,
+    type Provider,
+    providerBadges,
+} from "../providers.ts";
+import { hostOf, judgeLatency } from "../remote.ts";
+import { errorText, slice } from "./shared.ts";
 
 // A case of the setup form: every field is there.
 interface TestCase extends FormCase {
@@ -35,6 +46,7 @@ interface TestCase extends FormCase {
 export interface EvaluatePayload extends ParamsPayload {
     judge: string;
     judge_provider: string;
+    candidate_provider: string;
     candidates: string[];
     base_rationale: string;
     test_cases: PayloadCase[];
@@ -50,6 +62,8 @@ interface ChecklistRow {
 type SetupSection = "judge" | "candidates" | "criteria" | "cases" | "params";
 
 let caseCounter = 0;
+// Providers whose models are being asked for: one request each at a time.
+const asking = new Set<string>();
 
 // `fields`: values of an imported case (see formCase in project.ts).
 const newCase = (fields: Partial<TestCase> = {}): TestCase => ({
@@ -77,11 +91,13 @@ function download(text: string, name: string): void {
 
 export function setupSlice() {
     return slice({
-        models: [] as string[],
         names: {} as Record<string, string>, // full model name -> display name (see shortNames)
-        modelsLoaded: false,
-        judge: "",
-        judgeProvider: "ollama" as JudgeProvider,
+        modelLists: {} as Record<string, ModelEntry[]>, // provider id -> its models; absent: not asked
+        modelErrors: {} as Record<string, string>,
+        modelsLoading: {} as Record<string, boolean>,
+        judgeProviderId: "",
+        judge: "", // the judge model, as the provider names it
+        candidateProviderId: "",
         selected: [] as string[],
         baseRationale: "",
         cases: [newCase()] as TestCase[],
@@ -99,29 +115,269 @@ export function setupSlice() {
         } as Record<SetupSection, boolean>,
         submitting: false,
 
+        // --- providers and models -------------------------------------------
+
+        get judgeHost(): Provider | null {
+            return this.providers.find((p) => p.id === this.judgeProviderId) ?? null;
+        },
+
+        get candidateHost(): Provider | null {
+            return this.providers.find((p) => p.id === this.candidateProviderId) ?? null;
+        },
+
+        get judgeModels(): ModelEntry[] {
+            return this.modelLists[this.judgeProviderId] ?? [];
+        },
+
+        get candidateModels(): ModelEntry[] {
+            return this.modelLists[this.candidateProviderId] ?? [];
+        },
+
+        get judgeModel(): ModelEntry | null {
+            return this.judgeModels.find((m) => m.name === this.judge) ?? null;
+        },
+
+        get judgeName(): string {
+            return this.judge.trim();
+        },
+
+        // The judge of an api is typed; the others are chosen from the list.
+        get judgeByHand(): boolean {
+            const host = this.judgeHost;
+            return host !== null && namesByHand(host);
+        },
+
+        get selectedCloud(): ModelEntry | null {
+            for (const name of this.selected) {
+                const entry = this.candidateModels.find((m) => m.name === name);
+                if (entry?.cloud) return entry;
+            }
+            return null;
+        },
+
+        get judgeConfirmation(): Confirmation | null {
+            const host = this.judgeHost;
+            return host ? pendingConfirmation(host, this.judgeModel) : null;
+        },
+
+        get candidateConfirmation(): Confirmation | null {
+            const host = this.candidateHost;
+            return host ? pendingConfirmation(host, this.selectedCloud) : null;
+        },
+
+        // While the destination is not confirmed no model is asked for.
+        get judgeDestinationPending(): boolean {
+            return this.judgeConfirmation?.what === "url";
+        },
+
+        get judgeNotice(): Notice | null {
+            const host = this.judgeHost;
+            const pending = this.judgeConfirmation;
+            return host && pending ? confirmNotice(pending, host.label, this.judgeName) : null;
+        },
+
+        get candidateNotice(): Notice | null {
+            const host = this.candidateHost;
+            const pending = this.candidateConfirmation;
+            if (!host || !pending) return null;
+            return confirmNotice(pending, host.label, this.selectedCloud?.name ?? null);
+        },
+
+        get judgeBadges(): Badge[] {
+            const host = this.judgeHost;
+            return host ? providerBadges(host) : [];
+        },
+
+        get judgeModelBadges(): Badge[] {
+            const host = this.judgeHost;
+            const model = this.judgeModel;
+            return host && model ? modelBadges(host, model) : [];
+        },
+
+        get candidateBadges(): Badge[] {
+            const host = this.candidateHost;
+            return host ? providerBadges(host) : [];
+        },
+
+        get judgeLoading(): boolean {
+            return Boolean(this.modelsLoading[this.judgeProviderId]);
+        },
+
+        // Why a provider that is confirmed has no models to choose from.
+        emptyListText(host: Provider | null): string {
+            if (!host || !host.confirmed) return "";
+            const list = this.modelLists[host.id];
+            if (list === undefined || list.length > 0) return "";
+            return this.modelErrors[host.id] || `no models on ${host.label}. is it running? test it in settings.`;
+        },
+
+        get judgeListProblem(): string {
+            return this.judgeByHand ? "" : this.emptyListText(this.judgeHost);
+        },
+
+        get candidateProblem(): string {
+            return this.emptyListText(this.candidateHost);
+        },
+
+        label(model: string): string {
+            return this.names[model] || shortName(model);
+        },
+
+        modelLabelOf(model: ModelEntry): string {
+            return modelLabel((name) => this.label(name), model);
+        },
+
+        pickJudgeProvider(id: string): void {
+            this.judgeProviderId = id;
+            this.judge = "";
+        },
+
+        pickCandidateProvider(id: string): void {
+            this.candidateProviderId = id;
+            this.selected = [];
+        },
+
+        // The choices follow what is connected: the providers first, then their
+        // models. Everything that is no longer there is replaced or dropped.
+        syncChoices(): void {
+            const ids = this.providers.map((p) => p.id);
+            if (!ids.includes(this.judgeProviderId)) this.judgeProviderId = ids[0] ?? "";
+            if (!ids.includes(this.candidateProviderId)) this.candidateProviderId = ids[0] ?? "";
+
+            for (const id of new Set([this.judgeProviderId, this.candidateProviderId])) {
+                const host = this.providers.find((p) => p.id === id);
+                if (host?.confirmed && this.modelLists[id] === undefined) void this.loadModelsOf(id);
+            }
+
+            const judgeHost = this.judgeHost;
+            const judgeList = this.modelLists[this.judgeProviderId];
+            if (
+                judgeHost &&
+                !namesByHand(judgeHost) &&
+                judgeList &&
+                !judgeList.some((m) => m.name === this.judge)
+            ) {
+                this.judge = pickDefaultModel(judgeList);
+            }
+
+            const candidateList = this.modelLists[this.candidateProviderId];
+            if (candidateList) {
+                const kept = this.selected.filter((name) => candidateList.some((m) => m.name === name));
+                if (kept.length !== this.selected.length) this.selected = kept;
+            }
+        },
+
+        async loadModelsOf(id: string): Promise<void> {
+            if (asking.has(id)) return;
+            asking.add(id);
+            this.modelsLoading = { ...this.modelsLoading, [id]: true };
+            try {
+                const response = await fetch(`/api/providers/${encodeURIComponent(id)}/models`);
+                const data = await response.json().catch(() => ({}));
+                if (response.status === 409) {
+                    // The view of the provider was behind: it says what to confirm.
+                    void this.loadProviders();
+                    return;
+                }
+                if (!response.ok) throw new Error(data.error || `request failed (${response.status})`);
+                this.setModels(id, Array.isArray(data.models) ? (data.models as ModelEntry[]) : []);
+            } catch (e) {
+                console.error("Failed to load the models:", e);
+                this.modelErrors = { ...this.modelErrors, [id]: errorText(e) };
+                this.setModels(id, []);
+            } finally {
+                asking.delete(id);
+                this.modelsLoading = { ...this.modelsLoading, [id]: false };
+            }
+        },
+
+        setModels(id: string, models: ModelEntry[]): void {
+            this.modelLists = { ...this.modelLists, [id]: models };
+            this.names = shortNames(
+                Object.values(this.modelLists)
+                    .flat()
+                    .map((m) => m.name),
+            );
+        },
+
+        // The next sync asks for the models again: the address or the key changed,
+        // or the user wants to look again.
+        forgetModels(id: string): void {
+            const without = <T>(map: Record<string, T>) =>
+                Object.fromEntries(Object.entries(map).filter(([key]) => key !== id));
+            this.modelLists = without(this.modelLists);
+            this.modelErrors = without(this.modelErrors);
+        },
+
+        async confirmJudge(): Promise<void> {
+            const pending = this.judgeConfirmation;
+            if (pending && !(await this.confirmProvider(pending.provider, pending.what))) {
+                this.formError = this.providersError;
+            }
+        },
+
+        async confirmCandidates(): Promise<void> {
+            const pending = this.candidateConfirmation;
+            if (pending && !(await this.confirmProvider(pending.provider, pending.what))) {
+                this.formError = this.providersError;
+            }
+        },
+
+        // The line of the topbar while nothing runs.
+        get idleStatus(): { tone: string; text: string } {
+            const host = this.candidateHost;
+            if (!host) return { tone: "text-warn", text: "no provider connected" };
+            if (!host.confirmed) return { tone: "text-warn", text: `${host.label} · not confirmed` };
+            const list = this.modelLists[host.id];
+            if (list === undefined) {
+                return { tone: "text-fg-muted", text: `${host.label} · loading models…` };
+            }
+            if (list.length === 0) return { tone: "text-warn", text: `${host.label} · no models` };
+            const parts = [`${host.label} · ${list.length} model${list.length === 1 ? "" : "s"}`];
+            const judge = this.judgeHost;
+            const latency = this.judgeByHand ? judgeLatency(this.preflight) : null;
+            if (judge && latency !== null) parts.push(`judge ${hostOf(judge.base_url)} ${latency} ms`);
+            return { tone: "text-fg-muted", text: parts.join(" · ") };
+        },
+
         // First screen: the state of the form as status rows.
         get checklist(): ChecklistRow[] {
+            const host = this.judgeHost;
+            const pending = this.judgeConfirmation;
             let judge: { state: string; meta: string };
-            if (this.judgeProvider === "openai") {
-                if (this.connectionEditing) judge = { state: "queued", meta: "editing connection" };
-                else if (!this.connectionLoaded) judge = { state: "queued", meta: "loading connection…" };
-                else if (!this.connection) judge = { state: "error", meta: "no connection saved" };
-                else if (!this.judgeName) judge = { state: "queued", meta: "set the judge model" };
-                else judge = { state: "done", meta: `${this.judgeName} · ${hostOf(this.connection.base_url)}` };
-            } else if (!this.modelsLoaded) judge = { state: "queued", meta: "loading models…" };
-            else if (this.models.length === 0) {
-                judge = { state: "error", meta: "no models. is ollama running?" };
-            } else if (this.judge) {
-                judge = {
-                    state: "done",
-                    meta: this.label(this.judge) + (this.judgeProvider === "ollama_cloud" ? " · cloud" : ""),
-                };
-            } else judge = { state: "queued", meta: "not selected" };
+            if (!this.providersLoaded) judge = { state: "queued", meta: "loading providers…" };
+            else if (this.providers.length === 0) judge = { state: "error", meta: "no provider connected" };
+            else if (!host) judge = { state: "queued", meta: "not selected" };
+            else if (pending) {
+                const meta =
+                    pending.what === "cloud"
+                        ? `confirm the cloud route of ${this.judgeName}`
+                        : `confirm the destination of ${host.label}`;
+                judge = { state: "queued", meta };
+            } else if (!this.judgeName) {
+                let meta = "choose a judge model";
+                if (this.judgeByHand) meta = "set the judge model";
+                else if (this.modelLists[host.id] === undefined) meta = "loading models…";
+                judge = { state: "queued", meta };
+            } else {
+                judge = { state: "done", meta: `${this.label(this.judgeName)} · ${host.label}` };
+            }
 
             const picked = this.selected.length;
-            const candidates = picked
-                ? { state: "done", meta: `${picked} selected` }
-                : { state: "queued", meta: "none selected" };
+            const asked = this.candidateConfirmation;
+            let candidates: { state: string; meta: string };
+            if (this.providers.length === 0) candidates = { state: "queued", meta: "no runtime" };
+            else if (asked) {
+                const where = this.candidateHost?.label ?? "";
+                candidates = {
+                    state: "queued",
+                    meta: asked.what === "cloud" ? "confirm the cloud route" : `confirm the destination of ${where}`,
+                };
+            } else {
+                candidates = picked
+                    ? { state: "done", meta: `${picked} selected` }
+                    : { state: "queued", meta: "none selected" };
+            }
 
             const ready = this.cases.filter((c) => c.question.trim()).length;
             const cases =
@@ -140,47 +396,6 @@ export function setupSlice() {
                 { key: "cases", label: "03 test cases", ...cases },
                 { key: "run", label: "04 run evaluation", ...runRow },
             ];
-        },
-
-        label(model: string): string {
-            return this.names[model] || shortName(model);
-        },
-
-        async loadModels(): Promise<void> {
-            this.modelsLoaded = false;
-            try {
-                const response = await fetch("/api/models");
-                const data: { models?: unknown } = await response.json();
-                this.models = Array.isArray(data.models) ? (data.models as string[]) : [];
-            } catch (e) {
-                console.error("Failed to load models:", e);
-                this.models = [];
-            }
-            this.names = shortNames(this.models);
-            this.modelsLoaded = true;
-            // Let x-for render the <option>s before the value is set.
-            await magic(this).$nextTick();
-            this.ensureJudge();
-            this.selected = this.selected.filter((m) => this.models.includes(m));
-        },
-
-        get remoteJudge(): boolean {
-            return this.judgeProvider !== "ollama";
-        },
-
-        // The model the judge calls name.
-        get judgeName(): string {
-            return this.judgeProvider === "openai" ? (this.connection?.model ?? "") : this.judge;
-        },
-
-        get judgeChoices(): string[] {
-            return judgeModelsOf(this.models, this.judgeProvider);
-        },
-
-        ensureJudge(): void {
-            if (this.judgeProvider === "openai") return;
-            const list = this.judgeChoices;
-            if (!list.includes(this.judge)) this.judge = list[0] ?? "";
         },
 
         addCase(): void {
@@ -247,7 +462,7 @@ export function setupSlice() {
                 if (!response.ok) {
                     throw new Error(data.error || `request failed (${response.status})`);
                 }
-                this.applyProject(data as ImportedProject);
+                await this.applyProject(data as ImportedProject);
             } catch (e) {
                 const known = e instanceof ProjectFileError || e instanceof Error;
                 if (!known) console.error("Failed to import the project:", e);
@@ -258,17 +473,21 @@ export function setupSlice() {
             }
         },
 
-        applyProject(project: ImportedProject): void {
-            const provider = project.judge_provider as JudgeProvider;
-            const plan = planImport(
-                project,
-                this.models,
-                judgeModelsOf(this.models, provider),
-                this.connection ? this.connection.model : null,
-            );
-            this.judgeProvider = provider;
-            if (plan.judge !== null) this.judge = plan.judge;
-            this.selected = plan.selected;
+        async applyProject(project: ImportedProject): Promise<void> {
+            // What the file names is checked against the models of its providers.
+            for (const id of new Set([project.judge_provider, project.candidate_provider])) {
+                const host = this.providers.find((p) => p.id === id);
+                if (host?.confirmed && this.modelLists[id] === undefined) await this.loadModelsOf(id);
+            }
+            const plan = planImport(project, this.providers, this.modelLists);
+            if (plan.judgeProvider !== null) {
+                this.judgeProviderId = plan.judgeProvider;
+                this.judge = plan.judge ?? "";
+            }
+            if (plan.candidateProvider !== null) {
+                this.candidateProviderId = plan.candidateProvider;
+                this.selected = plan.selected;
+            }
             this.baseRationale = project.base_rationale;
             this.cases = project.test_cases.map((c) => newCase({ ...formCase(c), open: false }));
             this.paramValues = paramsFromForm(this.paramGroups, project);
@@ -285,16 +504,19 @@ export function setupSlice() {
         // The first problem of the form and the section it is in.
         problem(): { section: SetupSection; text: string } | null {
             const judge = (text: string) => ({ section: "judge" as const, text });
-            if (this.judgeProvider === "openai") {
-                if (!this.connection) return judge("connect the openai api first.");
-                if (this.connectionEditing) return judge("save the connection first.");
-                if (!this.judgeName) return judge("set the judge model in the connection.");
-            } else if (!this.judgeName) {
-                return judge("choose a judge model.");
+            const candidates = (text: string) => ({ section: "candidates" as const, text });
+            const asked = (c: Confirmation) =>
+                c.what === "cloud" ? "confirm the cloud route first." : "confirm the destination first.";
+
+            if (this.providers.length === 0) return judge("connect a provider first.");
+            if (!this.judgeHost) return judge("choose a provider for the judge.");
+            if (this.judgeConfirmation) return judge(asked(this.judgeConfirmation));
+            if (!this.judgeName) {
+                return judge(this.judgeByHand ? "set the judge model." : "choose a judge model.");
             }
-            if (this.selected.length === 0) {
-                return { section: "candidates", text: "select at least one candidate." };
-            }
+            if (!this.candidateHost) return candidates("choose a provider for the candidates.");
+            if (this.candidateConfirmation) return candidates(asked(this.candidateConfirmation));
+            if (this.selected.length === 0) return candidates("select at least one candidate.");
             const index = this.cases.findIndex((c) => !c.question.trim());
             if (index !== -1) {
                 this.cases[index].open = true;
@@ -321,7 +543,8 @@ export function setupSlice() {
         buildPayload(estimate = false): EvaluatePayload {
             return {
                 judge: this.judgeName,
-                judge_provider: this.judgeProvider,
+                judge_provider: this.judgeProviderId,
+                candidate_provider: this.candidateProviderId,
                 candidates: [...this.selected],
                 base_rationale: this.baseRationale.trim(),
                 test_cases: this.cases
@@ -345,11 +568,13 @@ export function setupSlice() {
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) {
+                    // What was confirmed elsewhere or is not any more: look again.
+                    if (parseConfirmation(response.status, data)) void this.loadProviders();
                     throw new Error(data.error || `request failed (${response.status})`);
                 }
                 this.startRun(data.task_id, {
                     judge: payload.judge,
-                    cloud: payload.judge_provider !== "ollama",
+                    cloud: data.mode === "cloud",
                     candidates: payload.candidates,
                     // The ids the server gave the questions.
                     questions: Array.isArray(data.questions)

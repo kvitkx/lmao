@@ -7,118 +7,76 @@
 
     <div class="flex flex-col gap-22">
 
-        {# 01 judge: where it runs, then what it is #}
+        {# 01 judge: which provider serves it, then which model #}
         <div class="flex flex-col gap-8">
             {{ ui.setup_label("01 judge", "judge") }}
             <div id="setup-judge" x-show="!setupFolds.judge" class="flex flex-col gap-8">
-            {{ ui.tabs("judgeProvider", [("ollama", "local"), ("ollama_cloud", "ollama cloud"), ("openai", "openai api")], "judge provider", fill=True) }}
-
-            <div id="panel-judgeProvider" role="tabpanel" :aria-labelledby="'tab-judgeProvider-' + judgeProvider"
-                 class="flex flex-col gap-8">
-
-                {# local and ollama cloud: an installed model #}
-                <div x-show="judgeProvider !== 'openai'" class="flex flex-col gap-8">
-                    <label class="flex flex-col gap-8">
-                        <span class="sr-only" x-text="judgeProvider === 'ollama' ? 'local judge model' : 'ollama cloud judge model'"></span>
-                        <span class="relative block">
-                            <select @change="judge = $event.target.value" :disabled="judgeChoices.length === 0"
-                                    class="w-full appearance-none bg-bg border border-line pl-12 pr-36 py-10 text-fg focus:border-fg outline-none disabled:text-fg-muted">
-                                <option value="" disabled :selected="!judge" class="bg-bg"
-                                        x-text="judgeChoices.length ? 'select judge' : (judgeProvider === 'ollama' ? 'no local models' : 'no cloud models')"></option>
-                                <template x-for="m in judgeChoices" :key="m">
-                                    <option :value="m" :selected="m === judge" x-text="label(m)" :title="m" class="bg-bg"></option>
-                                </template>
-                            </select>
-                            <svg class="absolute right-12 top-1/2 -translate-y-1/2 pointer-events-none text-fg-muted"
-                                 width="12" height="12" viewBox="0 0 12 12" fill="none"
-                                 stroke="currentColor" aria-hidden="true">
-                                <path d="M2 4l4 4 4-4"/>
-                            </svg>
-                        </span>
-                    </label>
-                    <p x-show="judgeProvider === 'ollama_cloud'" class="text-fg-muted">grades in parallel. prompts and answers leave this machine.</p>
-                    <p x-show="judgeProvider === 'ollama_cloud' && !judgeChoices.length" class="text-fg-muted">cloud models are named …-cloud: pull one with ollama.</p>
-                </div>
-
-                {# openai api: the saved connection is the judge #}
-                <div x-show="judgeProvider === 'openai'" x-cloak class="flex flex-col gap-8">
-
-                    {# no connection #}
-                    <div x-show="connectionLoaded && !connection && !connectionEditing" x-cloak
-                         class="border border-line p-15 flex flex-col gap-12">
-                        <span>no connection</span>
-                        <p class="text-fg-muted">the judge needs an endpoint and an api key.</p>
-                        <button type="button" @click="editConnection()"
-                                class="w-full text-center border border-fg-muted text-fg px-22 py-13 hover:border-fg">+ add connection</button>
+                {{ ui.no_provider() }}
+                <div x-show="judgeHost" x-cloak class="flex flex-col gap-8">
+                    <div x-show="providers.length > 1">
+                        {{ ui.provider_select("judgeProviderId", "pickJudgeProvider($event.target.value)") }}
                     </div>
+                    {{ ui.badge_row("judgeBadges") }}
 
-                    {# saved: the spec sheet and the result of the last test #}
-                    <div x-show="connection && !connectionEditing" x-cloak class="flex flex-col gap-8">
-                        <div class="bg-bg border border-line p-12 flex flex-col gap-8 font-mono">
-                            <template x-for="r in specRows" :key="r.label">
-                                <div class="flex gap-12">
-                                    <span class="w-64 shrink-0 text-fg-muted" x-text="r.label"></span>
-                                    <span class="min-w-0 break-words" x-text="r.value"></span>
-                                </div>
-                            </template>
-                            <div class="h-px bg-line" aria-hidden="true"></div>
-                            <div class="flex items-center gap-8" :class="connectionStatus.tone">
-                                {{ ui.activity_dot("connectionStatus.dot") }}
-                                <span class="min-w-0 break-words" x-text="connectionStatus.text"></span>
+                    {# the model: asked for only once the destination is confirmed #}
+                    <div x-show="!judgeDestinationPending" x-cloak class="flex flex-col gap-8">
+                        <template x-if="!judgeByHand">
+                            <label class="flex flex-col gap-8">
+                                <span class="text-fg-muted">model</span>
+                                <span class="relative block">
+                                    <select @change="judge = $event.target.value" :disabled="judgeModels.length === 0"
+                                            class="w-full appearance-none bg-bg border border-line pl-12 pr-36 py-10 text-fg focus:border-fg outline-none disabled:text-fg-muted">
+                                        <option value="" disabled :selected="!judge" class="bg-bg"
+                                                x-text="judgeModels.length ? 'select judge' : (judgeLoading ? 'loading models…' : 'no models')"></option>
+                                        <template x-for="m in judgeModels" :key="m.name">
+                                            <option :value="m.name" :selected="m.name === judge" x-text="modelLabelOf(m)" :title="m.name" class="bg-bg"></option>
+                                        </template>
+                                    </select>
+                                    {{ ui.chevron() }}
+                                </span>
+                            </label>
+                        </template>
+                        <template x-if="judgeByHand">
+                            <div class="flex flex-col gap-8">
+                                <label class="flex flex-col gap-8">
+                                    <span class="text-fg-muted">model</span>
+                                    <input type="text" x-model="judge" list="judge-models" autocomplete="off"
+                                           placeholder="e.g. gpt-4.1-mini"
+                                           class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none">
+                                </label>
+                                <datalist id="judge-models">
+                                    <template x-for="m in judgeModels" :key="m.name">
+                                        <option :value="m.name"></option>
+                                    </template>
+                                </datalist>
                             </div>
-                        </div>
-                        <div class="flex items-center gap-15 text-fg-muted">
-                            <button type="button" @click="editConnection()" class="hover:text-fg">edit connection</button>
-                            <button type="button" @click="testConnection()" :disabled="preflightBusy"
-                                    class="enabled:hover:text-fg disabled:cursor-not-allowed">test</button>
-                        </div>
+                        </template>
+                        {{ ui.badge_row("judgeModelBadges") }}
+                        {{ ui.warn_notice("judgeListProblem", "judgeListProblem", action="forgetModels(judgeProviderId)", action_label="reload") }}
                     </div>
-
-                    {# editing #}
-                    <div x-show="connectionEditing" x-cloak class="border border-line p-15 flex flex-col gap-12">
-                        <div class="flex justify-between items-center gap-15">
-                            <span>connection · openai</span>
-                            <button type="button" @click="cancelConnection()" class="text-fg-muted hover:text-fg">cancel</button>
-                        </div>
-                        {{ ui.field("base url", "connectionForm.base_url", placeholder="https://api.openai.com/v1", enter="saveConnection()") }}
-                        {{ ui.field("api key", "connectionForm.api_key", type="password", enter="saveConnection()",
-                                    placeholder_expr="connection ? maskedKey + ' · empty keeps it' : ''") }}
-                        {{ ui.field("model", "connectionForm.model", placeholder="e.g. gpt-4.1-mini", enter="saveConnection()") }}
-                        <div class="grid grid-cols-2 gap-12">
-                            {{ ui.field("price in, $/1M", "connectionForm.price_in", placeholder="optional", enter="saveConnection()") }}
-                            {{ ui.field("price out, $/1M", "connectionForm.price_out", placeholder="optional", enter="saveConnection()") }}
-                        </div>
-                        <p class="text-fg-muted">stored on the server, never shown again</p>
-                        <div class="flex items-center gap-15 text-fg-muted">
-                            <button type="button" @click="testConnection()" :disabled="connectionBusy || preflightBusy"
-                                    class="enabled:hover:text-fg disabled:cursor-not-allowed">test</button>
-                            <button type="button" @click="saveConnection()" :disabled="connectionBusy"
-                                    class="enabled:hover:text-fg disabled:cursor-not-allowed">save</button>
-                            <button type="button" x-show="connection" x-cloak @click="removeConnection()"
-                                    class="hover:text-fg">remove</button>
-                        </div>
-                    </div>
-
-                    {{ ui.warn_notice("connectionError", "connectionError") }}
+                    {{ ui.confirm_notice("judgeNotice", "confirmJudge()") }}
                 </div>
-            </div>
             </div>
         </div>
 
-        {# 02 candidates #}
-        <div class="flex flex-col" role="group" aria-labelledby="candidates-label">
+        {# 02 candidates: the models of one provider #}
+        <div class="flex flex-col gap-8" role="group" aria-labelledby="candidates-label">
             {{ ui.setup_label("02 candidates", "candidates", id="candidates-label") }}
-            <div id="setup-candidates" x-show="!setupFolds.candidates">
-
-            {{ ui.warn_notice("modelsLoaded && models.length === 0",
-                              "'no models found. is ollama running?'",
-                              action="loadModels()", action_label="reload", extra="mt-12") }}
-
-            <div class="max-h-240 overflow-y-auto">
-                <template x-for="m in models" :key="m">
-                    {{ ui.checkbox_row("selected", value="m", text_expr="label(m)", title_expr="m") }}
-                </template>
-            </div>
+            <div id="setup-candidates" x-show="!setupFolds.candidates" class="flex flex-col gap-8">
+                <p x-show="providersLoaded && providers.length === 0" x-cloak class="text-fg-muted">no models: a runtime lists its models here.</p>
+                <div x-show="candidateHost" x-cloak class="flex flex-col gap-8">
+                    <div x-show="providers.length > 1">
+                        {{ ui.provider_select("candidateProviderId", "pickCandidateProvider($event.target.value)") }}
+                    </div>
+                    {{ ui.badge_row("candidateBadges") }}
+                    {{ ui.confirm_notice("candidateNotice", "confirmCandidates()") }}
+                    {{ ui.warn_notice("candidateProblem", "candidateProblem", action="forgetModels(candidateProviderId)", action_label="reload") }}
+                    <div class="max-h-240 overflow-y-auto">
+                        <template x-for="m in candidateModels" :key="m.name">
+                            {{ ui.checkbox_row("selected", value="m.name", text_expr="modelLabelOf(m)", title_expr="m.name") }}
+                        </template>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -268,7 +226,7 @@
                 {{ ui.status_row("r.state", "r.label", "r.meta") }}
             </template>
         </div>
-        {# a remote judge: where the data goes #}
+        {# a judge on another machine: where the data goes #}
         <section x-show="route" x-cloak class="flex flex-col gap-15">
             {{ ui.section_label("route") }}
             <div class="grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-x-8">
@@ -290,11 +248,11 @@
             </div>
         </section>
 
-        {# openai: what the connection can do #}
-        <section x-show="judgeProvider === 'openai' && connection" x-cloak class="flex flex-col">
+        {# an api judge: what it can do #}
+        <section x-show="judgeByHand && judgeName && !judgeConfirmation" x-cloak class="flex flex-col">
             <div class="flex justify-between items-center gap-15 pb-8 border-b border-line text-fg-muted">
                 <span>preflight</span>
-                <button type="button" @click="testConnection()" :disabled="preflightBusy"
+                <button type="button" @click="runPreflight()" :disabled="preflightBusy"
                         class="enabled:hover:text-fg disabled:cursor-not-allowed"
                         x-text="preflightBusy ? 'testing…' : (preflight ? 'run again' : 'run')"></button>
             </div>
@@ -302,6 +260,7 @@
             <template x-for="c in (preflight ? preflight.checks : [])" :key="c.key">
                 {{ ui.status_row("c.state", "c.label", "preflightMeta(c)", mono=True) }}
             </template>
+            {{ ui.warn_notice("preflightError", "preflightError", extra="mt-12") }}
         </section>
 
         {# a remote judge: what a run costs #}

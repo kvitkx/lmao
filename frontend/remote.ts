@@ -1,20 +1,7 @@
-// A remote judge: provider choice, connection form, budget, preview and preflight. Pure; tested in tests/js/remote.test.ts.
+// A judge away from this machine: where its data goes, the budget of a run, the
+// request preview and the checks of its provider. Pure; tested in tests/js/remote.test.ts.
 
 import type { Figure } from "./report.ts";
-
-export type JudgeProvider = "ollama" | "ollama_cloud" | "openai";
-
-// Ollama cloud models are named `...-cloud` or `...:cloud`.
-export function isCloudModel(name: string): boolean {
-    return /[:-]cloud$/i.test(name);
-}
-
-// The installed models a judge of this provider can be. An openai judge is
-// named by hand: it lives at the API, not in Ollama.
-export function judgeChoices(models: string[], provider: JudgeProvider): string[] {
-    if (provider === "openai") return [];
-    return models.filter((m) => isCloudModel(m) === (provider === "ollama_cloud"));
-}
 
 export function hostOf(url: unknown): string {
     try {
@@ -65,7 +52,7 @@ export interface Budget {
 
 // Four key figures of the budget block: one short value each, the range is the
 // tooltip. `model` is the judge model the prices belong to, or null when the
-// provider has no prices (ollama cloud).
+// judge has no prices to set (it is not an api).
 export function budgetFigures(budget: Budget, model: string | null): Figure[] {
     const { judge_calls: calls, tokens } = budget;
     const mid = (range: Range) => (range.low + range.high) / 2;
@@ -82,7 +69,7 @@ export function budgetFigures(budget: Budget, model: string | null): Figure[] {
             title: span(budget.cost, dollars),
         };
     } else {
-        const caption = model === null ? "not priced" : "set the prices in the connection";
+        const caption = model === null ? "not priced" : "set the prices of the provider";
         cost = { label: "cost", value: "–", unit: "", caption };
     }
     return [
@@ -118,97 +105,33 @@ export interface Route {
     note: string;
 }
 
-// Where the data of a run goes. A local judge keeps everything on this machine.
+// What the route of a judge needs to know about it.
+export interface RouteInput {
+    leaves: boolean; // its prompts reach another machine
+    cloud: boolean; // a cloud model of an ollama: the prompts go to ollama.com
+    private: boolean; // the address is on this machine or on a private network
+    baseUrl: string;
+}
+
+// Where the data of a run goes. A judge whose data stays here has no route.
 export function routeOf(
-    provider: JudgeProvider,
+    judge: RouteInput | null,
     candidates: number,
-    baseUrl: string | null,
+    candidateLabel: string,
 ): Route | null {
-    if (provider === "ollama") return null;
-    const openai = provider === "openai";
-    const secure = openai ? isTls(baseUrl) : true;
+    if (!judge || !judge.leaves) return null;
+    const secure = judge.cloud ? true : isTls(judge.baseUrl);
+    const scope = judge.private && !judge.cloud ? "network" : "internet";
     return {
-        from: `candidates · ${candidates} · local ollama`,
+        from: `candidates · ${candidates} · ${candidateLabel}`,
         via: "lmao · blind grading",
-        to: openai ? `judge · ${hostOf(baseUrl) || "api"}` : "judge · ollama cloud",
+        to: judge.cloud ? "judge · ollama cloud" : `judge · ${hostOf(judge.baseUrl) || "api"}`,
         secure,
-        note: secure ? "internet · tls" : "network · no tls",
+        note: `${scope} · ${secure ? "tls" : "no tls"}`,
     };
 }
 
-// The saved connection as the API returns it: the key is never in it.
-export interface Connection {
-    base_url: string;
-    model: string;
-    price_in: number | null;
-    price_out: number | null;
-    key_last4: string;
-}
-
-export interface ConnectionForm {
-    base_url: string;
-    api_key: string;
-    model: string;
-    price_in: string;
-    price_out: string;
-}
-
-export interface ConnectionBody {
-    base_url: string;
-    api_key?: string;
-    model: string;
-    price_in: number | null;
-    price_out: number | null;
-}
-
-// A form the UI cannot send: the message is shown to the user as is.
-export class ConnectionFormError extends Error {}
-
-export function formOf(connection: Connection | null, model: string): ConnectionForm {
-    const price = (value: number | null | undefined) => (value == null ? "" : String(value));
-    return {
-        base_url: connection?.base_url ?? "",
-        api_key: "",
-        model,
-        price_in: price(connection?.price_in),
-        price_out: price(connection?.price_out),
-    };
-}
-
-// The request body of PUT /api/connection. An empty key is left out: the server
-// keeps the saved one (for the same base url only).
-export function connectionBody(form: ConnectionForm): ConnectionBody {
-    const price = (text: string, name: string): number | null => {
-        const clean = text.trim().replace(",", ".");
-        if (!clean) return null;
-        const value = Number(clean);
-        if (!Number.isFinite(value) || value < 0) {
-            throw new ConnectionFormError(`${name} must be a number, 0 or more.`);
-        }
-        return value;
-    };
-
-    const baseUrl = form.base_url.trim();
-    if (!baseUrl) throw new ConnectionFormError("enter the base url.");
-    const body: ConnectionBody = {
-        base_url: baseUrl,
-        model: form.model.trim(),
-        price_in: price(form.price_in, "price in"),
-        price_out: price(form.price_out, "price out"),
-    };
-    if ((body.price_in === null) !== (body.price_out === null)) {
-        throw new ConnectionFormError("set both prices or neither.");
-    }
-    const key = form.api_key.trim();
-    if (key) body.api_key = key;
-    return body;
-}
-
-export function maskedKey(last4: string): string {
-    return last4 ? `••••${last4}` : "••••";
-}
-
-// Reply of POST /api/connection/test, see core/preflight.py.
+// Reply of POST /api/providers/<id>/test, see core/preflight.py.
 export interface PreflightCheck {
     key: string;
     label: string;
@@ -252,69 +175,4 @@ export function previewText(preview: Preview): string {
         "",
         JSON.stringify(preview.body, null, 2),
     ].join("\n");
-}
-
-// --- the saved connection as a spec sheet -----------------------------------
-
-export interface SpecRow {
-    label: string;
-    value: string;
-}
-
-// 'https://api.openai.com/v1/' -> 'api.openai.com/v1'
-export function endpointOf(url: unknown): string {
-    try {
-        const parsed = new URL(String(url));
-        return `${parsed.host}${parsed.pathname.replace(/\/+$/, "")}`;
-    } catch {
-        return String(url ?? "");
-    }
-}
-
-// What is known about the judge call. `output` is known after a test; `seed` is
-// the one the request preview sends.
-export function specRows(
-    connection: Connection,
-    report: PreflightReport | null,
-    seed: unknown,
-): SpecRow[] {
-    const structured = report?.checks.find((c) => c.key === "structured");
-    let output = "–";
-    if (structured?.state === "done") {
-        const schema = !/plain JSON/i.test(structured.detail);
-        output = [schema ? "json_schema" : "json object", typeof seed === "number" ? `seed ${seed}` : ""]
-            .filter(Boolean)
-            .join(" · ");
-    }
-    return [
-        { label: "source", value: "openai-compatible" },
-        { label: "endpoint", value: endpointOf(connection.base_url) },
-        { label: "model", value: connection.model || "–" },
-        { label: "auth", value: `Bearer ${maskedKey(connection.key_last4)}` },
-        { label: "output", value: output },
-        { label: "egress", value: "remote · answers sent" },
-    ];
-}
-
-export interface ConnectionStatus {
-    dot: boolean;
-    tone: string;
-    text: string;
-}
-
-// The line under the spec sheet: the result of the last test.
-export function connectionStatus(report: PreflightReport | null, busy: boolean): ConnectionStatus {
-    if (busy) return { dot: true, tone: "text-fg", text: "testing…" };
-    if (!report) return { dot: false, tone: "text-fg-muted", text: "not tested yet" };
-    if (report.ok) {
-        const models = report.checks.find((c) => c.key === "models");
-        const count = /^(\d+) listed/.exec(models?.detail ?? "")?.[1];
-        const parts = ["reachable"];
-        if (models?.ms != null) parts.push(`${models.ms} ms`);
-        if (count) parts.push(`${count} model${count === "1" ? "" : "s"}`);
-        return { dot: true, tone: "text-fg", text: parts.join(" · ") };
-    }
-    const failed = report.checks.find((c) => c.state === "error");
-    const text = failed ? `${failed.label} · ${failed.detail}` : "the test failed";
-    return { dot: false, tone: "text-warn", text };
 }

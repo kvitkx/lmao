@@ -395,3 +395,18 @@ test("the lane options start with the automatic one, which sends nothing", () =>
         ["", "exclusive", "parallel"],
     );
 });
+
+test("pickDefaultModel prefers a model that runs here, namesByHand is for apis, modelLabel tags the cloud", () => {
+    const models = [
+        { name: "gpt-oss:120b-cloud", cloud: true },
+        { name: "llama3:8b", cloud: false },
+    ];
+
+    assert.equal(lib.pickDefaultModel(models), "llama3:8b");
+    assert.equal(lib.pickDefaultModel([models[0]]), "gpt-oss:120b-cloud");
+    assert.equal(lib.pickDefaultModel([]), "");
+    assert.equal(lib.namesByHand(provider()), true);
+    assert.equal(lib.namesByHand(env()), false);
+    assert.equal(lib.modelLabel((name) => name.toUpperCase(), models[0]), "GPT-OSS:120B-CLOUD · cloud");
+    assert.equal(lib.modelLabel((name) => name, models[1]), "llama3:8b");
+});

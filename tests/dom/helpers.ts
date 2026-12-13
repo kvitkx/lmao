@@ -124,7 +124,6 @@ export type Handler = (route: Route, url: URL) => Promise<void> | void;
 export interface ApiOptions {
     models?: string[];
     history?: HistoryRun[];
-    connection?: unknown;
     settings?: unknown;
     providers?: Provider[];
     kinds?: KindInfo[];
@@ -165,17 +164,19 @@ export async function mockApi(page: Page, options: ApiOptions = {}): Promise<str
 
         const custom = options.routes?.[key];
         if (custom) return custom(route, url);
-        if (key === "GET /api/models") {
-            return json(route, { models: options.models ?? MODELS });
-        }
         if (key === "GET /api/history") return json(route, options.history ?? []);
-        if (key === "GET /api/connection") {
-            return json(route, { connection: options.connection ?? null });
+        // The models of any provider: the ones of the options, cloud by their name.
+        if (/^GET \/api\/providers\/[^/]+\/models$/.test(key)) {
+            const models = (options.models ?? MODELS).map((name) => ({
+                name,
+                cloud: /[:-]cloud$/i.test(name),
+            }));
+            return json(route, { models });
         }
         if (key === "GET /api/settings") return json(route, options.settings ?? SETTINGS);
         if (key === "GET /api/providers") {
             return json(route, {
-                providers: options.providers ?? [],
+                providers: options.providers ?? [LOCAL_PROVIDER],
                 kinds: options.kinds ?? KINDS,
                 problems: options.problems ?? {},
             });

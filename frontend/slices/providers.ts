@@ -228,6 +228,7 @@ export function providersSlice() {
                 this.providerTests = Object.fromEntries(
                     Object.entries(this.providerTests).filter(([key]) => key !== id),
                 );
+                if (id) this.forgetModels(id);
                 await this.loadProviders();
                 this.cancelProviderForm();
                 this.announce(editing ? "provider saved." : "provider connected.");
@@ -252,6 +253,7 @@ export function providersSlice() {
                     lane: null,
                 });
                 if (!reply.ok) throw failure(reply);
+                this.forgetModels(this.providerFormId);
                 await this.loadProviders();
                 this.cancelProviderForm();
             } catch (e) {
@@ -266,6 +268,7 @@ export function providersSlice() {
             try {
                 const reply = await send("DELETE", path(id));
                 if (!reply.ok) throw failure(reply);
+                this.forgetModels(id);
                 await this.loadProviders();
                 return true;
             } catch (e) {

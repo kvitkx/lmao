@@ -82,7 +82,8 @@ def start_evaluation():
     409 `confirmation_required`. The payload becomes the project file of the run.
 
     Returns:
-        Response: A JSON response containing the generated task_id and status,
+        Response: A JSON response containing the generated task_id, status, the
+            ids of the questions and the mode of the run (`local` or `cloud`),
             or a 400 response describing what is wrong with the payload.
     """
     svc = get_services()
@@ -117,7 +118,12 @@ def start_evaluation():
 
     questions = [question.id for question in project.questions]
     return jsonify(
-        {"task_id": task_id, "status": "started", "questions": questions}
+        {
+            "task_id": task_id,
+            "status": "started",
+            "questions": questions,
+            "mode": facts.mode,
+        }
     ), 202
 
 
