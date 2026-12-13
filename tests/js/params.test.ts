@@ -130,3 +130,38 @@ test("paramsFromForm fills the form from an imported project", () => {
     assert.equal(values["judge.seed"], "");
     assert.equal(lib.readParams(groups, values).changed, 4);
 });
+
+test("launchOnly: llama.cpp takes the context window from the server, only in its own scope", () => {
+    const field = (scope: string, key: string) => ({ scope, key });
+    const kinds = (candidate: lib.ScopeKinds["candidate"], judge: lib.ScopeKinds["judge"]) => ({
+        candidate,
+        judge,
+    });
+
+    assert.equal(lib.launchOnly(field("candidate", "context_length"), kinds("llama_cpp", "ollama")), true);
+    assert.equal(lib.launchOnly(field("judge", "context_length"), kinds("llama_cpp", "ollama")), false);
+    assert.equal(lib.launchOnly(field("judge", "context_length"), kinds("ollama", "llama_cpp")), true);
+    assert.equal(lib.launchOnly(field("candidate", "temperature"), kinds("llama_cpp", "llama_cpp")), false);
+    assert.equal(lib.launchOnly(field("scoring", "context_length"), kinds("llama_cpp", "llama_cpp")), false);
+    assert.equal(lib.launchOnly(field("candidate", "context_length"), kinds(null, null)), false);
+});
+
+test("readParams leaves out what is skipped and does not count it", () => {
+    const withContext = lib.paramGroups([
+        ...REGISTRY,
+        entry({ key: "context_length", type: "int", default: null, bounds: [1, null], label: "Context length" }),
+    ]);
+    const values = {
+        ...lib.emptyValues(withContext),
+        "candidate.context_length": "4096",
+        "candidate.max_output_tokens": "2000",
+    };
+    const skip = lib.launchOnlyIds(withContext, { candidate: "llama_cpp", judge: null });
+
+    assert.deepEqual(lib.readParams(withContext, values, skip), {
+        payload: { candidate_params: { max_output_tokens: 2000 } },
+        error: null,
+        changed: 1,
+    });
+    assert.equal(lib.readParams(withContext, values).changed, 2);
+});

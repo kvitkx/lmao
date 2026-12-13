@@ -176,6 +176,14 @@ export function phaseStats(steps: Step[], groups: PhaseGroup[]): Record<string, 
     return out;
 }
 
+// The text of a failed run. The server names only the class of an exception.
+export function failureText(message: string | undefined): string {
+    if (message?.includes("UnloadFailed")) {
+        return "a model stayed in memory after it was unloaded. free the memory of the server (stop what holds the model), then resume.";
+    }
+    return message || "the evaluation failed.";
+}
+
 // Empty for missing, broken or negative durations (clock skew, lost start event).
 export function fmtSeconds(sec: unknown): string {
     return typeof sec === "number" && isFinite(sec) && sec >= 0 ? `${sec.toFixed(1)} s` : "";

@@ -165,11 +165,13 @@
                                         {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name", title_expr="f.description") }}
                                     </template>
                                     <template x-if="f.type !== 'bool'">
-                                        <label class="flex flex-col gap-8" :title="f.description">
+                                        <label class="flex flex-col gap-8"
+                                               :title="isLaunchOnly(f) ? 'llama.cpp takes the context window from --ctx-size when it starts' : f.description">
                                             <span class="text-fg-muted" x-text="f.name"></span>
                                             <input type="text" inputmode="decimal" x-model="paramValues[f.id]"
-                                                   :placeholder="f.placeholder"
-                                                   class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none">
+                                                   :disabled="isLaunchOnly(f)"
+                                                   :placeholder="isLaunchOnly(f) ? 'set when the server starts' : f.placeholder"
+                                                   class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none disabled:text-fg-muted disabled:cursor-not-allowed">
                                         </label>
                                     </template>
                                 </div>

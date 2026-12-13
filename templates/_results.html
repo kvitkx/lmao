@@ -479,6 +479,32 @@
                                 <div class="break-words" :class="li ? 'text-fg-muted' : ''" x-text="line"></div>
                             </template>
                         </div>
+                        {# what the servers told about the models: llama.cpp reports a quantization and a context window #}
+                        <template x-if="overview.runModels.length">
+                            <div class="flex flex-col gap-8">
+                                <div class="overflow-x-auto">
+                                    <div class="min-w-max">
+                                        <div class="grid grid-cols-[minmax(180px,1fr)_120px_150px_80px_90px] gap-x-15 py-8 border-b border-line text-fg-muted">
+                                            <div>model</div>
+                                            <div>provider</div>
+                                            <div>quantization</div>
+                                            <div>size GB</div>
+                                            <div>context</div>
+                                        </div>
+                                        <template x-for="m in overview.runModels" :key="m.provider + ':' + m.model">
+                                            <div class="grid grid-cols-[minmax(180px,1fr)_120px_150px_80px_90px] gap-x-15 py-8 border-b border-line">
+                                                <div class="min-w-0 truncate" x-text="m.short" :title="m.model"></div>
+                                                <div class="min-w-0 truncate text-fg-muted" x-text="m.provider"></div>
+                                                <div class="text-fg-muted" x-text="m.quantization"></div>
+                                                <div class="text-fg-muted tabular-nums" x-text="m.size"></div>
+                                                <div class="text-fg-muted tabular-nums" x-text="m.context"></div>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </div>
+                                <div class="text-fg-muted">quantization, size and context window as the server reported them once the model was loaded</div>
+                            </div>
+                        </template>
                     </section>
                 </div>
 

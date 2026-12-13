@@ -11,6 +11,7 @@ import {
     columnsThatFit,
     columnWindow,
     type ColumnWindow,
+    failureText,
     fmtClock,
     fmtSeconds,
     type Hidden,
@@ -520,7 +521,7 @@ export function runSlice() {
             }
             if (event.type === "cancelled") return this.stoppedRun();
             if (event.type === "error") {
-                return this.failRun(event.message || "the evaluation failed.", true);
+                return this.failRun(failureText(event.message), true);
             }
 
             const match = /^([a-z]+)_(start|done)$/.exec(event.type || "");

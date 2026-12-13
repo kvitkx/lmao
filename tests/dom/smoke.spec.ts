@@ -329,3 +329,52 @@ test("the provider manager lists what is connected and saves an edit", async ({ 
 
     await expect.poll(() => patched).toEqual({ label: "My Ollama" });
 });
+
+test("llama.cpp takes its context window from the server, so its field is disabled", async ({ page }) => {
+    const llamacpp = providerOf({
+        id: "llamacpp",
+        kind: "llama_cpp",
+        label: "llamacpp",
+        base_url: "http://llamacpp:8080",
+        source: "env",
+        locked: true,
+        exposure: "host",
+    });
+    await mockApi(page, { providers: [llamacpp] });
+    await page.goto("/");
+
+    await page.locator("#setup-params").getByRole("button", { name: "edit", exact: true }).click();
+
+    await expect(page.getByLabel("context length", { exact: true })).toBeDisabled();
+    await expect(page.getByLabel("judge context length")).toBeDisabled();
+    await expect(page.getByLabel("max output tokens")).toBeEnabled();
+});
+
+test("the results show what the servers said about the run", async ({ page }) => {
+    const results = runResults(RUN_ID, ["cand-a:1b"]);
+    results.run.warnings = [
+        "llamacpp: the server loads models by itself: start it with --no-models-autoload",
+    ];
+    results.run.models = [
+        {
+            provider: "llamacpp",
+            model: "cand-a:1b",
+            digest: null,
+            quantization: "Q4_K - Medium",
+            size_bytes: 485452288,
+            memory_bytes: null,
+            vram_bytes: null,
+            n_ctx: 2048,
+        },
+    ];
+    await mockApi(page, {
+        history: [historyEntry(RUN_ID, 1)],
+        results: { [RUN_ID]: results },
+    });
+    await page.goto("/");
+
+    await page.locator("#archive").getByRole("button", { name: /Smoke run/ }).click();
+
+    await expect(page.getByText("warning · llamacpp: the server loads models by itself")).toBeVisible();
+    await expect(page.getByText("Q4_K - Medium")).toBeVisible();
+});

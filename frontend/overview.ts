@@ -7,8 +7,10 @@ import {
     buildDetails,
     buildHardest,
     buildRunLines,
+    buildRunModels,
     type Details,
     type HardRow,
+    type RunModelRow,
 } from "./details.ts";
 import { domId, pad2, shortName, shortNames } from "./names.ts";
 import { buildChart, numeric, type Chart, type ChartPoint } from "./report.ts";
@@ -249,6 +251,7 @@ export interface Overview {
     details: Details;
     hardest: HardRow[];
     runLines: string[];
+    runModels: RunModelRow[];
 }
 
 export function buildOverview(data: ApiResults): Readonly<Overview> {
@@ -265,5 +268,6 @@ export function buildOverview(data: ApiResults): Readonly<Overview> {
         details: buildDetails(models, display, ranks, questions, data.thresholds),
         hardest: buildHardest(questions, display, ranks, data.thresholds),
         runLines: buildRunLines(data),
+        runModels: buildRunModels(data.run.models ?? [], display),
     });
 }

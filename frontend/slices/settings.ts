@@ -4,7 +4,9 @@
 
 import {
     emptyValues,
+    launchOnlyIds as launchOnlyOf,
     paramGroups,
+    type ParamField,
     type ParamGroup,
     type ParamsResult,
     type ParamValues,
@@ -42,9 +44,21 @@ export function settingsSlice() {
             return this.limits.map((field) => field.description).join(" · ");
         },
 
+        // The parameters that the server of the chosen provider takes only at its start.
+        get launchOnlyIds(): Set<string> {
+            return launchOnlyOf(this.paramGroups, {
+                candidate: this.candidateHost?.kind ?? null,
+                judge: this.judgeHost?.kind ?? null,
+            });
+        },
+
+        isLaunchOnly(field: ParamField): boolean {
+            return this.launchOnlyIds.has(field.id);
+        },
+
         // The parameters the form changed, ready for the payload.
         get paramsResult(): ParamsResult {
-            return readParams(this.paramGroups, this.paramValues);
+            return readParams(this.paramGroups, this.paramValues, this.launchOnlyIds);
         },
 
         get paramsMeta(): string {
