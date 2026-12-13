@@ -1,0 +1,10 @@
+services:
+  llamacpp:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:e36af9f4b2da432c19593c89b6f2dae927e031752a4adb4febc401a0631e0390
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -1,0 +1,43 @@
+services:
+  app:
+    environment:
+      - LLAMACPP_BASE_URL=http://llamacpp:8080
+    depends_on:
+      llamacpp:
+        # Started, not healthy: the app lists no models until the server answers,
+        # and a missing curl in the image must not keep the app from starting.
+        condition: service_started
+
+  llamacpp:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:5fc51507788384a3ff965ce5a9e970a26e6d2d8a869c10447834c320018f5f2a
+    restart: unless-stopped
+    # Router mode: the server keeps the models of /models and loads one on request.
+    # lmao loads and unloads them itself, so autoload is off and only one fits.
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --models-dir
+      - /models
+      - --models-max
+      - "1"
+      - --no-models-autoload
+      - --parallel
+      - "1"
+      - --jinja
+    volumes:
+      # `make up` checks MODELS_DIR; the placeholder only makes a bypass fail
+      # with a message that names the variable.
+      - type: bind
+        source: ${MODELS_DIR:-/set-MODELS_DIR}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s

@@ -7,12 +7,15 @@ MAKEFLAGS += --no-print-directory
 export UID := $(shell id -u)
 export GID := $(shell id -g)
 
-COMPOSE_GPU := $(if $(filter 1,$(GPU)),-f compose.gpu.yaml)
-CMD_DEV     := docker compose -f compose.yaml -f compose.dev.yaml $(COMPOSE_GPU)
-CMD_PROD    := docker compose -f compose.yaml -f compose.prod.yaml $(COMPOSE_GPU)
-CMD_ACTIVE  := $(if $(filter prod,$(ENV)),$(CMD_PROD),$(CMD_DEV))
+# What up, logs, shell and down act on. The same defaults everywhere, so
+# `make up` and `make down` always meet; scripts/compose-files.sh checks them.
+ENV     ?= prod
+RUNTIME ?= none
+GPU     ?= 0
 
-.PHONY: help models-volume dev prod run pull logs shell down format test css clean reset bump release-plan capture-llamacpp
+COMPOSE := scripts/dev/compose.sh
+
+.PHONY: help up run pull logs shell down format test css clean reset bump release-plan capture-llamacpp
 
 
 ##@ General
@@ -21,8 +24,10 @@ help: ##> Show this help message.
 	@awk 'BEGIN {FS = ":.*?##> "} /^##@/ { printf("\n\033[1;33m%s\033[0m\n", substr($$0, 5)); next; } /^[a-zA-Z0-9_.-]+:.*?##> / { printf("  \033[36m%-20s\033[0m %s\n", $$1, $$2); }' $(MAKEFILE_LIST)
 	@printf '\n\033[1;33mVariables\033[0m\n'
 	@printf '  \033[36m%-20s\033[0m %s\n' \
-		'ENV=prod|all' 'Environment for logs, shell and down (default: dev; all is for down only).' \
-		'GPU=1' 'Add the NVIDIA GPU to dev and prod (needs NVIDIA Container Toolkit).' \
+		'ENV=dev|prod' 'Environment for up, logs, shell and pull (default: prod). down also takes ENV=all.' \
+		'RUNTIME=...' 'ollama, llamacpp or none (default): the runtime that starts beside the app.' \
+		'GPU=1' 'NVIDIA GPU for the runtime (needs NVIDIA Container Toolkit and RUNTIME=ollama or llamacpp).' \
+		'MODELS_DIR=path' 'Folder with .gguf files for RUNTIME=llamacpp (mounted read-only).' \
 		'MODEL=name' 'Model to download with pull.' \
 		'ARGS=...' 'Arguments for pytest in test, for example ARGS="-k export -x".' \
 		'PART=...' 'Version part for bump: patch, minor or major (plus alpha, beta, rc or stable).'
@@ -30,49 +35,30 @@ help: ##> Show this help message.
 
 ##@ Environment
 
-# Internal: the models volume is external, so Compose does not create it.
-models-volume:
-	@docker volume inspect ollama >/dev/null 2>&1 || docker volume create ollama >/dev/null
-
-dev: models-volume ##> Start DEV with hot reload and css rebuild on port 5000.
-	@test -z "$$($(CMD_PROD) ps -q)" || { echo "prod is running: run 'make down ENV=prod' first (dev and prod share the models volume and the GPU)." >&2; exit 1; }
-	$(CMD_DEV) up --build -d
-	@echo "App is running at http://localhost:5000"
-
-prod: models-volume ##> Start PROD locally on port 2866.
-	@test -z "$$($(CMD_DEV) ps -q)" || { echo "dev is running: run 'make down' first (dev and prod share the models volume and the GPU)." >&2; exit 1; }
-	$(CMD_PROD) up --build -d
-	@echo "App is running at http://localhost:2866"
+up: ##> Start the app: ENV=dev|prod, RUNTIME=ollama|llamacpp|none, GPU=1, MODELS_DIR=...
+	scripts/dev/up.sh $(ENV) $(RUNTIME) $(GPU)
 
 run: static/css/app.css ##> Run on the host with uv (builds the css in Docker if needed).
 	uv run --locked flask --app app run
 
-# dev and prod never run together (see the guards above), so whichever Ollama
-# is up is the one to talk to. The models volume is shared, so the model is
-# available in both environments afterwards.
 pull: ##> Pull a model into the running Ollama (make pull MODEL=name).
 	@test -n "$(MODEL)" || { echo "Usage: make pull MODEL=name" >&2; exit 1; }
-	@if test -n "$$($(CMD_DEV) ps -q ollama)"; then \
-		$(CMD_DEV) exec ollama ollama pull "$(MODEL)"; \
-	elif test -n "$$($(CMD_PROD) ps -q ollama)"; then \
-		$(CMD_PROD) exec ollama ollama pull "$(MODEL)"; \
-	else \
-		echo "Ollama is not running: start it with 'make dev' or 'make prod'." >&2; \
-		exit 1; \
-	fi
+	$(COMPOSE) $(ENV) ollama 0 exec ollama ollama pull "$(MODEL)"
 
-logs: ##> Follow logs.
-	$(CMD_ACTIVE) logs -f
+logs: ##> Follow logs (the runtime's too with RUNTIME=...).
+	$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) logs -f
 
 shell: ##> Open bash in app.
-	$(CMD_ACTIVE) exec app /bin/bash
+	$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) exec app /bin/bash
 
-down: ##> Stop the environment.
+# A runtime that is not in the files is an orphan and --remove-orphans stops it,
+# so `make down` ends whatever `make up` started.
+down: ##> Stop the environment (ENV=all stops dev and prod).
 ifeq ($(ENV),all)
-	$(CMD_DEV) down --remove-orphans
-	$(CMD_PROD) down --remove-orphans
+	$(COMPOSE) dev none 0 down --remove-orphans
+	$(COMPOSE) prod none 0 down --remove-orphans
 else
-	$(CMD_ACTIVE) down --remove-orphans
+	$(COMPOSE) $(ENV) none 0 down --remove-orphans
 endif
 
 
@@ -109,12 +95,12 @@ capture-llamacpp:
 clean: ##> Remove reports and caches.
 	scripts/dev/clean.sh
 
-reset: ##> Clean + remove containers, prod history and the saved connection (models are kept).
+reset: ##> Clean + remove containers, prod history, saved providers and keys (models are kept).
 	scripts/dev/clean.sh --volumes
 
 ##@ Release
 
-bump: models-volume ##> Bump the version and open the release PR.
+bump: ##> Bump the version and open the release PR.
 	scripts/dev/bump.sh $(PART)
 
 release-plan: ##> Show the tag the current version would release.

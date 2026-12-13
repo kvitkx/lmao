@@ -104,8 +104,8 @@ project_version() {
     printf '%s\n' "$version"
 }
 
-# Run a one-off command in the dev service as the current user,
-# without starting Ollama: dev_run [RUN OPTIONS] SERVICE COMMAND...
+# Run a one-off command in the dev service as the current user, without
+# starting anything else: dev_run [RUN OPTIONS] SERVICE COMMAND...
 dev_run() {
     docker compose -f compose.yaml -f compose.dev.yaml \
         run --rm --no-deps --build \
