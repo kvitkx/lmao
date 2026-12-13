@@ -2,7 +2,7 @@
 // can be stopped and resumed, the estimate of a remote judge shows. The API is
 // mocked (helpers.ts); the logic itself is tested in tests/js and tests/*.py.
 
-import type { Budget, Connection, Preview } from "../../frontend/remote.ts";
+import type { Budget, Preview } from "../../frontend/remote.ts";
 import {
     JUDGE,
     RUN_ID,
@@ -11,7 +11,10 @@ import {
     fillForm,
     historyEntry,
     json,
+    KINDS,
+    LOCAL_PROVIDER,
     mockApi,
+    providerOf,
     runResults,
     sse,
     stoppedStream,
@@ -26,7 +29,7 @@ test("the page boots: Alpine starts and the models are listed", async ({ page })
     await expect(page).toHaveTitle("lmao");
     // x-cloak hides the first screen until Alpine has started
     await expect(page.getByText("new evaluation")).toBeVisible();
-    await expect(page.getByText("ollama · 3 models")).toBeVisible();
+    await expect(page.getByText("local · 3 models")).toBeVisible();
 });
 
 test("a model row of the answers tab folds and opens", async ({ page }) => {
@@ -95,12 +98,13 @@ test("a run is stopped, then resumed to its results", async ({ page }) => {
     });
     await page.goto("/");
 
-    await expect(page.getByText("ollama · 3 models")).toBeVisible();
+    await expect(page.getByText("local · 3 models")).toBeVisible();
     await fillForm(page, candidate);
     await page.getByRole("button", { name: "run evaluation" }).click();
     expect(started).toEqual({
         judge: JUDGE,
-        judge_provider: "ollama",
+        judge_provider: "local",
+        candidate_provider: "local",
         candidates: [candidate],
         base_rationale: "",
         test_cases: [{ question: "What is 2+2?" }],
@@ -120,13 +124,17 @@ test("a run is stopped, then resumed to its results", async ({ page }) => {
 
 test("a remote judge shows the budget and the request preview", async ({ page }) => {
     const candidate = "cand-a:1b";
-    const connection: Connection = {
+    const api = providerOf({
+        id: "openai",
+        label: "openai",
         base_url: "https://api.openai.com/v1",
-        model: "gpt-4.1-mini",
+        exposure: "network",
+        private: false,
+        lane: "parallel",
         price_in: 0.4,
         price_out: 1.6,
-        key_last4: "1234",
-    };
+        key: { source: "file", last4: "1234", env: "LMAO_SECRET_OPENAI" },
+    });
     const budget: Budget = {
         judge_calls: { references: 1, grades: 1, summary: 1, total: 3 },
         tokens: {
@@ -149,7 +157,7 @@ test("a remote judge shows the budget and the request preview", async ({ page })
     let sent: unknown;
 
     await mockApi(page, {
-        connection,
+        providers: [LOCAL_PROVIDER, api],
         routes: {
             "POST /api/budget": (route) => {
                 sent = route.request().postDataJSON();
@@ -159,8 +167,11 @@ test("a remote judge shows the budget and the request preview", async ({ page })
         },
     });
     await page.goto("/");
+    await expect(page.getByText("local · 3 models")).toBeVisible();
 
-    await page.getByRole("tab", { name: "openai api" }).click();
+    // the first picker is the judge's: an api judge is named by hand
+    await page.locator("#setup-judge select").first().selectOption("openai");
+    await page.getByLabel("model", { exact: true }).fill("gpt-4.1-mini");
     await fillForm(page, candidate);
 
     await expect(page.getByText("1 refs · 1 grades · 1 summary")).toBeVisible();
@@ -171,10 +182,51 @@ test("a remote judge shows the budget and the request preview", async ({ page })
     expect(sent).toEqual({
         judge: "gpt-4.1-mini",
         judge_provider: "openai",
+        candidate_provider: "local",
         candidates: [candidate],
         base_rationale: "",
         test_cases: [{ question: "What is 2+2?" }],
     });
+});
+
+test("without a provider the setup says so and leads to the settings", async ({ page }) => {
+    await mockApi(page, { providers: [] });
+    await page.goto("/");
+
+    await expect(page.getByText("no provider connected").first()).toBeVisible();
+    await page.getByRole("button", { name: "+ connect a provider" }).click();
+
+    await expect(page.getByText("01 providers")).toBeVisible();
+});
+
+test("an unconfirmed destination is confirmed before its models are asked for", async ({ page }) => {
+    const openai = providerOf({
+        id: "openai",
+        label: "openai",
+        base_url: "https://api.openai.com/v1",
+        exposure: "network",
+        private: false,
+        lane: "parallel",
+    });
+    let confirmed = false;
+    const calls = await mockApi(page, {
+        routes: {
+            "GET /api/providers": (route) =>
+                json(route, { providers: [{ ...openai, confirmed }], kinds: KINDS, problems: {} }),
+            "POST /api/providers/openai/confirm": (route) => {
+                confirmed = true;
+                return json(route, { provider: { ...openai, confirmed } });
+            },
+        },
+    });
+    await page.goto("/");
+
+    await expect(page.getByText("confirm where openai sends its calls").first()).toBeVisible();
+    expect(calls).not.toContain("GET /api/providers/openai/models");
+
+    await page.getByRole("button", { name: "confirm destination" }).first().click();
+
+    await expect.poll(() => calls.includes("GET /api/providers/openai/models")).toBe(true);
 });
 
 test("the wordmark shows the letters on hover and still goes home", async ({ page }) => {
@@ -204,7 +256,7 @@ test("the wordmark shows the letters on hover and still goes home", async ({ pag
 test("a setup section folds by its button and keeps what was typed", async ({ page }) => {
     await mockApi(page);
     await page.goto("/");
-    await expect(page.getByText("ollama · 3 models")).toBeVisible();
+    await expect(page.getByText("local · 3 models")).toBeVisible();
     await fillForm(page, "cand-a:1b", "Keep me");
 
     await page.getByRole("button", { name: "hide 04 test cases" }).click();
@@ -217,7 +269,7 @@ test("a setup section folds by its button and keeps what was typed", async ({ pa
 test("the settings screen opens from the top bar and leads back", async ({ page }) => {
     await mockApi(page);
     await page.goto("/");
-    await expect(page.getByText("ollama · 3 models")).toBeVisible();
+    await expect(page.getByText("local · 3 models")).toBeVisible();
 
     await page.getByRole("button", { name: "settings", exact: true }).click();
     await expect(page.getByText("02 limits")).toBeVisible();
@@ -234,4 +286,95 @@ test("the parameters of a run open from the setup panel", async ({ page }) => {
     await expect(page.getByText("defaults", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "edit", exact: true }).click();
     await expect(page.getByLabel("max output tokens")).toBeVisible();
+});
+
+test("the provider manager lists what is connected and saves an edit", async ({ page }) => {
+    let patched: unknown;
+    const api = providerOf({
+        id: "openai",
+        label: "openai",
+        base_url: "https://api.openai.com/v1",
+        exposure: "network",
+        private: false,
+        lane: "parallel",
+        confirmed: false,
+    });
+    await mockApi(page, {
+        providers: [LOCAL_PROVIDER, api],
+        kinds: [
+            { name: "ollama", single: true, connected: true, addable: false },
+            { name: "llama_cpp", single: true, connected: false, addable: true },
+            { name: "openai_compat", single: false, connected: true, addable: true },
+        ],
+        routes: {
+            "PATCH /api/providers/local": (route) => {
+                patched = route.request().postDataJSON();
+                return json(route, { provider: LOCAL_PROVIDER });
+            },
+        },
+    });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "settings", exact: true }).click();
+    await expect(page.getByText("01 providers")).toBeVisible();
+    await expect(page.getByText("http://ollama:11434 · from the environment")).toBeVisible();
+    await expect(page.getByText("destination not confirmed", { exact: false })).toBeVisible();
+    const providers = page.locator("section", { hasText: "01 providers" });
+    // llama.cpp is not connected: it is offered, not listed
+    await expect(providers.getByText("llama.cpp", { exact: true })).toBeHidden();
+
+    await providers.getByRole("button", { name: "edit", exact: true }).first().click();
+    await page.getByLabel("name (optional)").fill("My Ollama");
+    await page.getByRole("button", { name: "save provider" }).click();
+
+    await expect.poll(() => patched).toEqual({ label: "My Ollama" });
+});
+
+test("llama.cpp takes its context window from the server, so its field is disabled", async ({ page }) => {
+    const llamacpp = providerOf({
+        id: "llamacpp",
+        kind: "llama_cpp",
+        label: "llamacpp",
+        base_url: "http://llamacpp:8080",
+        source: "env",
+        locked: true,
+        exposure: "host",
+    });
+    await mockApi(page, { providers: [llamacpp] });
+    await page.goto("/");
+
+    await page.locator("#setup-params").getByRole("button", { name: "edit", exact: true }).click();
+
+    await expect(page.getByLabel("context length", { exact: true })).toBeDisabled();
+    await expect(page.getByLabel("judge context length")).toBeDisabled();
+    await expect(page.getByLabel("max output tokens")).toBeEnabled();
+});
+
+test("the results show what the servers said about the run", async ({ page }) => {
+    const results = runResults(RUN_ID, ["cand-a:1b"]);
+    results.run.warnings = [
+        "llamacpp: the server loads models by itself: start it with --no-models-autoload",
+    ];
+    results.run.models = [
+        {
+            provider: "llamacpp",
+            model: "cand-a:1b",
+            digest: null,
+            quantization: "Q4_K - Medium",
+            size_bytes: 485452288,
+            memory_bytes: null,
+            vram_bytes: null,
+            n_ctx: 2048,
+        },
+    ];
+    await mockApi(page, {
+        history: [historyEntry(RUN_ID, 1)],
+        results: { [RUN_ID]: results },
+    });
+    await page.goto("/");
+
+    await page.locator("#archive").getByRole("button", { name: /Smoke run/ }).click();
+
+    await expect(page.getByText("warning · llamacpp: the server loads models by itself")).toBeVisible();
+    await expect(page.getByText("Q4_K - Medium")).toBeVisible();
 });

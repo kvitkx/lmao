@@ -1,29 +1,8 @@
+# The app. A runtime (Ollama or llama.cpp) is an overlay in docker/, chosen by
+# `make up RUNTIME=...`; see scripts/compose-files.sh.
 services:
   app:
     restart: unless-stopped
-    environment:
-      - OLLAMA_BASE_URL=http://ollama:11434
-    depends_on:
-      ollama:
-        condition: service_healthy
-
-  ollama:
-    image: ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
-    restart: unless-stopped
-    environment:
-      - OLLAMA_MAX_LOADED_MODELS=1
-    volumes:
-      - ollama_data:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "ps"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-
-volumes:
-  # Shared by dev and prod and owned by the user, not by Compose:
-  # `docker compose down -v` never removes it. `make dev|prod` creates it if missing.
-  ollama_data:
-    external: true
-    name: ollama
+    extra_hosts:
+      # A runtime on the host is reached as host.docker.internal (Linux needs this line).
+      - "host.docker.internal:host-gateway"

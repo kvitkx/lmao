@@ -4,6 +4,7 @@
 import { expect as baseExpect, test as base } from "@playwright/test";
 import type { Page, Route } from "@playwright/test";
 
+import type { KindInfo, Provider } from "../../frontend/providers.ts";
 import type { HistoryRun } from "../../frontend/report.ts";
 import type {
     ApiResults,
@@ -57,19 +58,14 @@ const entry = (
 });
 
 export const SETTINGS = {
-    ollama: {
-        base_url: "http://localhost:11434",
-        saved: null,
-        env: "OLLAMA_BASE_URL",
-        env_value: null,
-        default: "http://localhost:11434",
-    },
     execution: { timeout_s: null, workers: null },
     registry: [
         entry("candidate", "max_output_tokens", "int", 1000, "Max output tokens"),
         entry("candidate", "temperature", "float", null, "Temperature"),
         entry("candidate", "think", "bool", false, "Thinking"),
+        entry("candidate", "context_length", "int", null, "Context length"),
         entry("judge", "seed", "int", 42, "Judge seed"),
+        entry("judge", "context_length", "int", 8192, "Judge context length"),
         entry("scoring", "pass_rate", "float", 0.7, "Pass rate threshold"),
         entry("execution", "workers", "int", 4, "Cloud workers", "server"),
         entry("execution", "timeout_s", "int", 600, "Call timeout (s)", "server"),
@@ -79,13 +75,61 @@ export const SETTINGS = {
 
 // --- mocked API -------------------------------------------------------------
 
+// --- providers --------------------------------------------------------------
+
+export const KINDS: KindInfo[] = [
+    { name: "ollama", single: true, connected: false, addable: true },
+    { name: "llama_cpp", single: true, connected: false, addable: true },
+    { name: "openai_compat", single: false, connected: false, addable: true },
+];
+
+export function providerOf(fields: Partial<Provider> = {}): Provider {
+    return {
+        id: "vllm",
+        kind: "openai_compat",
+        label: "vllm",
+        base_url: "http://localhost:8000/v1",
+        source: "user",
+        locked: false,
+        exposure: "loopback",
+        private: true,
+        lane: "exclusive",
+        group: "this_host",
+        lane_override: null,
+        url_saved: false,
+        confirmed: true,
+        cloud_confirmed: null,
+        key: { source: null, last4: "", env: "LMAO_SECRET_VLLM" },
+        price_in: null,
+        price_out: null,
+        can: { list: true, load: false, unload: false, meter: false },
+        ...fields,
+    };
+}
+
+// The Ollama of the Compose network: from the environment, so it is locked.
+export const LOCAL_PROVIDER = providerOf({
+    id: "local",
+    kind: "ollama",
+    label: "local",
+    base_url: "http://ollama:11434",
+    source: "env",
+    locked: true,
+    exposure: "host",
+    cloud_confirmed: true,
+    key: { source: null, last4: "", env: "LMAO_SECRET_LOCAL" },
+    can: { list: true, load: false, unload: true, meter: true },
+});
+
 export type Handler = (route: Route, url: URL) => Promise<void> | void;
 
 export interface ApiOptions {
     models?: string[];
     history?: HistoryRun[];
-    connection?: unknown;
     settings?: unknown;
+    providers?: Provider[];
+    kinds?: KindInfo[];
+    problems?: Record<string, string>;
     results?: Record<string, ApiResults>;
     // Anything else, keyed "METHOD /path": POST routes and the event stream.
     routes?: Record<string, Handler>;
@@ -122,14 +166,23 @@ export async function mockApi(page: Page, options: ApiOptions = {}): Promise<str
 
         const custom = options.routes?.[key];
         if (custom) return custom(route, url);
-        if (key === "GET /api/models") {
-            return json(route, { models: options.models ?? MODELS });
-        }
         if (key === "GET /api/history") return json(route, options.history ?? []);
-        if (key === "GET /api/connection") {
-            return json(route, { connection: options.connection ?? null });
+        // The models of any provider: the ones of the options, cloud by their name.
+        if (/^GET \/api\/providers\/[^/]+\/models$/.test(key)) {
+            const models = (options.models ?? MODELS).map((name) => ({
+                name,
+                cloud: /[:-]cloud$/i.test(name),
+            }));
+            return json(route, { models });
         }
         if (key === "GET /api/settings") return json(route, options.settings ?? SETTINGS);
+        if (key === "GET /api/providers") {
+            return json(route, {
+                providers: options.providers ?? [LOCAL_PROVIDER],
+                kinds: options.kinds ?? KINDS,
+                problems: options.problems ?? {},
+            });
+        }
         const id = /^GET \/api\/results\/([^/]+)$/.exec(key)?.[1];
         const saved = id ? options.results?.[id] : undefined;
         if (saved) return json(route, saved);
@@ -228,14 +281,15 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         results: candidates.map((model, i) => answerEntry(model, 95 - 20 * i, i)),
     };
     return {
-        schema_version: 6,
+        schema_version: 7,
         task_id: taskId,
         judge_model: JUDGE,
-        judge_provider: "ollama",
+        judge_provider: "local",
         mode: "local",
         judge_is_candidate: false,
         status: "completed",
         error: null,
+        error_kind: null,
         progress: { done: total, total },
         candidates,
         base_rationale: "",
@@ -243,9 +297,13 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         finished_at: "2026-01-01T12:00:30",
         run: {
             started_at: "2026-01-01T12:00:00",
+            warnings: [],
+            models: [],
             lmao_version: "3.2.0",
             providers: [
-                { id: "local", kind: "ollama", runtime: { name: "ollama", version: "0.0.0-test" } },
+                { id: "local", kind: "ollama",
+                exposure: "loopback",
+                can_unload: true, runtime: { name: "ollama", version: "0.0.0-test" } },
             ],
         },
         settings: {

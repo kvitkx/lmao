@@ -2,7 +2,7 @@
 
 The interface of a local engineering tool: strict, utilitarian, pure black. Structure comes from hairlines, not fills. Colour carries state and nothing else. Every screen is a dense, left-aligned column of text, numbers and small square markers.
 
-Stack: Flask templates, Tailwind CSS v4 and Alpine.js, with the front end in TypeScript. Everything is built ahead of time in Docker and nothing loads from another host. This document describes the interface as it is built; the sources of truth are `frontend/slices/` (the state of the page, one slice per concern, joined by `frontend/lmao.ts`) and the pure modules in `frontend/` (`names`, `run`, `markdown`, `report`, `cases`, `remote` and others, tested with `node --test`), and `templates/`.
+Stack: Flask templates, Tailwind CSS v4 and Alpine.js, with the front end in TypeScript. Everything is built ahead of time in Docker and nothing loads from another host. This document describes the interface as it is built; the sources of truth are `frontend/slices/` (the state of the page, one slice per concern, joined by `frontend/lmao.ts`) and the pure modules in `frontend/` (`names`, `run`, `markdown`, `report`, `cases`, `providers`, `remote` and others, tested with `node --test`), and `templates/`.
 
 ## 1. Principles
 
@@ -85,7 +85,7 @@ Three panels: setup (left), work area (centre), archive (right). Panels animate 
 | failed or connection lost | `failed · …` (warn); the notice offers `reconnect` (the run may still go on) |
 | finished while another screen is shown | `finished · …` and `open results` |
 | results | run name |
-| idle | `connecting…`, `no models found` (warn), or `ollama · N models` (muted), with `judge api.openai.com 142 ms` for a remote judge (latency of the last connection test) |
+| idle | `connecting…`, `no provider connected` (warn), `<provider> · not confirmed` (warn), or `<provider> · N models` (muted), with `judge api.openai.com 142 ms` for an api judge (latency of the last preflight); `<provider>` is the one of the candidates |
 
 **Keyboard.** `[` toggles setup, `]` toggles archive, `Esc` returns to the first screen. Keys are matched by `event.code`, so they work on any layout, and are ignored inside inputs and with modifiers.
 
@@ -106,10 +106,16 @@ One Jinja macro per component in `templates/_components.html`. Arguments named `
 | `status_row` | state (72px) \| label \| meta; `done`/`ready` fg, `running` link, `queued`/`skipped` muted, `error` warn |
 | `eval_block` | see section 5.3 |
 | `section_nav` | anchor buttons that scroll to `sec-<id>` of the open tab |
+| `badge` | a text tag with a 1px border, 13px: `muted` (`border-line text-fg-muted`), `fg` (chosen by the user) or `warn` (needs attention) |
+| `provider_select`, `badge_row` | a select of the connected providers, and the row of badges under it |
+| `no_provider`, `confirm_notice` | nothing is connected (a box that leads to the settings); a destination or a cloud route to confirm (`border-warn`, one button) |
+| `provider_form` | the form that connects or edits one provider (section 5.5) |
 
 **Buttons.** Primary `bg-fg text-bg px-22 py-13` (disabled `bg-line text-fg-muted`); secondary `border border-fg-muted text-fg px-22 py-13` (hover `border-fg`); small secondary `px-12 py-4` (`stop`); icon button `size-46` with a 16px stroke icon (`export project`, `import project`); text buttons (`collapse`, `remove`, `edit`, `show`) are muted, hover `text-fg`; warn button inside a notice `border border-warn px-15 py-9`. A select is the field box with a native `<select class="appearance-none">` and a 12px chevron.
 
 **Rank badge.** A 20px square with the model's two-digit rank by mean score (`01`), `border border-fg`. It never changes when a table is re-sorted and ties rows, chart points and bars together across the page. Thin border = ordinary, filled (`bg-fg text-bg`) = recommended, thick border = best on the metric shown (best score or fastest).
+
+**Provider badges.** Text tags, never colour alone, in this order: the kind (`ollama`, `llama.cpp`, `openai-compatible`); the origin of a provider of the environment (`compose` for a service of the Compose network, `env` for another address); where its models come from (`local`: on this machine or a private network, `internet`); the lane (`exclusive`: it shares the hardware of the run, one model in memory at a time; `parallel`: it runs elsewhere; `fg` tone when the user chose it); and `unconfirmed` (warn). A cloud model of a local ollama gets `cloud` and `parallel`. The tag says where the models come from, the lane says how a run uses the provider, and the user can change it. The exposure (loopback, host, network) is not shown.
 
 **Matrix cell.** An 18px square (12px in the legend) in a models × questions grid. State is encoded by shape and fill, never by colour alone, and every state is a class of the cell, never an `x-show` of a child (Alpine shows an `x-show` element one frame late but hides it at once, so a step that finished within a frame would keep its old mark).
 
@@ -140,29 +146,23 @@ The inner square is about 55% of the mark. A cell has a tooltip (`ministral-3:3b
 
 **Setup panel**, top to bottom, with `run evaluation` pinned to the bottom. Any input clears `formError`. Each heading has a `–` / `+` button that folds its section. Only the user folds: the sections start open, a folded section keeps its fields (`x-show`, not `x-if`), and a form error unfolds the section it is in.
 
-1. **01 judge**: a full-width tab `local` / `ollama cloud` / `openai api`. Local: a select of installed non-cloud models. Ollama cloud: a select of models named `…-cloud` or `…:cloud`, with a hint that grading runs in parallel and data leaves the machine. OpenAI api: the saved connection is the judge (below).
-2. **02 candidates**: a scrolling list of checkbox rows (max 240px); empty state is a warn notice with `reload`.
+1. **01 judge**: adaptive to what is connected (`/api/providers`). Nothing connected: a box `no provider connected` with `+ connect a provider`, which opens the settings. One provider: no picker. Several: a `provider` select, with the badges of the chosen one under it. Then the `model`: a select of the models of an ollama or llama.cpp (a cloud model is tagged `cloud` and is never chosen by default), or a text field with the models as suggestions for an openai-compatible api, whose judge is named by hand. The model list is asked for only once the destination is confirmed.
+2. **02 candidates**: the same provider select and badges, then a scrolling list of checkbox rows (max 240px) of that provider's models. An empty list is a warn notice with `reload`.
 3. **03 judge criteria (optional)**: a textarea applied to every question.
 4. **04 test cases**: an expanded case (`case 01 · collapse · remove`) has tag, question, reference answer and specific criteria; a collapsed one is `case 02 · tag · edit`. `+ add test case`.
 
-5. **05 parameters**: a folded row (`defaults` or `N changed`, the groups, `edit`). Open, it has a field per run-level entry of the settings registry (`GET /api/settings`), grouped as candidates, judge, scoring and execution: a number field with the default as placeholder, a checkbox row for a switch. A blank field, or a value equal to the default, is not sent; a value the server would refuse is named when the form is checked.
+5. **05 parameters**: a folded row (`defaults` or `N changed`, the groups, `edit`). Open, it has a field per run-level entry of the settings registry (`GET /api/settings`), grouped as candidates, judge, scoring and execution: a number field with the default as placeholder, a checkbox row for a switch. A blank field, or a value equal to the default, is not sent; a value the server would refuse is named when the form is checked. `context length` is disabled, and not sent, while the provider of the candidates or of the judge is llama.cpp, which fixes it when the server starts.
 
-**Project file.** Beside `run evaluation` sit two icon buttons: `export project` (download icon) and `import project` (upload icon). Export asks the server to build the project from the form (`POST /api/project/export`), so the file is the one a run would start from; the local Ollama URL is left out and the key is never in it. Import (`POST /api/project/import`) replaces the whole setup; a problem in the file is shown with its line, and what the form cannot take over (a model that is not installed, a judge connection that differs) is listed in a muted line under the buttons. Question ids of the file are kept, and need not be `q1…qN`.
+**Project file.** Beside `run evaluation` sit two icon buttons: `export project` (download icon) and `import project` (upload icon). Export asks the server to build the project from the form (`POST /api/project/export`), so the file is the one a run would start from; the local Ollama URL is left out and the key is never in it. Import (`POST /api/project/import`) replaces the whole setup; a problem in the file is shown with its line, and what the form cannot take over (a model that is not installed, a provider of the file that is not connected, or another kind or at another address: `provider_issues` says which) is listed in a muted line under the buttons. Question ids of the file are kept, and need not be `q1…qN`.
 
-**Connection (openai api).** Four states:
-- *none*: `no connection`, a one-line explanation and `+ add connection`.
-- *saved*: a mono spec sheet on `bg-bg` (`source`, `endpoint`, `model`, `auth` as `Bearer ••••a1b2`, `output` as `json_schema · seed 42` once tested, `egress`) with a status line (`reachable · 142 ms · 12 models`, or `not tested yet`), then `edit connection` and `test`.
-- *editing*: `base url`, `api key`, `model`, optional `price in` / `price out` (per million tokens, only for the budget), the note `stored on the server, never shown again`, and `test`, `save` and `remove`. An empty key keeps the saved one only while the base url stays the same. `Enter` saves.
-- *error*: the status line shows the first failed check in warn (`model list · no models (HTTP 404): …`). A pasted endpoint (`…/chat/completions`) is cut back to the base url on save.
-
-`test` saves a form being edited first, then tests the saved connection: the key never comes from the request.
+**Confirmations.** A destination on the network, and the cloud models of a local ollama, are not called until the user agrees (409 `confirmation_required`). The setup panel shows a `border-warn` notice in place of the model list, with the destination and what is sent there, and one button: `confirm destination` (the key is bound to that address) or `confirm cloud route` (the prompts of `…-cloud` models go to ollama.com although the ollama is local). The checklist row says what to confirm, and `run evaluation` refuses with the same words. Nothing is asked for before the confirmation, not even a list of models.
 
 **Centre: the first screen.** A `max-w-560` block, the muted full name `local model assessment operator`, `new evaluation` (`text-heading`), one muted line, then sections separated by `section_label`:
 1. **checklist**: `01 judge`, `02 candidates`, `03 test cases`, `04 run evaluation` as status rows.
-2. **route** (remote judge): three boxes joined by labelled arrows (`candidates · N · local ollama` → *answers* → `lmao · blind grading` → *prompt* → `judge · api.openai.com`, *grade* back), with `this machine` on the left and `internet · tls` on the right (`network · no tls` in warn for an http base url).
-3. **preflight** (openai): status rows for model list, structured output, seed and temperature, token usage and rate limit (`not measured`); a failed model list skips the rest.
-4. **budget · estimate for this run** (remote judge): four cells between hairlines, with the exact range in the tooltip: `judge calls`, `tokens`, `cost` (`–` without prices) and `sent out`. It follows the form with a short delay and disappears while the form is incomplete.
-5. **request preview** (remote judge): a code box `grading call · no model names` with `copy as curl`. It is the real request of one grading call, built by the provider that sends it, with placeholders for the question, reference and answer; the key is redacted and the curl line reads `$API_KEY`.
+2. **route** (a judge whose data leaves this machine: a provider on the network, or a cloud model of a local ollama): three boxes joined by labelled arrows (`candidates · N · local` → *answers* → `lmao · blind grading` → *prompt* → `judge · api.openai.com` or `judge · ollama cloud`, *grade* back), with `this machine` on the left and `internet · tls` on the right (`network · no tls` in warn for an http address, `network · tls` for a private https one).
+3. **preflight** (an openai-compatible judge; ollama and llama.cpp are tested in the settings): status rows for model list, structured output, seed and temperature, token usage and rate limit (`not measured`); a failed model list skips the rest.
+4. **budget · estimate for this run** (a judge that works elsewhere: on the network, or in the parallel lane): four cells between hairlines, with the exact range in the tooltip: `judge calls`, `tokens`, `cost` (`–` without the prices of the provider) and `sent out`. It follows the form with a short delay and disappears while the form is incomplete.
+5. **request preview** (same judges): a code box `grading call · no model names` with `copy as curl`. It is the real request of one grading call, built by the provider that sends it, with placeholders for the question, reference and answer; the key is redacted and the curl line reads `$API_KEY`.
 
 `back to run` appears while a run is in progress, `open setup` while the panel is closed.
 
@@ -189,12 +189,12 @@ The setup panel closes. Elapsed time and step count are in the topbar.
 **Header.** Run name (`text-heading`); on the right `resume` (unfinished runs), `export json csv md print`. Two tabs, `overview` and `answers`, with an anchor navigation of the open tab on their right. A run that did not finish shows a note and the label `recommended so far`.
 
 **Overview**
-- **01 summary**: the verdict (`recommended` or `no recommendation`, short model name, the rule in words) beside four key figures of the recommended model (mean score, pass rate, speed in c/s, median time); a muted `notes` row (the judge is also a candidate, questions without a reference, low confidence); `judge summary`, the judge text as Markdown, collapsed by default, with full model names replaced by short ones.
+- **01 summary**: the verdict (`recommended` or `no recommendation`, short model name, the rule in words) beside four key figures of the recommended model (mean score, pass rate, speed in c/s, median time); a muted `notes` row (the judge is also a candidate, questions without a reference, low confidence, why the run failed, candidates of an api that have no c/s, the warnings of the servers); `judge summary`, the judge text as Markdown, collapsed by default, with full model names replaced by short ones.
 - **02 models**: one sortable table, one row per model: rank badge, model, `mean` (default sort, descending), `median`, `pass`, `c/s`, `t/s`, `time, s`, `length`, `score/GB`, `tok/pass`, `size GB`, `memory GB`, each numeric cell with a value bar. Clicking a header sorts by it. Definitions sit under the table. Wide tables scroll sideways with a sticky model column.
 - **03 speed vs quality**: a scatter of mean score (y, fixed 0–100 so runs compare) against median chars/s (x, ticks at 1/2/5 × 10ⁿ). Points are rank badges with direct labels (`best score`, `recommended`, `fastest`). The quadrant faster and better than both medians is `bg-surface`, bounded by dashed median lines labelled inside the plot. A dashed Pareto line joins the models nobody beats on both axes; it is the only SVG. A one-row legend sits under the plot, models without a score or c/s are listed as "not plotted", and the plot has `role="img"` with a text summary.
 - **04 details**: a two-column grid of panels (three rows) with the same badges and model order, each with a title, a one-line explanation and a dashed median where it applies: `score / GB`; `tokens / correct` (lower is better, an outlier bar is cut with `axis cut`); `disk size` (size on disk in GB, lower is better); `memory` (loaded size from `ollama ps`, filled for VRAM and outlined for RAM offload, with the GPU share when a model spills over); `tokens vs characters` (tokens/s against chars/s with two rays for the fewest and the most characters per token); `score distribution` (one column per model in rank order, score 0–100 on the Y axis: a 1px line from the 25th to the 75th percentile, a tick for the median and a hollow square for the mean; percentiles, not min and max, because on a discrete scale almost every model has a 0 and a 100 and min–max lines would all look alike; min, max and the number of answers are in the tooltip). Below, **answers by category**: stacked bars per model in five monochrome steps (errors in warn), a dashed 70% pass threshold and the pass share at the end.
 - **05 hardest questions**: the five questions with the lowest mean score: question, mean, a range track (min–max with the mean as a tick), `passed n/N`, and the best model as a badge.
-- **06 run**: a few muted lines on how the run was made (times, the backend of each provider with its version, the lmao version, judge and mode, counts, and the parameters of the candidates and of the judge as the project set them), so a result can be reproduced and a reader sees at once whether the answers came from Ollama or another engine.
+- **06 run**: a few muted lines on how the run was made (times, the backend of each provider with its version, the lmao version, judge and mode, counts, and the parameters of the candidates and of the judge as the project set them), so a result can be reproduced and a reader sees at once whether the answers came from Ollama or another engine. The judge reads `judge j (local)`, with `· cloud` for a cloud model of a local ollama. When a server reported a quantization or a context window for a model (llama.cpp does), a small table of them follows (`model`, `provider`, `quantization`, `size GB`, `context`).
 
 **Answers**
 - **01 scores**: a models × questions matrix with every score and a value bar. It scrolls sideways with a sticky model column. A model name jumps to its block below, a score to its answer; a missing result is a disabled cell. `err`, `?` and muted cells are explained in a legend.
@@ -211,18 +211,25 @@ A list in the right panel. Each item: `py-15 border-b border-line`, title in `te
 
 An icon toggle in the top bar (a square with two sliders, filled while the screen is shown) opens the settings; the same toggle leads back to the screen it came from, and a run in progress keeps going. The status reads `settings`. A `max-w-560` column: the title, a muted line, then sections separated by `section_label`:
 
-1. **01 ollama**: `base url`, with the hint `empty = OLLAMA_BASE_URL (value) · default http://localhost:11434`. An empty field follows the environment; the placeholder shows the value in use.
+1. **01 providers**: one row per connected provider, and only those. A runtime that is not connected is not listed, and `+ add provider` offers only the kinds that can still be connected (ollama and llama.cpp once each, any number of openai-compatible apis); nothing is shown inactive.
+   - **Row.** The name (`text-subheading`), `test` · `edit` · `remove` on the right. Every provider can be tested and edited; only one the user added can be removed, and `remove` asks `remove this provider?` first. Under the name: the badges (section 4); the address with where it comes from (`from the environment`, `saved url`), the key (`key ••••1234`, `key from LMAO_SECRET_VLLM`) and the prices; and a status line: `not tested yet`, `testing…`, `reachable · 12 ms · ollama 0.40.18 · 3 models`, the first failed check in warn, or, for a destination nobody confirmed, `destination not confirmed: nothing is sent there until you confirm` with `confirm`. The warnings of a test are listed under it. A local ollama whose cloud route is not confirmed has a second line with its own `confirm`.
+   - **Form.** `edit` opens the form in place of the row; `+ add provider` opens it below the list (with a choice of kind when several can be added). Fields: `id` (adding only), `name (optional)`, `base url`, `api key` (not for ollama; the placeholder shows the last four characters and `empty keeps it`; a key from the environment is explained, not edited), `lane` as three buttons `automatic` / `exclusive` / `parallel` with one line on what they do, and `price in` / `price out` for an openai-compatible api. `save provider` sends only what changed.
+   - **Providers of the environment** (ollama and llama.cpp from `OLLAMA_BASE_URL` and `LLAMACPP_BASE_URL`) are edited like any other. What the user saves is kept apart from the environment: an empty `base url` returns to the environment's, and `reset to environment` drops the name, the url and the lane. They have no prices and cannot be removed. A new address is not confirmed and forgets the saved key.
+   - Values of the environment that were ignored are listed as warn notices above the rows.
 2. **02 limits**: one field per server-level number of the registry (`call timeout (s)`, `cloud workers`), with the registry descriptions as the hint.
 
-Under them: a warn notice for an error, a status line (`not tested yet`, `testing…`, `reachable · 12 ms · ollama 0.40.18 · 3 models`), and `save`, `test` (saves first, like the connection test) and `reset to defaults`. Settings cannot change while a run is in progress; the saved limits are written into the project of the next run.
+Under them: a warn notice for an error, and `save` and `reset to defaults`. The limits cannot be saved while a run is in progress; the saved limits are written into the project of the next run.
 
 ## 6. States
 
 | Situation | Treatment |
 |---|---|
 | waiting for a model to load | one `running` state, plus the load notice after ~8 s |
-| no models | warn notice with `reload`; status `no models found` |
-| connection missing or failed | warn notice in the connection block; the checklist judge row is `error` |
+| no provider connected | the `no provider connected` box with `+ connect a provider`; status `no provider connected` (warn); the checklist judge row is `error` |
+| no models | warn notice with `reload` under the provider (the reason, or `no models on <provider>. is it running?`); status `<provider> · no models` |
+| destination or cloud route not confirmed | `border-warn` notice with a confirm button in place of the model list; the checklist row says what to confirm; the models are not asked for |
+| provider unreachable or failing a test | the first failed check in warn on its row in the settings |
+| unload failed | a warn notice on the running screen and a note in the results: free the memory of the server (stop what holds the model), then resume |
 | generation error | `err` cell, warn eval block, the matching grading step is `skipped` |
 | judge error | `?` cell, warn eval block; the answer is kept but excluded from the scores |
 | truncated answer | `*` after the score and a note; it can never count as a pass |
@@ -267,5 +274,6 @@ Durations come from event timestamps, so parallel calls are not added up. A dupl
 ## 10. Not designed yet
 
 - A queue of runs.
+- A filter field for the models of a provider that lists hundreds.
 - A light theme.
 - Responsive behaviour. Proposal: below ~1024px the panels become overlays (`absolute inset-y-0 z-10`) instead of columns.

@@ -295,7 +295,7 @@ const LOCAL = { id: "local", kind: "ollama", runtime: { name: "ollama", version:
 function runData(extra: Record<string, unknown> = {}): any {
     return {
         judge_model: "j",
-        judge_provider: "ollama",
+        judge_provider: "local",
         mode: "local",
         status: "completed",
         progress: { done: 16, total: 16 },
@@ -335,7 +335,7 @@ test("buildRunLines: judge places, singular nouns and short durations", () => {
     const [line] = details.buildRunLines(data);
 
     assert.ok(line.includes("took 45 s"));
-    assert.ok(line.includes("judge j (openai api)"));
+    assert.ok(line.includes("judge j (openai)"));
     assert.ok(line.endsWith("1 candidate · 1 question · 4 steps"));
 });
 
@@ -485,4 +485,41 @@ test("a truncated answer is capped just below the pass bound of the results", ()
     const { spread } = details.buildDetails(models, same, ranks, questions, strict);
 
     assert.equal(spread.points[0].max, 89);
+});
+
+test("buildRunLines names the provider of the judge, and a cloud model of an ollama", () => {
+    const where = (judge_model: string, judge_provider: string) =>
+        details.buildRunLines(runData({ judge_model, judge_provider }))[0];
+
+    assert.ok(where("j", "local").includes("judge j (local)"));
+    assert.ok(where("gpt-oss:120b-cloud", "local").includes("judge gpt-oss:120b-cloud (local · cloud)"));
+    assert.ok(where("cloud:7b", "local").includes("judge cloud:7b (local)"));
+    // a provider that the run does not know is named by its id
+    assert.ok(where("j", "gone").includes("judge j (gone)"));
+});
+
+test("buildRunModels: what the server told, and only when it adds to the models table", () => {
+    const model = (fields: Record<string, unknown> = {}): any => ({
+        provider: "llamacpp",
+        model: "m",
+        digest: null,
+        quantization: null,
+        size_bytes: null,
+        memory_bytes: null,
+        vram_bytes: null,
+        n_ctx: null,
+        ...fields,
+    });
+
+    assert.deepEqual(details.buildRunModels([model({ size_bytes: 5e9 })], same), []);
+    assert.deepEqual(
+        details.buildRunModels(
+            [model({ quantization: "Q4_K - Medium", size_bytes: 485452288, n_ctx: 2048 }), model({ model: "n" })],
+            same,
+        ),
+        [
+            { model: "m", short: "m", provider: "llamacpp", quantization: "Q4_K - Medium", size: "0.5", context: "2048" },
+            { model: "n", short: "n", provider: "llamacpp", quantization: "–", size: "–", context: "–" },
+        ],
+    );
 });

@@ -7,12 +7,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from core.ollama_client import OllamaClient
 from core.project import (
     Execution,
     ProjectError,
+    Provider,
     build_project,
+    definition_sha256,
     form_of,
     parse_project,
+    portable,
     to_text,
 )
 
@@ -21,11 +25,17 @@ PROVIDER = {"type": "provider", "id": "local", "kind": "ollama"}
 JUDGE = {"type": "judge", "provider": "local", "model": "j"}
 CANDIDATE = {"type": "candidate", "id": "c1", "provider": "local", "model": "m"}
 QUESTION = {"type": "question", "id": "q1", "question": "Q?"}
+PROVIDERS = {
+    "local": Provider("local", "ollama", "http://localhost:11434"),
+    "remote": Provider("remote", "openai_compat", "https://api.example.com/v1"),
+}
 
 
 def _payload(**overrides):
     payload = {
+        "judge_provider": "local",
         "judge": "j",
+        "candidate_provider": "local",
         "candidates": ["m", "n"],
         "base_rationale": "Be strict.",
         "test_cases": [
@@ -42,6 +52,10 @@ def _payload(**overrides):
     return payload
 
 
+def _build(**overrides):
+    return build_project(_payload(**overrides), PROVIDERS)
+
+
 def _text(*records):
     return "\n".join(json.dumps(r) for r in records) + "\n"
 
@@ -54,7 +68,7 @@ def _ids(project):
 
 
 def test_questions_without_an_id_are_numbered():
-    assert _ids(build_project(_payload())) == ["q1", "q2"]
+    assert _ids(_build()) == ["q1", "q2"]
 
 
 def test_an_explicit_id_is_kept_and_the_numbering_goes_around_it():
@@ -65,7 +79,7 @@ def test_an_explicit_id_is_kept_and_the_numbering_goes_around_it():
         {"question": "D"},
     ]
 
-    project = build_project(_payload(test_cases=cases))
+    project = _build(test_cases=cases)
 
     assert _ids(project) == ["q2", "q3", "astronomy", "q4"]
 
@@ -82,16 +96,14 @@ def test_an_explicit_id_is_kept_and_the_numbering_goes_around_it():
 )
 def test_a_bad_question_id_is_refused(cases, fragment):
     with pytest.raises(ProjectError, match=fragment):
-        build_project(_payload(test_cases=cases))
+        _build(test_cases=cases)
 
 
 # --- parameters of a run ----------------------------------------------------
 
 
 def test_changed_parameters_go_on_top_of_the_defaults():
-    project = build_project(
-        _payload(candidate_params={"temperature": 0.2}, judge_params={"seed": 7})
-    )
+    project = _build(candidate_params={"temperature": 0.2}, judge_params={"seed": 7})
 
     assert project.candidates[0].params == {
         "max_output_tokens": 1000,
@@ -116,7 +128,7 @@ def test_changed_parameters_go_on_top_of_the_defaults():
 )
 def test_a_parameter_the_registry_does_not_accept_is_refused(overrides, fragment):
     with pytest.raises(ProjectError, match=fragment):
-        build_project(_payload(**overrides))
+        _build(**overrides)
 
 
 def test_scoring_and_execution_of_the_form_win_over_the_server_limits():
@@ -124,7 +136,8 @@ def test_scoring_and_execution_of_the_form_win_over_the_server_limits():
         _payload(
             scoring={"pass_min_score": 80}, execution={"retries": 1, "workers": 8}
         ),
-        execution=Execution(workers=2, timeout_s=300),
+        PROVIDERS,
+        Execution(workers=2, timeout_s=300),
     )
 
     assert project.scoring.pass_min_score == 80
@@ -149,30 +162,53 @@ def test_a_project_becomes_a_form_and_the_form_the_same_project():
         scoring={"pass_min_score": 80},
         execution={"retries": 1},
     )
-    project = build_project(payload)
+    project = build_project(payload, PROVIDERS)
 
-    form = form_of(project)
+    form = form_of(project, PROVIDERS)
 
-    assert form["judge_provider"] == "ollama"
+    assert (form["judge_provider"], form["candidate_provider"]) == ("local", "local")
     assert form["candidates"] == ["m", "n"]
     assert form["candidate_params"] == {"temperature": 0.2}
     assert form["judge_params"] == {"seed": 1}
     assert form["scoring"] == {"pass_min_score": 80}
     assert form["execution"] == {"retries": 1}
+    assert form["provider_issues"] == {"local": "bound"}
     assert [c["id"] for c in form["test_cases"]] == ["en-fact", "q2"]
     assert [c["tag"] for c in form["test_cases"]] == ["astronomy", ""]
-    assert build_project(form) == project
+    assert build_project(form, PROVIDERS) == project
     assert parse_project(to_text(project)) == project
 
 
-def test_the_form_of_an_openai_judge_round_trips():
-    url = "https://api.example.com/v1"
-    project = build_project(_payload(judge_provider="openai"), openai_url=url)
+def test_the_form_of_a_judge_on_another_provider_round_trips():
+    project = _build(judge_provider="remote")
 
-    form = form_of(project)
+    form = form_of(project, PROVIDERS)
 
-    assert form["judge_provider"] == "openai"
-    assert build_project(form, openai_url=url) == project
+    assert form["judge_provider"] == "remote"
+    assert form["provider_issues"] == {"remote": "bound", "local": "bound"}
+    assert build_project(form, PROVIDERS) == project
+
+
+def _file(local=None):
+    provider = {**PROVIDER, **(local or {})}
+    return parse_project(_text(HEADER, provider, JUDGE, CANDIDATE, QUESTION))
+
+
+@pytest.mark.parametrize(
+    "local, known, expected",
+    [
+        (None, PROVIDERS, "bound"),
+        ({"base_url": "http://localhost:11434"}, PROVIDERS, "bound"),
+        ({"base_url": "http://other:11434"}, PROVIDERS, "conflict"),
+        (None, {"local": Provider("local", "llama_cpp", "http://x:1")}, "conflict"),
+        (None, {}, "missing"),
+        (None, {"other": PROVIDERS["local"]}, "missing"),
+    ],
+)
+def test_a_provider_of_a_file_is_bound_in_conflict_or_missing(local, known, expected):
+    form = form_of(_file(local), known)
+
+    assert form["provider_issues"] == {"local": expected}
 
 
 def test_the_workers_and_timeout_of_a_file_are_noted_not_taken():
@@ -185,7 +221,7 @@ def test_the_workers_and_timeout_of_a_file_are_noted_not_taken():
         {"type": "execution", "workers": 4, "timeout_s": 60, "retries": 1},
     )
 
-    form = form_of(parse_project(text))
+    form = form_of(parse_project(text), PROVIDERS)
 
     assert form["execution"] == {"retries": 1}
     assert len(form["notes"]) == 1
@@ -204,7 +240,7 @@ def test_the_workers_and_timeout_of_a_file_are_noted_not_taken():
                 },
                 {"type": "candidate", "id": "c2", "provider": "api", "model": "x"},
             ],
-            "supports only candidates on Ollama",
+            "more than one provider",
         ),
         (
             [{**CANDIDATE, "id": "c2", "label": "m again"}],
@@ -231,39 +267,63 @@ def test_a_project_the_form_cannot_show_is_refused(extra, fragment):
     project = parse_project(_text(HEADER, PROVIDER, JUDGE, CANDIDATE, QUESTION, *extra))
 
     with pytest.raises(ProjectError, match=fragment):
-        form_of(project)
+        form_of(project, PROVIDERS)
+
+
+def test_a_portable_project_leaves_out_the_address_of_a_single_runtime_only():
+    project = _build(judge_provider="remote")
+
+    shared = portable(project)
+    text = to_text(shared)
+
+    assert [p.base_url for p in shared.providers] == [
+        None,
+        "https://api.example.com/v1",
+    ]
+    assert "localhost" not in text
+    assert parse_project(text) == shared
+    assert definition_sha256(shared) == definition_sha256(project)
 
 
 # --- the endpoints ----------------------------------------------------------
 
 
-def test_export_returns_the_text_of_the_project(client):
+def test_export_returns_the_text_of_the_project_without_the_local_address(
+    client, local
+):
     response = client.post("/api/project/export", json=_payload())
 
     assert response.status_code == 200
     body = response.get_json()
     assert body["filename"] == "lmao-project.jsonl"
-    assert parse_project(body["text"]) == build_project(_payload())
+    assert parse_project(body["text"]) == portable(_build())
     assert "base_url" not in body["text"]
 
 
-def test_export_needs_a_valid_form(client):
-    assert client.post("/api/project/export", json={}).status_code == 400
-    bad = client.post("/api/project/export", json=_payload(candidates=[]))
-    assert bad.status_code == 400
-
-
-def test_export_of_an_openai_judge_needs_the_saved_connection(client):
+def test_export_keeps_the_address_of_an_api_and_never_the_key(client, local, remote):
     response = client.post(
-        "/api/project/export", json=_payload(judge_provider="openai")
+        "/api/project/export", json=_payload(judge_provider="remote")
     )
 
-    assert response.status_code == 400
-    assert "base URL" in response.get_json()["error"]
+    text = response.get_json()["text"]
+    assert "https://api.example.com/v1" in text
+    assert "sk-secret" not in text
+    assert "localhost" not in text
 
 
-def test_import_returns_the_form(client):
-    text = to_text(build_project(_payload()))
+def test_export_needs_a_valid_form_and_connected_providers(client, local):
+    assert client.post("/api/project/export", json={}).status_code == 400
+    assert (
+        client.post("/api/project/export", json=_payload(candidates=[])).status_code
+        == 400
+    )
+    unknown = client.post("/api/project/export", json=_payload(judge_provider="nope"))
+    assert unknown.status_code == 400
+    assert "unknown provider 'nope'" in unknown.get_json()["error"]
+
+
+def test_import_returns_the_form_and_how_its_providers_stand(client, local):
+    text = to_text(portable(_build()))
 
     response = client.post("/api/project/import", json={"text": text})
 
@@ -271,7 +331,29 @@ def test_import_returns_the_form(client):
     form = response.get_json()
     assert form["candidates"] == ["m", "n"]
     assert form["base_rationale"] == "Be strict."
+    assert form["provider_issues"] == {"local": "bound"}
     assert form["notes"] == []
+
+
+def test_import_connects_nothing_and_says_what_is_missing(client, services):
+    text = to_text(_build())
+
+    response = client.post("/api/project/import", json={"text": text})
+
+    assert response.get_json()["provider_issues"] == {"local": "missing"}
+    assert services.providers.records() == []
+
+
+def test_import_never_binds_a_key_to_an_address_that_came_from_a_file(client, remote):
+    elsewhere = {
+        **PROVIDERS,
+        "remote": Provider("remote", "openai_compat", "https://evil.example.com/v1"),
+    }
+    project = build_project(_payload(judge_provider="remote"), elsewhere)
+
+    response = client.post("/api/project/import", json={"text": to_text(project)})
+
+    assert response.get_json()["provider_issues"]["remote"] == "conflict"
 
 
 def test_import_names_the_line_of_a_problem(client):
@@ -295,30 +377,6 @@ def test_import_refuses_a_huge_file(client, monkeypatch):
     assert "too large" in response.get_json()["error"]
 
 
-def test_import_of_an_openai_judge_notes_the_connection(client, services):
-    project = build_project(
-        _payload(judge_provider="openai"), openai_url="https://api.example.com/v1"
-    )
-    body = {"text": to_text(project)}
-
-    missing = client.post("/api/project/import", json=body).get_json()["notes"]
-    services.connection_store.save("https://api.example.com/v1", "sk-secret-1234")
-    same = client.post("/api/project/import", json=body).get_json()["notes"]
-    services.connection_store.save("https://other.example.com/v1", "sk-secret-1234")
-    other = client.post("/api/project/import", json=body).get_json()["notes"]
-
-    assert missing == [
-        "the judge is an OpenAI-compatible API at api.example.com: "
-        "add the connection (a project file never holds the key)"
-    ]
-    assert same == []
-    assert other == [
-        "the judge of the file is at api.example.com, "
-        "the saved connection is at other.example.com: "
-        "the run uses the saved connection"
-    ]
-
-
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -328,7 +386,13 @@ def test_import_of_an_openai_judge_notes_the_connection(client, services):
     ],
 )
 def test_evaluate_rejects_a_malformed_parameter_block(client, overrides):
-    payload = {"judge": "j", "candidates": ["m"], "test_cases": [{"question": "Q"}]}
+    payload = {
+        "judge_provider": "local",
+        "judge": "j",
+        "candidate_provider": "local",
+        "candidates": ["m"],
+        "test_cases": [{"question": "Q"}],
+    }
     payload.update(overrides)
 
     response = client.post("/api/evaluate", json=payload)
@@ -336,13 +400,12 @@ def test_evaluate_rejects_a_malformed_parameter_block(client, overrides):
     assert response.status_code == 400
 
 
-def test_evaluate_rejects_an_unknown_parameter(client):
-    payload = {
-        "judge": "j",
-        "candidates": ["m"],
-        "test_cases": [{"question": "Q"}],
-        "candidate_params": {"top_z": 1},
-    }
+def test_evaluate_rejects_an_unknown_parameter(client, local):
+    payload = _payload(
+        candidates=["m"],
+        test_cases=[{"question": "Q"}],
+        candidate_params={"top_z": 1},
+    )
 
     response = client.post("/api/evaluate", json=payload)
 
@@ -350,28 +413,24 @@ def test_evaluate_rejects_an_unknown_parameter(client):
     assert "unknown parameter" in response.get_json()["error"]
 
 
-def test_the_request_preview_shows_the_judge_parameters_of_the_form(client):
-    payload = {
-        "judge": "j",
-        "candidates": ["m"],
-        "test_cases": [{"question": "Q"}],
-        "judge_params": {"seed": 7},
-    }
+def test_the_request_preview_shows_the_judge_parameters_of_the_form(client, local):
+    payload = _payload(
+        candidates=["m"], test_cases=[{"question": "Q"}], judge_params={"seed": 7}
+    )
 
     body = client.post("/api/preview", json=payload).get_json()
 
     assert body["body"]["options"]["seed"] == 7
 
 
-def test_a_run_started_from_a_form_keeps_the_ids_it_was_given(client, services):
+def test_a_run_started_from_a_form_keeps_the_ids_it_was_given(client, services, local):
     services.spawn = MagicMock()
-    payload = {
-        "judge": "j",
-        "candidates": ["m"],
-        "test_cases": [{"id": "en-fact", "question": "Q"}, {"question": "R"}],
-    }
+    payload = _payload(
+        candidates=["m"],
+        test_cases=[{"id": "en-fact", "question": "Q"}, {"question": "R"}],
+    )
 
-    with patch.object(services.ollama, "get_models", return_value=["j", "m"]):
+    with patch.object(OllamaClient, "get_models", return_value=["j", "m"]):
         response = client.post("/api/evaluate", json=payload)
 
     assert response.get_json()["questions"] == ["en-fact", "q2"]

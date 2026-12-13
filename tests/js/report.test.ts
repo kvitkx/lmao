@@ -198,7 +198,7 @@ test("verdictFigures gives four figures with their place in the run", () => {
 
 function runFixture(): any {
     return {
-        schema_version: 6,
+        schema_version: 7,
         judge_model: "j",
         mode: "local",
         judge_is_candidate: false,
@@ -448,4 +448,36 @@ test("quantile interpolates between ranks and ignores the input order", () => {
     assert.equal(lib.quantile([7], 0.75), 7);
     assert.equal(lib.quantile([1, 2, 3], 2), 3);
     assert.equal(lib.quantile([], 0.5), null);
+});
+
+test("buildReport: a failed run says why, and a model that stayed in memory says what to do", () => {
+    const data = runFixture();
+    data.status = "error";
+    data.progress = { done: 3, total: 6 };
+    data.error = "Could not free the memory of 'a'.";
+    data.error_kind = "unload_failed";
+
+    assert.deepEqual(lib.buildReport(data).notes, [
+        "the run did not finish: 3 of 6 steps are done. resume continues from here.",
+        "Could not free the memory of 'a'. free the memory of the server (stop what holds the model), then resume.",
+        "low confidence: too few graded questions.",
+    ]);
+    data.error = "RuntimeError.";
+    data.error_kind = null;
+    assert.equal(lib.buildReport(data).notes[1], "the run failed: RuntimeError.");
+});
+
+test("buildReport: the warnings of the servers, and the candidates of an api that have no c/s", () => {
+    const data = runFixture();
+    data.run = {
+        warnings: ["llamacpp: the server loads models by itself: start it with --no-models-autoload"],
+        providers: [{ id: "api", kind: "openai_compat" }],
+    };
+    data.questions_results[0].results[0].provider = "api";
+
+    assert.deepEqual(lib.buildReport(data).notes, [
+        "low confidence: too few graded questions.",
+        "no c/s for a: an api reports no generation time, and its time includes the network.",
+        "warning · llamacpp: the server loads models by itself: start it with --no-models-autoload",
+    ]);
 });

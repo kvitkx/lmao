@@ -1,27 +1,25 @@
 // The settings screen and the parameters of a run. Both are built from the
 // registry that GET /api/settings sends, so a new setting needs no UI code.
+// The providers are in providers.ts.
 
 import {
     emptyValues,
+    launchOnlyIds as launchOnlyOf,
     paramGroups,
+    type ParamField,
     type ParamGroup,
     type ParamsResult,
     type ParamValues,
     readParams,
     type RegistryEntry,
 } from "../params.ts";
-import type { ConnectionStatus } from "../remote.ts";
 import {
     limitFields,
-    ollamaHint as hintOf,
-    ollamaPlaceholder as placeholderOf,
     type ServerSettings,
     settingsBody,
     type SettingsBody,
     settingsForm as formOf,
     type SettingsForm,
-    settingsStatus as statusOf,
-    type SettingsTest,
 } from "../settings.ts";
 import { errorText, slice } from "./shared.ts";
 
@@ -32,8 +30,6 @@ export function settingsSlice() {
         settingsForm: formOf(null) as SettingsForm,
         settingsError: "",
         settingsBusy: false,
-        settingsTesting: false,
-        settingsReport: null as SettingsTest | null,
         settingsFrom: "idle", // the screen the settings were opened from
 
         paramGroups: [] as ParamGroup[],
@@ -48,21 +44,21 @@ export function settingsSlice() {
             return this.limits.map((field) => field.description).join(" · ");
         },
 
-        get ollamaPlaceholder(): string {
-            return placeholderOf(this.serverSettings);
+        // The parameters that the server of the chosen provider takes only at its start.
+        get launchOnlyIds(): Set<string> {
+            return launchOnlyOf(this.paramGroups, {
+                candidate: this.candidateHost?.kind ?? null,
+                judge: this.judgeHost?.kind ?? null,
+            });
         },
 
-        get ollamaHint(): string {
-            return hintOf(this.serverSettings);
-        },
-
-        get settingsLine(): ConnectionStatus {
-            return statusOf(this.settingsReport, this.settingsTesting);
+        isLaunchOnly(field: ParamField): boolean {
+            return this.launchOnlyIds.has(field.id);
         },
 
         // The parameters the form changed, ready for the payload.
         get paramsResult(): ParamsResult {
-            return readParams(this.paramGroups, this.paramValues);
+            return readParams(this.paramGroups, this.paramValues, this.launchOnlyIds);
         },
 
         get paramsMeta(): string {
@@ -109,7 +105,6 @@ export function settingsSlice() {
 
         async sendSettings(method: "PUT" | "DELETE", body?: SettingsBody): Promise<boolean> {
             this.settingsBusy = true;
-            this.settingsReport = null;
             try {
                 const response = await fetch("/api/settings", {
                     method,
@@ -121,7 +116,6 @@ export function settingsSlice() {
                     throw new Error(data.error || `request failed (${response.status})`);
                 }
                 this.applySettings(data as ServerSettings);
-                void this.loadModels(); // the Ollama in use may have changed
                 this.announce("settings saved.");
                 return true;
             } catch (e) {
@@ -132,29 +126,12 @@ export function settingsSlice() {
             }
         },
 
-        // Like the connection test: the form saves first, then the Ollama in use is asked.
-        async testSettings(): Promise<void> {
-            if (!(await this.saveSettings())) return;
-            this.settingsTesting = true;
-            try {
-                const response = await fetch("/api/settings/test", { method: "POST" });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok) {
-                    throw new Error(data.error || `request failed (${response.status})`);
-                }
-                this.settingsReport = data as SettingsTest;
-            } catch (e) {
-                this.settingsError = errorText(e);
-            } finally {
-                this.settingsTesting = false;
-            }
-        },
-
         openSettings(): void {
             if (this.view === "settings") return;
             this.settingsFrom = this.view;
             this.settingsError = "";
             this.view = "settings";
+            void this.loadProviders();
         },
 
         closeSettings(): void {

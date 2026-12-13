@@ -11,6 +11,7 @@ import pytest
 from core.project import (
     FORMAT,
     ProjectError,
+    Provider,
     answer_input_sha256,
     build_project,
     definition_sha256,
@@ -28,6 +29,11 @@ JUDGE_NUM_CTX = default_of(SCOPE_JUDGE, "context_length")
 JUDGE_NUM_PREDICT = default_of(SCOPE_JUDGE, "max_output_tokens")
 JUDGE_SEED = default_of(SCOPE_JUDGE, "seed")
 CANDIDATE_MAX_OUTPUT_TOKENS = default_of(SCOPE_CANDIDATE, "max_output_tokens")
+
+PROVIDERS = {
+    "local": Provider("local", "ollama", "http://localhost:11434"),
+    "remote": Provider("remote", "openai_compat", "https://api.example.com/v1"),
+}
 
 HEADER = {"type": "lmao", "format": FORMAT}
 PROVIDER = {"type": "provider", "id": "local", "kind": "ollama"}
@@ -509,7 +515,7 @@ def test_an_answer_task_is_identified_by_what_it_asks_not_by_names():
             _text(
                 HEADER,
                 PROVIDER,
-                {"type": "provider", "id": "cloud", "kind": "ollama_cloud"},
+                {"type": "provider", "id": "cloud", "kind": "llama_cpp"},
                 JUDGE,
                 {**CANDIDATE, **(candidate or {})},
                 {**QUESTION, **(question or {})},
@@ -564,7 +570,9 @@ def test_own_parameters_win_over_the_defaults():
 
 def _payload(**overrides):
     payload = {
+        "judge_provider": "local",
         "judge": "j",
+        "candidate_provider": "local",
         "candidates": ["m", "m", "n"],
         "base_rationale": " Be strict. ",
         "test_cases": [
@@ -582,10 +590,10 @@ def _payload(**overrides):
 
 
 def test_a_payload_becomes_a_project_with_the_parameters_of_today():
-    project = build_project(_payload(), ollama_url="http://ollama:11434/")
+    project = build_project(_payload(), PROVIDERS)
 
     assert [(p.id, p.kind, p.base_url) for p in project.providers] == [
-        ("local", "ollama", "http://ollama:11434")
+        ("local", "ollama", "http://localhost:11434")
     ]
     assert (project.judge.id, project.judge.provider, project.judge.model) == (
         "judge",
@@ -617,48 +625,37 @@ def test_a_payload_becomes_a_project_with_the_parameters_of_today():
     assert parse_project(to_text(project)) == project
 
 
-@pytest.mark.parametrize(
-    "kind, provider_id, provider_kind",
-    [
-        ("ollama", "local", "ollama"),
-        ("ollama_cloud", "ollama-cloud", "ollama_cloud"),
-        ("openai", "openai", "openai_compat"),
-    ],
-)
-def test_the_judge_provider_becomes_a_provider_record(kind, provider_id, provider_kind):
-    project = build_project(
-        _payload(judge_provider=kind),
-        ollama_url="http://ollama:11434",
-        openai_url="https://api.example.com/v1/",
-    )
+def test_the_judge_may_live_on_another_provider_than_the_candidates():
+    project = build_project(_payload(judge_provider="remote"), PROVIDERS)
 
-    assert project.judge.provider == provider_id
-    assert project.provider(provider_id).kind == provider_kind
+    assert project.judge.provider == "remote"
+    assert project.provider("remote").kind == "openai_compat"
+    assert project.provider("remote").base_url == "https://api.example.com/v1"
+    assert [p.id for p in project.providers] == ["local", "remote"]
     assert {c.provider for c in project.candidates} == {"local"}
     assert parse_project(to_text(project)) == project
-    if kind == "openai":
-        assert project.provider("openai").base_url == "https://api.example.com/v1"
-        assert project.provider("openai").auth_env is None
 
 
-def test_a_payload_without_urls_still_makes_a_project():
-    project = build_project(_payload())
+def test_a_judge_on_the_provider_of_the_candidates_adds_no_second_provider():
+    project = build_project(_payload(), PROVIDERS)
+
+    assert [p.id for p in project.providers] == ["local"]
+
+
+def test_a_provider_without_an_address_still_makes_a_project():
+    project = build_project(_payload(), {"local": Provider("local", "ollama")})
 
     assert project.providers[0].base_url is None
     assert parse_project(to_text(project)) == project
 
 
 @pytest.mark.parametrize(
-    "payload, kwargs, fragment",
-    [
-        (_payload(judge_provider="openai"), {}, "base URL"),
-        (_payload(judge_provider="nope"), {}, "unknown judge provider"),
-        (_payload(), {"ollama_url": "ftp://ollama"}, "http://"),
-    ],
+    "overrides",
+    [{"judge_provider": "nope"}, {"candidate_provider": "nope"}],
 )
-def test_a_payload_that_cannot_be_a_project_is_refused(payload, kwargs, fragment):
-    with pytest.raises(ProjectError, match=fragment):
-        build_project(payload, **kwargs)
+def test_a_provider_that_is_not_connected_is_refused(overrides):
+    with pytest.raises(ProjectError, match="unknown provider 'nope'"):
+        build_project(_payload(**overrides), PROVIDERS)
 
 
 # --- labels -----------------------------------------------------------------
@@ -674,6 +671,6 @@ def test_two_candidates_may_not_share_a_label():
 
 
 def test_a_payload_with_names_that_differ_by_blanks_has_one_candidate():
-    project = build_project(_payload(candidates=["m", " m "]))
+    project = build_project(_payload(candidates=["m", " m "]), PROVIDERS)
 
     assert [c.label for c in project.candidates] == ["m"]

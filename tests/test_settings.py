@@ -19,6 +19,7 @@ from core.project import (
     parse_project,
     to_text,
 )
+from core.project import Provider as ProjectProvider
 from core.prompts import GRADER_SYSTEM, REFERENCE_SYSTEM, SUMMARY_SYSTEM
 from core.provider import Provider, ProviderResolver, split_params
 from core.settings import (
@@ -35,12 +36,18 @@ from core.settings import (
 )
 from core.store import DB_NAME
 
+PROVIDERS = {
+    "local": ProjectProvider("local", "ollama", "http://localhost:11434"),
+    "remote": ProjectProvider("remote", "openai_compat", "https://api.example.com/v1"),
+}
 
-def _payload(judge_provider="ollama", candidates=("cand-a",), questions=1):
+
+def _payload(judge_provider="local", candidates=("cand-a",), questions=1):
     return {
-        "judge": "judge",
-        "candidates": list(candidates),
         "judge_provider": judge_provider,
+        "judge": "judge",
+        "candidate_provider": "local",
+        "candidates": list(candidates),
         "test_cases": [{"question": f"Q{i}?"} for i in range(1, questions + 1)],
     }
 
@@ -133,7 +140,7 @@ def test_registry_covers_every_project_param_and_keeps_old_defaults():
 
 def test_think_is_boolean_in_hash_and_excluded_from_options():
     assert _is_int(True) is False
-    project = build_project(_payload())
+    project = build_project(_payload(), PROVIDERS)
     assert project.judge.params["think"] is False
     assert project.candidates[0].params["think"] is False
 
@@ -160,7 +167,7 @@ def test_think_is_boolean_in_hash_and_excluded_from_options():
 
 def test_execution_timeout_and_retries_reach_calls(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    base = build_project(_payload())
+    base = build_project(_payload(), PROVIDERS)
     project = dataclasses.replace(
         base, execution=Execution(workers=1, timeout_s=45, retries=0)
     )
@@ -172,6 +179,7 @@ def test_execution_timeout_and_retries_reach_calls(tmp_path, monkeypatch):
         project,
         lambda _tid, e: events.append(e),
         ProviderResolver({"local": fake}),
+        mode="local",
     )
 
     assert events[-1]["type"] == "completed"
@@ -197,8 +205,10 @@ def test_concurrency_recorded_on_calls_for_local_and_cloud_workers_1(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    for idx, judge_provider in enumerate(("ollama", "ollama_cloud"), 1):
-        base = build_project(_payload(judge_provider=judge_provider, questions=2))
+    for idx, judge_provider in enumerate(("local", "remote"), 1):
+        base = build_project(
+            _payload(judge_provider=judge_provider, questions=2), PROVIDERS
+        )
         project = dataclasses.replace(base, execution=Execution(workers=1))
         fake = _RecordingProvider()
         run_id = f"run_conc_{idx}"
@@ -207,6 +217,7 @@ def test_concurrency_recorded_on_calls_for_local_and_cloud_workers_1(
             project,
             lambda _tid, _e: None,
             ProviderResolver({p.id: fake for p in project.providers}),
+            mode="local" if judge_provider == "local" else "cloud",
         )
         db = sqlite3.connect(Path("data/history") / run_id / DB_NAME)
         rows = db.execute("SELECT kind, concurrency FROM calls").fetchall()
@@ -225,7 +236,7 @@ def test_cloud_workers_4_bounds_and_reaches_concurrency_4(tmp_path, monkeypatch)
                 barrier.wait()
             return super().generate(model, prompt, **kwargs)
 
-    base = build_project(_payload(judge_provider="ollama_cloud", questions=4))
+    base = build_project(_payload(judge_provider="remote", questions=4), PROVIDERS)
     project = dataclasses.replace(base, execution=Execution(workers=4))
     fake = _BarrierJudge()
     EvaluationPipeline(durable=False).run_evaluation(
@@ -233,6 +244,7 @@ def test_cloud_workers_4_bounds_and_reaches_concurrency_4(tmp_path, monkeypatch)
         project,
         lambda _tid, _e: None,
         ProviderResolver({p.id: fake for p in project.providers}),
+        mode="cloud",
     )
     db = sqlite3.connect(Path("data/history/run_conc_4") / DB_NAME)
     grade_conc = [

@@ -15,12 +15,11 @@ export function shellSlice() {
         // Clipboard API exists only in a secure context (localhost / https).
         canCopy: Boolean(window.isSecureContext && navigator.clipboard),
         init(): void {
-            void this.loadModels();
             void this.loadHistory();
-            void this.loadConnection();
             void this.loadSettings();
-            // A judge that is not among the models of its provider becomes the first one.
-            Alpine.effect(() => this.ensureJudge());
+            void this.loadProviders();
+            // The choices follow what is connected: providers first, then their models.
+            Alpine.effect(() => this.syncChoices());
             this.watchEstimate();
             // The tab shows the state of the run: its title and its icon.
             let icon = "";

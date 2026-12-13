@@ -55,9 +55,10 @@ updates:
           - "version-update:semver-major"
           - "version-update:semver-minor"
 
-  # Compose services: the Ollama image in compose.yaml.
+  # The runtime images: docker/ollama.yaml and docker/llamacpp.yaml (and their
+  # GPU overlays), pinned by digest.
   - package-ecosystem: "docker-compose"
-    directory: "/"
+    directory: "/docker"
     patterns: ["*"]
     multi-ecosystem-group: "runtime"
     cooldown:

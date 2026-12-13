@@ -12,16 +12,17 @@ Do not open a public issue. Use GitHub's private reporting: **Security** tab, th
 
 lmao is a local tool for one trusted user. It has no authentication: anyone who can reach its port can run evaluations, read the history, use your Ollama models and use the saved API key (the key itself is never returned).
 
-- Compose binds the app to `127.0.0.1` only (`make ci` enforces it). Do not expose the app or Ollama (`11434`) to a network without a reverse proxy or VPN that adds authentication.
+- Compose binds the app to `127.0.0.1` only, and Ollama and llama.cpp publish no port; `make ci` enforces both for every combination. Do not expose the app, Ollama (`11434`) or llama.cpp (`8080`) to a network without a reverse proxy or VPN that adds authentication.
 - The production image runs as a non-root user.
 
 A request guard checks the `Host` header on every request (allowing only `localhost`, `127.0.0.1`, and `::1` on any port) and the `Origin` header on state-changing requests. This protects against cross-site requests and DNS rebinding from pages in your browser, though it is not authentication. Deployments reached through a hostname or reverse proxy must set `LMAO_ALLOWED_HOSTS` to a comma-separated list of allowed hostnames (without ports).
 
 ## Data handling
 
-- **Local judge (default):** prompts and answers go only to your own Ollama.
-- **Ollama cloud judge (off by default):** questions, criteria, reference answers and all candidate answers are sent to Ollama's cloud service. Do not use it with confidential data.
-- **OpenAI-compatible judge (off by default):** the same data goes to the API you configure. The key is saved on the server in `data/connection.json` (mode `0600`) as plain text, because the app has no secret to encrypt it with. It is never returned to the browser and never written to logs or run results. Changing the base URL requires entering the key again, so a request cannot send a saved key to another host.
+- **Local judge (default):** prompts and answers go only to your own runtime (Ollama or llama.cpp on this machine or a private network).
+- **Cloud models of Ollama (off by default):** a model named `…-cloud` or `…:cloud` is run by Ollama's cloud service through your local Ollama. Questions, criteria, reference answers and all candidate answers are sent to ollama.com. The route is not used until you confirm it. Do not use it with confidential data.
+- **A provider on the network (off by default):** an openai-compatible API, or a runtime on another machine, receives the same data. Nothing is sent to it, not even a request for its models, until you confirm its exact address, and a new address is not confirmed. Redirects are never followed.
+- **Keys:** the key of a provider is saved on the server in `data/secrets.json` (mode `0600`) as plain text, because the app has no secret to encrypt it with. The list of providers is in `data/providers.json` (mode `0600`, no key). A key can also come from `LMAO_SECRET_<ID>`, which wins and is never written. A key is never returned to the browser and never written to logs, run results or project files. Changing the address of a provider forgets its saved key, so a request cannot send it to another host.
 - **Page assets:** the page loads no scripts, styles or fonts from other hosts. The browser talks only to the app.
 - **History:** every run is a folder in `data/history/` (the `app_data` Docker volume in prod): `project.jsonl`, the definition of the run with your questions, criteria and parameters, and `run.sqlite` with the model answers, the judge's grades and every call. A project file never holds a secret: a provider names an environment variable that must start with `LMAO_SECRET_`, and a URL with credentials is rejected. `make reset` removes the prod volume.
 

@@ -2,7 +2,6 @@
 
 import type { ApiResults } from "../../types/results.js";
 import { type BarState, barStates } from "../favicon.ts";
-import { hostOf, judgeLatency } from "../remote.ts";
 import {
     activeQuestion,
     buildMatrix,
@@ -12,6 +11,7 @@ import {
     columnsThatFit,
     columnWindow,
     type ColumnWindow,
+    failureText,
     fmtClock,
     fmtSeconds,
     type Hidden,
@@ -228,21 +228,10 @@ export function runSlice() {
             if (this.view === "results") {
                 return { ...base, tone: "text-fg", text: this.runTitle || "" };
             }
-            if (!this.modelsLoaded) {
+            if (!this.providersLoaded) {
                 return { ...base, tone: "text-fg-muted", text: "connecting…" };
             }
-            if (this.models.length === 0) {
-                return { ...base, tone: "text-warn", text: "no models found" };
-            }
-            const n = this.models.length;
-            const latency = this.judgeProvider === "openai" ? judgeLatency(this.preflight) : null;
-            const judgeNote =
-                latency === null ? "" : ` · judge ${hostOf(this.connection?.base_url)} ${latency} ms`;
-            return {
-                ...base,
-                tone: "text-fg-muted",
-                text: `ollama · ${n} model${n === 1 ? "" : "s"}${judgeNote}`,
-            };
+            return { ...base, ...this.idleStatus };
         },
 
         // One segment per phase, filled from the rows themselves: phases fill
@@ -532,7 +521,7 @@ export function runSlice() {
             }
             if (event.type === "cancelled") return this.stoppedRun();
             if (event.type === "error") {
-                return this.failRun(event.message || "the evaluation failed.", true);
+                return this.failRun(failureText(event.message), true);
             }
 
             const match = /^([a-z]+)_(start|done)$/.exec(event.type || "");
@@ -724,7 +713,7 @@ export function runSlice() {
             }
             return {
                 judge: data.judge_model,
-                cloud: data.judge_provider !== "ollama",
+                cloud: data.mode === "cloud",
                 candidates: data.candidates,
                 questions: data.questions_results.map((q) => q.id),
             };

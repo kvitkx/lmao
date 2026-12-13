@@ -17,13 +17,6 @@ DEFAULT_TIMEOUT_S = default_of(SCOPE_EXECUTION, "timeout_s")
 # Models stay loaded between the calls of one phase and are unloaded explicitly.
 KEEP_ALIVE = "10m"
 
-# Where the judge of a run is served. `ollama` is the local Ollama (one model in
-# memory at a time); the other two grade in parallel.
-JUDGE_OLLAMA = "ollama"
-JUDGE_OLLAMA_CLOUD = "ollama_cloud"
-JUDGE_OPENAI = "openai"
-JUDGE_PROVIDERS = (JUDGE_OLLAMA, JUDGE_OLLAMA_CLOUD, JUDGE_OPENAI)
-
 
 def cancelled_result() -> dict:
     """The result of a call that was cut off because the run was stopped."""
@@ -104,6 +97,9 @@ class Provider(ABC):
                 when the token limit was hit), prompt_eval_count and metrics
                 (total_time_sec, load_time_sec, eval_time_sec, tokens_generated,
                 tokens_per_second). On failure: success (False) and error (str).
+                A value the provider cannot measure is None, never an estimate:
+                prompt_eval_count, eval_time_sec, tokens_generated and
+                tokens_per_second.
         """
 
     def generate_stream(
@@ -175,12 +171,28 @@ class Provider(ABC):
         """
         return None
 
+    def get_model_info(self, model: str) -> dict:
+        """Reads what the server tells about a loaded model.
+
+        Returns:
+            dict: Any of quantization (str), size_bytes and n_ctx (the context
+                window the server runs the model with). The default knows none.
+        """
+        return {}
+
     def get_version(self) -> str | None:
         """Returns the version of the runtime behind the provider.
 
         The default knows none.
         """
         return None
+
+    def warnings(self) -> list[str]:
+        """Says what is wrong with the way the server was set up, for a run.
+
+        The default has nothing to say.
+        """
+        return []
 
 
 class ProviderResolver:
@@ -205,10 +217,23 @@ class ProviderResolver:
         return isinstance(other, ProviderResolver) and self._clients == other._clients
 
 
+class UnloadFailed(RuntimeError):
+    """Raised when a model that must make room for the next one stays in memory."""
+
+
 @contextmanager
 def loaded(provider: Provider, model: str):
-    """Unloads the model from its own provider when the block ends, even on errors."""
+    """Frees the model from its own provider when the block ends.
+
+    After a normal end the unload is verified and tried once more: a model that
+    stays in memory would skew the next one, so that ends the run (`UnloadFailed`).
+    After an error the unload is a single try and the error stays the one that
+    counts.
+    """
     try:
         yield
-    finally:
+    except BaseException:
         provider.unload(model)
+        raise
+    if not (provider.unload(model) or provider.unload(model)):
+        raise UnloadFailed(f"Could not free the memory of '{model}'.")

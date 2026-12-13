@@ -2,10 +2,10 @@
 
 ## Setup
 
-Requires Docker with Compose v2, GNU Make and Bash. Everything runs through Docker; Node is not needed on the host. `make help` lists the commands and the variables they accept (`ENV`, `GPU`, `MODEL`, `ARGS`, `PART`); keep that list in `Makefile` up to date when you add one.
+Requires Docker with Compose v2, GNU Make and Bash. Everything runs through Docker; Node is not needed on the host. `make help` lists the commands and the variables they accept (`ENV`, `RUNTIME`, `GPU`, `MODELS_DIR`, `MODEL`, `ARGS`, `PART`); keep that list in `Makefile` up to date when you add one.
 
-- `make dev`: the app with hot reload on http://localhost:5000. It rebuilds `static/css/app.css` and `static/js/` whenever a template, a script or `static/css/input.css` changes.
-- `make run`: the app on the host with [uv](https://docs.astral.sh/uv/) (it installs Python 3.15). It builds the front-end files in Docker when they are missing or outdated; `make css` does only that, `make -B css` forces it. Without Docker the page has no styles. If Ollama is not on `http://localhost:11434`, set the `OLLAMA_BASE_URL` environment variable, for example `OLLAMA_BASE_URL=http://ollama-host:11434 make run`.
+- `make up ENV=dev`: the app with hot reload on http://localhost:5000 (add `RUNTIME=ollama` or `RUNTIME=llamacpp MODELS_DIR=...` for a runtime beside it). It rebuilds `static/css/app.css` and `static/js/` whenever a template, a script or `static/css/input.css` changes.
+- `make run`: the app on the host with [uv](https://docs.astral.sh/uv/) (it installs Python 3.15). It builds the front-end files in Docker when they are missing or outdated; `make css` does only that, `make -B css` forces it. Without Docker the page has no styles. Nothing is connected until you add a provider in the settings or set `OLLAMA_BASE_URL` (or `LLAMACPP_BASE_URL`), for example `OLLAMA_BASE_URL=http://localhost:11434 make run`.
 
 ## Workflow
 
@@ -58,6 +58,7 @@ Prereleases: `make bump PART="patch rc"` (`1.2.3rc1` is released as `v1.2.3-rc.1
 - Coverage must stay at or above `fail_under` in `pyproject.toml` (measured by `make ci`).
 - Python version: the `Dockerfile` `FROM python:` line and `requires-python` change together (`make check-python`).
 - Node image: the `css-deps` stage of the `Dockerfile` is the only Node pin, updated by the Dependabot runtime group; CI runs npm tools on the same Node that builds the app.
+- Compose: `compose.yaml` is the app only, `compose.dev.yaml` and `compose.prod.yaml` add the environment, and a runtime is an overlay in `docker/` (`ollama.yaml`, `llamacpp.yaml`, each with a `.gpu.yaml` on top). `scripts/compose-files.sh` picks the files for `make up` and for `make check-image`, whose lint validates every combination (ten). Every image is pinned by digest and only the app publishes a port, on `127.0.0.1`. A new runtime is an overlay, a case in `compose-files.sh` and a line in the lint.
 - Playwright version: `@playwright/test` in `package.json` and the tag of the `dom-test` stage of the `Dockerfile` change together (`make check-playwright`).
 - Workflows call make only as a single-line `run: make report-TARGET` (`make check-parity`).
 - Makefile recipes start with exactly one tab. New scripts are executable (`chmod +x`, `git add --chmod=+x`) and source `scripts/lib.sh` (`log`, `die`, `require_env`, `on_exit` instead of their own traps).
@@ -76,4 +77,5 @@ Prereleases: `make bump PART="patch rc"` (`1.2.3rc1` is released as `v1.2.3-rc.1
 - The CSS build finds class names by scanning `templates/` and `frontend/`. A class composed from a variable (as `nav_toggle` does) is invisible to the scan: list it in the `@source inline(...)` line of `input.css`.
 - The page loads nothing from another host (a test checks `index.html`). A new front-end file comes from an npm package through `scripts/build-assets.sh`.
 - Nothing from a model is written as HTML: no `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `x-html` (tests check this).
+- `tests/fixtures/llamacpp/` is captured from a real server and never edited by hand: after every bump of the llama.cpp image run `LLAMACPP_IMAGE=<pinned image> MODELS_DIR=<absolute path with a small .gguf> make capture-llamacpp`, then review and commit the result. The script pins ids and wall-clock values, so a new capture differs only where the server changed. The provider parses only the fields these files contain.
 - Security issues: see [SECURITY.md](SECURITY.md), not a public issue.

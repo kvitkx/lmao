@@ -3,6 +3,7 @@
 import type {
     ApiResults,
     Entry,
+    ErrorKind,
     ModelMetrics,
     ModelStats,
     Question,
@@ -580,6 +581,14 @@ export interface Report {
     references: ReportReference[];
 }
 
+// Why a run failed, in words. A model that stayed in memory has a way out.
+function failureNote(error: string, kind: ErrorKind | null | undefined): string {
+    if (kind === "unload_failed") {
+        return `${error} free the memory of the server (stop what holds the model), then resume.`;
+    }
+    return `the run failed: ${error}`;
+}
+
 // Everything the results screen shows, computed once per opened run.
 // Throws ReportFormatError for files the UI cannot read (older schema).
 export function buildReport(raw: unknown): Readonly<Report> {
@@ -613,6 +622,9 @@ export function buildReport(raw: unknown): Readonly<Report> {
             `the run did not finish: ${data.progress.done} of ${data.progress.total} steps are done. resume continues from here.`,
         );
     }
+    if (data.status === "error" && data.error) {
+        notes.push(failureNote(data.error, data.error_kind));
+    }
     if (data.judge_is_candidate) {
         notes.push("the judge is also a candidate: its own score may be biased.");
     }
@@ -623,6 +635,21 @@ export function buildReport(raw: unknown): Readonly<Report> {
     if (rec.model && rec.confidence === "low") {
         notes.push("low confidence: too few graded questions.");
     }
+    // An api reports no generation time: it has no c/s, and its time is the wall time.
+    const kinds = new Map((data.run?.providers ?? []).map((p) => [p.id, p.kind]));
+    const byApi = new Set<string>();
+    for (const question of questions) {
+        for (const result of question.results || []) {
+            if (kinds.get(result.provider) === "openai_compat") byApi.add(result.model_name);
+        }
+    }
+    if (byApi.size) {
+        const names = [...byApi].map(display).join(", ");
+        notes.push(
+            `no c/s for ${names}: an api reports no generation time, and its time includes the network.`,
+        );
+    }
+    for (const warning of data.run?.warnings ?? []) notes.push(`warning · ${warning}`);
 
     const models: ReportModel[] = summaryModels.map((stats) => {
         const cells: ReportCell[] = [];

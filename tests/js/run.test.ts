@@ -488,3 +488,9 @@ test("question ids need not be q1..qN: rows, matrix and the active question foll
     assert.equal(a.cells[1].title, "a · logic: answering");
     assert.equal(lib.hiddenSummary(a.cells, 0, 2).title, "en-fact–logic: 1 answering · 1 planned");
 });
+
+test("failureText says what to do about a model that stayed in memory", () => {
+    assert.ok(lib.failureText("Evaluation failed: UnloadFailed.").startsWith("a model stayed in memory"));
+    assert.equal(lib.failureText("Evaluation failed: RuntimeError."), "Evaluation failed: RuntimeError.");
+    assert.equal(lib.failureText(undefined), "the evaluation failed.");
+});

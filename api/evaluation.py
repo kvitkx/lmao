@@ -7,10 +7,16 @@ from flask import Blueprint, Response, current_app, jsonify, request
 
 from core.checkpoint import RESUMABLE_RUNS, replay_events
 from core.project import Execution, Project, ProjectError, build_project
-from core.provider import JUDGE_OPENAI, ProviderResolver
+from core.provider import ProviderResolver
 
+from .clients import (
+    RunFacts,
+    check_unchanged,
+    describe_run,
+    known_providers,
+    resolve_clients,
+)
 from .errors import ApiError
-from .providers import NO_CONNECTION, resolve_providers
 from .run_store import NOT_FOUND
 from .services import Services, get_services
 from .tasks import FINAL_EVENTS, STARTED
@@ -24,6 +30,7 @@ def run_task(
     task_id: str,
     project: Project | None,
     providers: ProviderResolver,
+    facts: RunFacts,
 ) -> None:
     """Runs the pipeline in a worker thread and reports a crash to the stream.
 
@@ -36,11 +43,22 @@ def run_task(
     try:
         if project is None:
             svc.pipeline.resume_evaluation(
-                task_id, svc.registry.publish, providers, cancel=cancel
+                task_id,
+                svc.registry.publish,
+                providers,
+                cancel=cancel,
+                notes=facts.notes,
             )
         else:
             svc.pipeline.run_evaluation(
-                task_id, project, svc.registry.publish, providers, cancel=cancel
+                task_id,
+                project,
+                svc.registry.publish,
+                providers,
+                cancel=cancel,
+                mode=facts.mode,
+                exposures=facts.exposures,
+                notes=facts.notes,
             )
     except Exception as e:
         # Only the class of the failure reaches the stream; the traceback is in
@@ -55,15 +73,17 @@ def run_task(
 def start_evaluation():
     """Starts a new asynchronous evaluation task.
 
-    Expects a JSON payload with judge, candidates, an optional base_rationale,
-    an optional judge_provider (ollama, ollama_cloud or openai; the last two
-    grade in parallel) and a list of test_cases (question, optional tag,
-    specific_rationale and reference). Every model must be installed in Ollama,
-    except an OpenAI judge, which needs a saved connection instead. The payload
-    becomes the project file of the run.
+    Expects a JSON payload with judge_provider and judge (the connected provider
+    that serves the judge, by id, and its model), candidate_provider and
+    candidates (the one provider that runs the candidates, and their models), an
+    optional base_rationale and a list of test_cases (question, optional tag,
+    specific_rationale and reference). A model of a local runtime must be
+    installed there. A destination or a cloud route that was not confirmed is a
+    409 `confirmation_required`. The payload becomes the project file of the run.
 
     Returns:
-        Response: A JSON response containing the generated task_id and status,
+        Response: A JSON response containing the generated task_id, status, the
+            ids of the questions and the mode of the run (`local` or `cloud`),
             or a 400 response describing what is wrong with the payload.
     """
     svc = get_services()
@@ -72,36 +92,38 @@ def start_evaluation():
     if svc.registry.active_id():
         raise ApiError("A run is already in progress.", 409)
 
-    connection = svc.connection_store.load()
-    if data.get("judge_provider") == JUDGE_OPENAI and connection is None:
-        raise ApiError(NO_CONNECTION, 400)
     limits = svc.settings_store.load()
     try:
         project = build_project(
             data,
-            ollama_url=svc.ollama.base_url,
-            openai_url=connection["base_url"] if connection else None,
-            execution=Execution(
-                workers=limits["workers"], timeout_s=limits["timeout_s"]
-            ),
+            known_providers(svc.providers),
+            Execution(workers=limits["workers"], timeout_s=limits["timeout_s"]),
         )
     except ProjectError as e:
         raise ApiError(e.message) from e
 
-    providers = resolve_providers(svc, project)
+    providers = resolve_clients(svc.providers, project)
+    facts = describe_run(svc.providers, project)
 
     first_tag = sanitize_tag(data["test_cases"][0].get("tag", "run"))
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     task_id = f"run_{first_tag}_{timestamp}"
 
-    svc.registry.add(
+    queued = svc.registry.add_if_idle(
         task_id, events=[{"type": "info", "message": "Task queued for execution."}]
     )
-    svc.spawn(run_task, svc, task_id, project, providers)
+    if queued is None:
+        raise ApiError("A run is already in progress.", 409)
+    svc.spawn(run_task, svc, task_id, project, providers, facts)
 
     questions = [question.id for question in project.questions]
     return jsonify(
-        {"task_id": task_id, "status": "started", "questions": questions}
+        {
+            "task_id": task_id,
+            "status": "started",
+            "questions": questions,
+            "mode": facts.mode,
+        }
     ), 202
 
 
@@ -157,12 +179,16 @@ def resume_evaluation(task_id: str):
     finally:
         store.close()
 
-    providers = resolve_providers(svc, project)
+    check_unchanged(svc.providers, project)
+    providers = resolve_clients(svc.providers, project)
 
-    svc.registry.add(
+    facts = describe_run(svc.providers, project)
+    queued = svc.registry.add_if_idle(
         task_id, events=[{"type": "info", "message": "Run resumed."}, *replayed]
     )
-    svc.spawn(run_task, svc, task_id, None, providers)
+    if queued is None:
+        raise ApiError("A run is already in progress.", 409)
+    svc.spawn(run_task, svc, task_id, None, providers, facts)
 
     return jsonify({"task_id": task_id, "status": "started"}), 202
 

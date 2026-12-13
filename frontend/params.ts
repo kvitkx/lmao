@@ -1,6 +1,8 @@
 // The parameters of one run, generated from the settings registry that
 // GET /api/settings returns. Pure; tested in tests/js/params.test.ts.
 
+import type { ProviderKind } from "../types/results.js";
+
 export type ParamType = "int" | "float" | "bool";
 export type ParamValue = number | boolean;
 
@@ -53,6 +55,28 @@ export function paramGroups(registry: RegistryEntry[]): ParamGroup[] {
                 }),
             ),
     })).filter((group) => group.fields.length > 0);
+}
+
+// The kinds of the providers a run uses, for the parameters of each scope.
+export interface ScopeKinds {
+    candidate: ProviderKind | null;
+    judge: ProviderKind | null;
+}
+
+// A parameter that the server of a kind does not take from a request: llama.cpp
+// fixes the context window when it starts (--ctx-size).
+export function launchOnly(field: Pick<ParamField, "scope" | "key">, kinds: ScopeKinds): boolean {
+    if (field.key !== "context_length") return false;
+    if (field.scope === "candidate") return kinds.candidate === "llama_cpp";
+    return field.scope === "judge" && kinds.judge === "llama_cpp";
+}
+
+export function launchOnlyIds(groups: ParamGroup[], kinds: ScopeKinds): Set<string> {
+    const ids = new Set<string>();
+    for (const group of groups) {
+        for (const field of group.fields) if (launchOnly(field, kinds)) ids.add(field.id);
+    }
+    return ids;
 }
 
 // What the form holds: the text of a number, or the state of a switch.
@@ -110,13 +134,18 @@ export interface ParamsResult {
 
 // The payload of the form. A blank field, or a value equal to the default, is
 // left out; a field that is not acceptable is left out too and named in `error`.
-export function readParams(groups: ParamGroup[], values: ParamValues): ParamsResult {
+export function readParams(
+    groups: ParamGroup[],
+    values: ParamValues,
+    skip: ReadonlySet<string> = new Set(),
+): ParamsResult {
     const payload: ParamsPayload = {};
     let error: string | null = null;
     let changed = 0;
 
     for (const group of groups) {
         for (const field of group.fields) {
+            if (skip.has(field.id)) continue;
             const raw = values[field.id];
             let value: ParamValue | null = null;
 

@@ -2,6 +2,7 @@
 // not an alias: the compiler reads its parts lazily, so the slices can refer to
 // each other. A member defined by two slices is a type error here and a throw in mix().
 
+import type { ProvidersSlice } from "./providers.ts";
 import type { RemoteSlice } from "./remote.ts";
 import type { ResultsSlice } from "./results.ts";
 import type { RunSlice } from "./run.ts";
@@ -13,6 +14,7 @@ export interface Lmao
     extends ShellSlice,
         SetupSlice,
         SettingsSlice,
+        ProvidersSlice,
         RemoteSlice,
         RunSlice,
         ResultsSlice {}

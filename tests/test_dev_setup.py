@@ -87,3 +87,45 @@ def test_playwright_is_pinned_to_an_exact_version():
     assert re.fullmatch(
         r"\d+\.\d+\.\d+", package["devDependencies"]["@playwright/test"]
     )
+
+
+def test_every_image_of_a_compose_file_is_pinned_by_digest():
+    files = [*ROOT.glob("compose*.yaml"), *(ROOT / "docker").glob("*.yaml")]
+    images = [
+        line.strip()
+        for path in files
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("image:")
+    ]
+
+    assert images
+    assert all("@sha256:" in line for line in images), images
+
+
+def test_the_base_compose_file_is_the_app_only():
+    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+
+    assert "ollama" not in compose
+    assert "llamacpp" not in compose
+    assert "host.docker.internal:host-gateway" in compose
+
+
+def test_a_runtime_is_a_base_file_with_a_gpu_overlay_on_top():
+    for runtime in ("ollama", "llamacpp"):
+        base = (ROOT / "docker" / f"{runtime}.yaml").read_text(encoding="utf-8")
+        gpu = (ROOT / "docker" / f"{runtime}.gpu.yaml").read_text(encoding="utf-8")
+
+        assert "ports:" not in base
+        assert "driver: nvidia" in gpu
+        assert "driver: nvidia" not in base
+
+
+def test_llamacpp_runs_in_router_mode_and_reads_its_models_read_only():
+    text = (ROOT / "docker" / "llamacpp.yaml").read_text(encoding="utf-8")
+
+    for flag in ("--models-dir", "--models-max", "--no-models-autoload", "--jinja"):
+        assert flag in text
+    assert "read_only: true" in text
+    assert "create_host_path: false" in text
+    gpu = (ROOT / "docker" / "llamacpp.gpu.yaml").read_text(encoding="utf-8")
+    assert "server-cuda@sha256:" in gpu

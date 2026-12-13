@@ -5,6 +5,7 @@
 import type {
     ApiResults,
     Entry,
+    ModelInfo,
     ModelStats,
     Params,
     ProviderInfo,
@@ -546,17 +547,23 @@ function duration(seconds: number): string {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-const JUDGE_WHERE: Record<string, string> = {
-    ollama: "local",
-    ollama_cloud: "ollama cloud",
-    openai: "openai api",
-};
-
 const KIND_LABELS: Record<string, string> = {
     ollama: "ollama",
-    ollama_cloud: "ollama cloud",
+    llama_cpp: "llama.cpp",
     openai_compat: "openai-compatible api",
 };
+
+// Ollama names its cloud models like this. The run saves no flag for them, only
+// the model name.
+const CLOUD_MODEL = /[:-]cloud$/i;
+
+// Where the judge ran: its provider, and `cloud` for a cloud model of an ollama.
+function judgeWhere(data: ApiResults): string {
+    const provider = (data.run.providers ?? []).find((p) => p.id === data.judge_provider);
+    const cloud = provider?.kind === "ollama" && CLOUD_MODEL.test(data.judge_model);
+    const name = provider?.id ?? data.judge_provider;
+    return cloud ? `${name} · cloud` : name;
+}
 
 // What a provider is, in words: the engine and its version when the run found
 // them out, otherwise the kind the project declares.
@@ -628,10 +635,7 @@ export function buildRunLines(data: ApiResults): string[] {
     const backend = backends(info.providers ?? []);
     if (backend) parts.push(backend);
     if (info.lmao_version) parts.push(`lmao v${info.lmao_version}`);
-    if (data.judge_model) {
-        const where = JUDGE_WHERE[data.judge_provider] ?? (data.mode === "cloud" ? "cloud" : "local");
-        parts.push(`judge ${data.judge_model} (${where})`);
-    }
+    if (data.judge_model) parts.push(`judge ${data.judge_model} (${judgeWhere(data)})`);
     parts.push(plural(candidates, "candidate"));
     parts.push(plural(questions, "question"));
     parts.push(plural(totalSteps(questions, candidates), "step"));
@@ -645,4 +649,31 @@ export function buildRunLines(data: ApiResults): string[] {
     ].filter(Boolean);
     if (settings.length) lines.push(settings.join(" | "));
     return lines;
+}
+
+export interface RunModelRow {
+    model: string;
+    short: string;
+    provider: string;
+    quantization: string;
+    size: string; // GB on disk
+    context: string; // the window the server ran the model with
+}
+
+// What the servers said about the models of the run. A table only when it adds
+// to the models table: a quantization or a context window (llama.cpp tells
+// both, ollama neither).
+export function buildRunModels(
+    models: ModelInfo[],
+    display: (model: string) => string,
+): RunModelRow[] {
+    if (!models.some((m) => m.quantization !== null || m.n_ctx !== null)) return [];
+    return models.map((m) => ({
+        model: m.model,
+        short: display(m.model),
+        provider: m.provider,
+        quantization: m.quantization ?? "–",
+        size: m.size_bytes === null ? "–" : (m.size_bytes / GB).toFixed(1),
+        context: m.n_ctx === null ? "–" : String(m.n_ctx),
+    }));
 }
