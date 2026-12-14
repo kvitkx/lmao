@@ -112,8 +112,10 @@ def test_the_base_compose_file_is_the_app_only():
 
 def test_a_runtime_is_a_base_file_with_a_gpu_overlay_on_top():
     for runtime in ("ollama", "llamacpp"):
-        base = (ROOT / "docker" / f"{runtime}.yaml").read_text(encoding="utf-8")
-        gpu = (ROOT / "docker" / f"{runtime}.gpu.yaml").read_text(encoding="utf-8")
+        base = (ROOT / "docker" / f"compose.{runtime}.yaml").read_text(encoding="utf-8")
+        gpu = (ROOT / "docker" / f"compose.{runtime}-gpu.yaml").read_text(
+            encoding="utf-8"
+        )
 
         assert "ports:" not in base
         assert "driver: nvidia" in gpu
@@ -121,11 +123,11 @@ def test_a_runtime_is_a_base_file_with_a_gpu_overlay_on_top():
 
 
 def test_llamacpp_runs_in_router_mode_and_reads_its_models_read_only():
-    text = (ROOT / "docker" / "llamacpp.yaml").read_text(encoding="utf-8")
+    text = (ROOT / "docker" / "compose.llamacpp.yaml").read_text(encoding="utf-8")
 
     for flag in ("--models-dir", "--models-max", "--no-models-autoload", "--jinja"):
         assert flag in text
     assert "read_only: true" in text
     assert "create_host_path: false" in text
-    gpu = (ROOT / "docker" / "llamacpp.gpu.yaml").read_text(encoding="utf-8")
+    gpu = (ROOT / "docker" / "compose.llamacpp-gpu.yaml").read_text(encoding="utf-8")
     assert "server-cuda@sha256:" in gpu

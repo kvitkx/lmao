@@ -55,8 +55,11 @@ updates:
           - "version-update:semver-major"
           - "version-update:semver-minor"
 
-  # The runtime images: docker/ollama.yaml and docker/llamacpp.yaml (and their
-  # GPU overlays), pinned by digest.
+  # The runtime images: docker/compose.ollama.yaml and
+  # docker/compose.llamacpp.yaml (and their -gpu overlays), pinned by digest.
+  # The names are load-bearing: Dependabot reads only file names matching
+  # (docker-)?compose(-[\w]+)?(?>\.[\w-]+)?\.ya?ml — at most one extra segment
+  # after "compose" — so "compose.ollama.gpu.yaml" would not be read at all.
   - package-ecosystem: "docker-compose"
     directory: "/docker"
     patterns: ["*"]

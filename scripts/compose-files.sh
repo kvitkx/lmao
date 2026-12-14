@@ -2,8 +2,12 @@
 # The Compose files of a combination. Source it after lib.sh, do not execute it.
 #   compose_args ENV RUNTIME GPU    sets COMPOSE_ARGS to the `-f` options
 # ENV is dev or prod, RUNTIME is ollama, llamacpp or none, GPU is 0 or 1.
-# Files: compose.yaml, compose.ENV.yaml, then docker/RUNTIME.yaml and, with
-# GPU=1, docker/RUNTIME.gpu.yaml on top of it, so a runtime is defined once.
+# Files: compose.yaml, compose.ENV.yaml, then docker/compose.RUNTIME.yaml and,
+# with GPU=1, docker/compose.RUNTIME-gpu.yaml on top of it, so a runtime is
+# defined once. The names are not style: Dependabot only reads files matching
+# (docker-)?compose(-[\w]+)?(?>\.[\w-]+)?\.ya?ml — at most one extra segment
+# after "compose" — so any other name silently drops the image pins from
+# updates.
 
 # shellcheck disable=SC2034
 COMPOSE_ARGS=()
@@ -26,9 +30,9 @@ compose_args() {
 
     COMPOSE_ARGS=(-f compose.yaml -f "compose.${env}.yaml")
     if [[ "$runtime" != none ]]; then
-        COMPOSE_ARGS+=(-f "docker/${runtime}.yaml")
+        COMPOSE_ARGS+=(-f "docker/compose.${runtime}.yaml")
         if [[ "$gpu" == 1 ]]; then
-            COMPOSE_ARGS+=(-f "docker/${runtime}.gpu.yaml")
+            COMPOSE_ARGS+=(-f "docker/compose.${runtime}-gpu.yaml")
         fi
     elif [[ "$gpu" == 1 ]]; then
         die "GPU=1 needs RUNTIME=ollama or RUNTIME=llamacpp."
