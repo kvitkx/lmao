@@ -4,7 +4,7 @@
 
 **Local Model Assessment Operator**
 
-Benchmark local LLMs with [Ollama](https://ollama.com): blind grading against a reference, plus speed, ending in a recommendation.
+Benchmark local and API LLMs: a judge model grades answers blind against a reference, measures speed, and recommends the best fit.
 
 [![Release](https://img.shields.io/github/v/release/kvitkx/lmao?style=flat-square&logo=github&logoColor=f6f8f7&labelColor=000000&color=2a292e)](https://github.com/kvitkx/lmao/releases)
 ![Python](https://img.shields.io/badge/python-3.15-2a292e?style=flat-square&logo=python&logoColor=f6f8f7&labelColor=000000)
@@ -26,64 +26,51 @@ Benchmark local LLMs with [Ollama](https://ollama.com): blind grading against a 
 
 ## What it does
 
-Pick a judge model, the candidates and your own questions. lmao runs every candidate through Ollama, has the judge grade each answer blind against a reference, measures speed and recommends the fastest model that is still good enough.
+Select a judge model, candidate models, and your questions. `lmao` runs each candidate, has the judge grade each answer blind, measures speed, and recommends the fastest model that passes the quality threshold.
 
-- Blind grading: the judge sees one answer at a time, never model names
-- One model loaded at a time, so it fits on a regular GPU (or CPU)
-- Scores and the recommendation are computed in code; the judge only writes the summary
-- Your own questions with optional reference answers; the whole setup imports and exports as a project file (JSONL)
-- Stop a run at any time and resume it later, also after a restart
-- Run archive, export to JSON, CSV and Markdown
-- A run is a folder: `project.jsonl` (what to run: judge, candidates, criteria, questions and parameters, as plain JSONL) and `run.sqlite` (answers, grades and every call)
-- Local judge by default; a cloud model of Ollama or an openai-compatible API can judge instead
-
-The judge grades every answer from 0 to 100 in five bands; 70+ is a pass. The recommendation is the fastest model that passes at least 70% of its answers, otherwise the one with the best median.
+- **Blind grading:** the judge sees one answer at a time, never model names.
+- **One local model at a time:** fits on a single GPU or CPU.
+- **Deterministic scoring:** Python computes all scores and the recommendation; the judge writes only the summary.
+- **Default rule:** grades run 0–100 (`70+` passes). `lmao` recommends the fastest model with at least a `70%` pass rate, or the highest median score if none reaches `70%`.
+- **Resumable runs and export:** stop and resume any run, even after a restart, and export results to JSON, CSV, or Markdown.
 
 ## Quick start
 
-You need models: at least one judge and one candidate (they can be the same model, but then the score may be biased). lmao runs next to a runtime you choose: [Ollama](https://ollama.com), llama.cpp, or one of your own that you connect in the settings.
-
-Requires Docker with Compose v2, GNU Make and Bash. The NVIDIA Container Toolkit is needed only for GPU mode.
+You need Docker with Compose v2, GNU Make, and Bash. Install the NVIDIA Container Toolkit only for `GPU=1`.
+Clone the repository and pick one production launch option:
 
 ```bash
 git clone https://github.com/kvitkx/lmao.git
 cd lmao
 
-make up RUNTIME=ollama                              # Ollama next to the app, on the CPU
-make up RUNTIME=ollama GPU=1                        # the same on an NVIDIA GPU
-make pull MODEL=MODEL_NAME                          # download a model into it
+make up                                                   # App only; connect a provider in Settings
 
-make up RUNTIME=llamacpp MODELS_DIR=/path/to/gguf   # llama.cpp with your .gguf files
-make up                                             # only the app: connect a runtime in the settings
+make up RUNTIME=ollama GPU=1                              # App + Ollama on NVIDIA GPU (omit GPU=1 for CPU)
+make up RUNTIME=llamacpp GPU=1 MODELS_DIR=/path/to/gguf   # App + llama.cpp on NVIDIA GPU (omit GPU=1 for CPU)
 ```
 
-Open **http://localhost:2866**. Stop with `make down`; `make help` lists every command. `ENV=dev` starts the development version on port 5000 instead.
+Open **http://localhost:2866**. Stop with `make down`. Run `make help` for all commands.
 
-llama.cpp starts in router mode and reads the models of `MODELS_DIR` read-only (a folder with at least one `.gguf` file). A runtime on the host is connected in the settings as `http://host.docker.internal:11434` (Ollama) or `:8080` (llama.cpp).
-
-Other ways to run:
-
-- **Docker image** (no clone, your own Ollama): [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) has the `docker run` command, a Compose file, the tags and how to verify the image. The same image is on `ghcr.io/kvitkx/lmao`.
-- **On the host with uv**: see [CONTRIBUTING](CONTRIBUTING.md).
-
-Everything the server stores (run history, the providers you connected and their keys) lives in one folder, `data/`: `./data` in dev and with uv, a Docker volume otherwise.
+- **Host runtime:** connect a runtime on your host in Settings at `http://host.docker.internal:11434` ([Ollama](https://ollama.com/)) or `http://host.docker.internal:8080` ([llama.cpp](https://llama.app/)). On Linux, start Ollama with `OLLAMA_HOST=0.0.0.0`.
+- **Download Ollama models:** run `make pull MODEL=MODEL_NAME`.
+- **Docker image without cloning:** see [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) or pull `ghcr.io/kvitkx/lmao`.
+- **Development or host `uv` run:** see [CONTRIBUTING](CONTRIBUTING.md).
+- **Data storage:** production stores history, providers, and keys in the `app_data` Docker volume (`/app/data`).
 
 ## Providers
 
-A provider is a place where models run. The judge and the candidates each choose one in the setup panel, and only the providers you connected are listed:
+Connect at least one provider for the judge and candidate models:
 
-- **Ollama** and **llama.cpp**: a runtime next to lmao (`make up RUNTIME=...`), or one you connect in the settings. A cloud model of Ollama (its name ends in `-cloud`) runs through your local Ollama.
-- **An openai-compatible API** (OpenAI, OpenRouter, vLLM, LM Studio): add it in the settings with its base URL, an API key and, optionally, prices per million tokens for the cost estimate. `test` checks the model list, structured output and seed support.
-
-Every provider can be edited, also the ones from the environment (`OLLAMA_BASE_URL`, `LLAMACPP_BASE_URL`); `reset to environment` undoes it. A provider shows where its models come from (`local` or `internet`) and its lane. On this machine or a private network it shares the hardware of the run, so one model is in memory at a time (`exclusive`). Elsewhere it works beside the candidates (`parallel`), and a judge there grades while they answer. You can set the lane by hand, for example for a llama.cpp on a separate machine.
-
-Nothing is sent to a provider on the network until you confirm its address, and the cloud models of Ollama need their own confirmation, because their prompts go to ollama.com. Before a run the start screen shows where the data goes, an estimate of calls, tokens and cost, and the exact request of one grading call. Questions, criteria, reference answers and candidate answers leave your machine only for such a judge, never the candidate model names. Keys stay on the server (or come from `LMAO_SECRET_<ID>`) and are never sent back to the browser. Details: [SECURITY](SECURITY.md).
+- **Ollama and llama.cpp:** run via `make up RUNTIME=...` or connect an existing server in Settings. Ollama models ending in `-cloud` or `:cloud` run on Ollama's cloud.
+- **OpenAI-compatible API** (OpenAI, OpenRouter, vLLM, LM Studio): add base URL, API key, and optional token prices in Settings. Click `test` to check the model list, structured output, and seed support.
+- **Lanes:** local providers default to `exclusive` (one model in memory at a time); remote providers default to `parallel`. You can override this in Settings.
+- **Privacy and keys:** `lmao` sends no data to a network provider or Ollama cloud until you confirm its address. API keys stay on the server (or come from `LMAO_SECRET_<ID>`). See [SECURITY](SECURITY.md).
 
 ## More
 
-- [CONTRIBUTING](CONTRIBUTING.md): development, checks, commits and releases
-- [DESIGN](docs/DESIGN.md): the interface
-- [SECURITY](SECURITY.md): security model and reporting a vulnerability. lmao is a local tool for one trusted user with no authentication: do not expose its port to a network.
+- [DESIGN](docs/DESIGN.md): UI specification
+- [CONTRIBUTING](CONTRIBUTING.md): development, tests, commits, and releases
+- [SECURITY](SECURITY.md): security model and vulnerability reporting (`lmao` has no authentication; do not expose its port to a network)
 - [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) · [Releases](https://github.com/kvitkx/lmao/releases)
 
 ## License
