@@ -1,24 +1,29 @@
 ---
 name: Bug report
-about: Create a report to help us improve lmao
+about: Report a bug in lmao
 title: 'fix: '
 labels: ''
 assignees: ''
 ---
 
 ## Describe the bug
-A clear and concise description of what the bug is.
 
-## To Reproduce
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '...'
-3. See error
+<!-- What happened? -->
+
+## To reproduce
+
+1.
+2.
+3.
 
 ## Expected behavior
-A clear and concise description of what you expected to happen.
+
+<!-- What should happen instead? -->
 
 ## Environment
-- OS: [e.g. Ubuntu 24.04, macOS]
-- Docker version:
-- Browser (if applicable):
+
+- `lmao` version or image tag:
+- Provider / runtime (Ollama, llama.cpp, OpenAI-compatible API):
+- Launch method (Docker / `uv`):
+- OS:
+- Browser (if UI issue):

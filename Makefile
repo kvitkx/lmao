@@ -18,42 +18,50 @@ COMPOSE := scripts/dev/compose.sh
 .PHONY: help up run pull logs shell down format test css clean reset bump release-plan capture-llamacpp
 
 
-##@ General
-
-help: ##> Show this help message.
-	@awk 'BEGIN {FS = ":.*?##> "} /^##@/ { printf("\n\033[1;33m%s\033[0m\n", substr($$0, 5)); next; } /^[a-zA-Z0-9_.-]+:.*?##> / { printf("  \033[36m%-20s\033[0m %s\n", $$1, $$2); }' $(MAKEFILE_LIST)
+help:
+	@printf 'Usage: make <target> [VAR=value ...]\n'
+	@printf '       In target descriptions: VAR=<value> is required; [VAR ...] is optional.\n'
+	@printf '\n\033[1;33mExamples\033[0m\n'
+	@printf '  \033[36m%-45s\033[0m %s\n' \
+		'make up' 'Start the app (prod, no runtime)' \
+		'make up ENV=dev RUNTIME=ollama' 'Start dev app with Ollama runtime' \
+		'make pull ENV=dev MODEL=gemma3:1b' 'Download a model into that Ollama runtime' \
+		'make up RUNTIME=llamacpp MODELS_DIR=./models' 'Start prod app with llama.cpp runtime' \
+		'make format && make test' 'Format and run tests before a PR'
+	@awk 'BEGIN {FS = ":.*?##> "} /^##@/ { printf("\n\033[1;33m%s\033[0m\n", substr($$0, 5)); next; } /^[a-zA-Z0-9_.-]+:.*?##> / { printf("  \033[36m%-15s\033[0m %s\n", $$1, $$2); }' $(MAKEFILE_LIST)
 	@printf '\n\033[1;33mVariables\033[0m\n'
-	@printf '  \033[36m%-20s\033[0m %s\n' \
-		'ENV=dev|prod' 'Environment for up, logs, shell and pull (default: prod). down also takes ENV=all.' \
-		'RUNTIME=...' 'ollama, llamacpp or none (default): the runtime that starts beside the app.' \
-		'GPU=1' 'NVIDIA GPU for the runtime (needs NVIDIA Container Toolkit and RUNTIME=ollama or llamacpp).' \
-		'MODELS_DIR=path' 'Folder with .gguf files for RUNTIME=llamacpp (mounted read-only).' \
-		'MODEL=name' 'Model to download with pull.' \
-		'ARGS=...' 'Arguments for pytest in test, for example ARGS="-k export -x".' \
-		'PART=...' 'Version part for bump: patch, minor or major (plus alpha, beta, rc or stable).'
+	@printf '  \033[36m%-15s\033[0m %s\n' \
+		'ENV' 'dev | prod (default: prod; down also accepts all)' \
+		'RUNTIME' 'ollama | llamacpp | none (default: none)' \
+		'GPU' '0 | 1 — NVIDIA GPU (default: 0; needs Container Toolkit)' \
+		'MODELS_DIR' 'Folder with .gguf files for RUNTIME=llamacpp (read-only)' \
+		'MODEL' 'Model name to download (required for pull)' \
+		'ARGS' 'Extra pytest arguments (e.g. ARGS="-k export -x")' \
+		'PART' 'patch | minor | major (+ alpha | beta | rc | stable)'
+	@printf '\nTip: pass the same ENV, RUNTIME, and GPU to logs and shell as you used for up.\n'
 
 
 ##@ Environment
 
-up: ##> Start the app: ENV=dev|prod, RUNTIME=ollama|llamacpp|none, GPU=1, MODELS_DIR=...
+up: ##> Start the app and optional runtime [ENV RUNTIME GPU MODELS_DIR]
 	scripts/dev/up.sh $(ENV) $(RUNTIME) $(GPU)
 
-run: static/css/app.css ##> Run on the host with uv (builds the css in Docker if needed).
+run: static/css/app.css ##> Run the app on host with uv (builds CSS in Docker if missing)
 	uv run --locked flask --app app run
 
-pull: ##> Pull a model into the running Ollama (make pull MODEL=name).
+pull: ##> Download a model into Ollama runtime: MODEL=<name> [ENV]
 	@test -n "$(MODEL)" || { echo "Usage: make pull MODEL=name" >&2; exit 1; }
 	$(COMPOSE) $(ENV) ollama 0 exec ollama ollama pull "$(MODEL)"
 
-logs: ##> Follow logs (the runtime's too with RUNTIME=...).
+logs: ##> Follow container logs [ENV RUNTIME GPU]
 	$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) logs -f
 
-shell: ##> Open bash in app.
+shell: ##> Open bash in the app container [ENV RUNTIME GPU]
 	$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) exec app /bin/bash
 
 # A runtime that is not in the files is an orphan and --remove-orphans stops it,
 # so `make down` ends whatever `make up` started.
-down: ##> Stop the environment (ENV=all stops dev and prod).
+down: ##> Stop containers (ENV=all stops dev and prod) [ENV]
 ifeq ($(ENV),all)
 	$(COMPOSE) dev none 0 down --remove-orphans
 	$(COMPOSE) prod none 0 down --remove-orphans
@@ -64,11 +72,13 @@ endif
 
 ##@ Code
 
-format: ##> Fix and format Python files (changes source!).
+format: ##> Fix and format Python files (modifies source)
 	scripts/dev/format.sh
 
-test: ##> Run Python and JS tests, no coverage.
+test: ##> Run Python and JS tests without coverage [ARGS]
 	scripts/dev/test.sh $(ARGS)
+
+ci: ##> Run all CI checks locally (requires gh login)
 
 # What the css stage of the Dockerfile reads (see its COPY lines).
 CSS_SOURCES := Dockerfile package.json package-lock.json tsconfig.json scripts/build-assets.sh \
@@ -80,7 +90,7 @@ static/css/app.css: $(CSS_SOURCES)
 	docker buildx build --target assets-out --output type=local,dest=static .
 	@touch $@
 
-# Hidden from help: `make dev` and `make run` build the css themselves.
+# Hidden from help: `make up ENV=dev` and `make run` build the css themselves.
 # `make -B css` forces a rebuild (for example after deleting static/fonts).
 css: static/css/app.css
 
@@ -92,18 +102,18 @@ capture-llamacpp:
 
 ##@ Cleanup
 
-clean: ##> Remove reports and caches.
+clean: ##> Remove reports and caches
 	scripts/dev/clean.sh
 
-reset: ##> Clean + remove containers, prod history, saved providers and keys (models are kept).
+reset: ##> [!] Delete caches, containers, prod history, saved providers, keys (keeps models)
 	scripts/dev/clean.sh --volumes
 
 ##@ Release
 
-bump: ##> Bump the version and open the release PR.
+bump: ##> Bump version and open release PR: PART=<part>
 	scripts/dev/bump.sh $(PART)
 
-release-plan: ##> Show the tag the current version would release.
+release-plan: ##> Show the release tag for the current version
 	scripts/release/plan.sh
 
 include ci.mk

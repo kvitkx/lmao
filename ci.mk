@@ -63,13 +63,11 @@ run_report = scripts/ci/report.sh begin '$(1)'; \
         scan-published zizmor-sarif
 
 
-##@ Checks
-
 check: # What CI runs, offline (no token needed).
 	@$(call run_report,All checks,$(CI_JOBS))
 
 ci: export ZIZMOR_ONLINE := 1
-ci: check ##> Exactly what the CI workflow runs (uses your gh login).
+ci: check
 
 security: export ZIZMOR_ONLINE := 1
 security: # Exactly what the daily Security workflow runs (uses your gh login).
