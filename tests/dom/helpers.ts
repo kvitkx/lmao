@@ -281,7 +281,7 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         results: candidates.map((model, i) => answerEntry(model, 95 - 20 * i, i)),
     };
     return {
-        schema_version: 7,
+        schema_version: 8,
         task_id: taskId,
         judge_model: JUDGE,
         judge_provider: "local",

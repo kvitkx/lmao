@@ -3,7 +3,6 @@
 import dataclasses
 import sqlite3
 import threading
-from pathlib import Path
 
 import pytest
 
@@ -34,7 +33,7 @@ from core.settings import (
     param_specs,
     resolve_execution,
 )
-from core.store import DB_NAME
+from core.store import run_path
 
 PROVIDERS = {
     "local": ProjectProvider("local", "ollama", "http://localhost:11434"),
@@ -219,7 +218,7 @@ def test_concurrency_recorded_on_calls_for_local_and_cloud_workers_1(
             ProviderResolver({p.id: fake for p in project.providers}),
             mode="local" if judge_provider == "local" else "cloud",
         )
-        db = sqlite3.connect(Path("data/history") / run_id / DB_NAME)
+        db = sqlite3.connect(run_path("data/history", run_id))
         rows = db.execute("SELECT kind, concurrency FROM calls").fetchall()
         db.close()
         assert rows
@@ -246,7 +245,7 @@ def test_cloud_workers_4_bounds_and_reaches_concurrency_4(tmp_path, monkeypatch)
         ProviderResolver({p.id: fake for p in project.providers}),
         mode="cloud",
     )
-    db = sqlite3.connect(Path("data/history/run_conc_4") / DB_NAME)
+    db = sqlite3.connect(run_path("data/history", "run_conc_4"))
     grade_conc = [
         row[0]
         for row in db.execute("SELECT concurrency FROM calls WHERE kind = 'grade'")

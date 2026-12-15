@@ -9,7 +9,6 @@ from core.checkpoint import RUN_RUNNING, RUN_STOPPED
 from core.export import to_csv, to_markdown
 
 from .errors import ApiError
-from .run_store import NOT_FOUND
 from .services import get_services
 
 bp = Blueprint("runs", __name__)
@@ -73,7 +72,7 @@ def get_history():
         runs.append(
             {
                 "task_id": task_id,
-                "tag_name": svc.runs.title(task_id) or tag_name,
+                "tag_name": info["title"] or tag_name,
                 "timestamp": timestamp,
                 "models_tested": info["models"],
                 "questions_count": info["questions"],
@@ -143,7 +142,7 @@ def delete_run(task_id: str):
             missing run and 409 while the run is in progress.
     """
     svc = get_services()
-    svc.runs.folder(task_id)
+    svc.runs.file(task_id)
     if svc.registry.is_running(task_id):
         raise ApiError("The run is in progress.", 409)
 
@@ -161,7 +160,7 @@ def rename_run(task_id: str):
             for an invalid id or title, 404 for a missing run.
     """
     svc = get_services()
-    svc.runs.folder(task_id)
+    svc.runs.file(task_id)
 
     data = request.get_json(silent=True)
     title = data.get("title") if isinstance(data, dict) else None
@@ -170,8 +169,5 @@ def rename_run(task_id: str):
     title = " ".join(title.split())
     if len(title) > MAX_TITLE_LENGTH:
         raise ApiError(f"Field 'title' is too long (max {MAX_TITLE_LENGTH}).")
-    if svc.runs.summary(task_id) is None:
-        raise ApiError(NOT_FOUND, 404)
-
     svc.runs.set_title(task_id, title)
     return jsonify({"task_id": task_id, "title": title or None}), 200

@@ -11,11 +11,9 @@ import pytest
 from core.project import parse_project, to_text
 from core.scoring import thresholds
 from core.store import (
-    DB_NAME,
     KIND_ANSWER,
     KIND_GRADE,
     KIND_REFERENCE,
-    PROJECT_NAME,
     CallRecord,
     Store,
     StoreError,
@@ -119,16 +117,17 @@ def _grade(
 # --- create and open --------------------------------------------------------
 
 
-def test_create_writes_the_project_and_the_database(tmp_path):
+def test_create_writes_one_file_that_holds_the_project(tmp_path):
     project = _project()
     text = to_text(project) + "\n"  # kept byte for byte, also the blank line
-    folder = tmp_path / "run"
+    path = tmp_path / "history" / "run.sqlite"
 
-    store = _create(folder, project, text=text, lmao_version="3.2.0")
-
-    assert (folder / PROJECT_NAME).read_text(encoding="utf-8") == text
-    assert (folder / DB_NAME).is_file()
+    store = _create(path, project, text=text, lmao_version="3.2.0")
     state = store.status()
+    store.close()
+
+    assert [p.name for p in path.parent.iterdir()] == ["run.sqlite"]
+    assert (state["definition"], state["title"]) == (text, None)
     assert (state["run_id"], state["mode"], state["status"]) == (
         RUN_ID,
         "local",
@@ -169,21 +168,19 @@ def test_a_run_cannot_be_created_twice_or_with_a_wrong_text(tmp_path):
         _create(tmp_path / "fourth", mode="remote")
 
 
-def test_a_folder_that_is_not_a_run_is_refused(tmp_path):
-    folder = tmp_path / "run"
-    folder.mkdir()
-    (folder / PROJECT_NAME).write_text(to_text(_project()), encoding="utf-8")
-    (folder / DB_NAME).write_bytes(b"this is not a database" * 50)
+def test_a_file_that_is_not_a_run_is_refused(tmp_path):
+    bad = tmp_path / "run.sqlite"
+    bad.write_bytes(b"this is not a database" * 50)
 
     with pytest.raises(StoreError, match="does not hold a run"):
-        Store.open(str(tmp_path / "missing"))
+        Store.open(str(tmp_path / "missing.sqlite"))
     with pytest.raises(StoreError, match="cannot read"):
-        Store.open(str(folder))
+        Store.open(str(bad))
 
 
 def test_a_run_of_another_format_is_refused(tmp_path):
     _create(tmp_path / "run").close()
-    database = sqlite3.connect(tmp_path / "run" / DB_NAME)
+    database = sqlite3.connect(tmp_path / "run")
     database.execute("PRAGMA user_version = 5")
     database.commit()
     database.close()
@@ -192,10 +189,10 @@ def test_a_run_of_another_format_is_refused(tmp_path):
         Store.open(str(tmp_path / "run"))
 
 
-def test_format_7_creates_hosts_and_resets_tables(tmp_path):
+def test_the_format_has_hosts_and_resets_tables(tmp_path):
     store = _create(tmp_path / "run")
     store.close()
-    database = sqlite3.connect(tmp_path / "run" / DB_NAME)
+    database = sqlite3.connect(tmp_path / "run")
     tables = {
         row[0]
         for row in database.execute(
@@ -209,13 +206,14 @@ def test_format_7_creates_hosts_and_resets_tables(tmp_path):
     assert "host_id" in call_cols
 
 
-def test_a_project_file_that_changed_is_refused(tmp_path):
-    _create(tmp_path / "run").close()
-    path = tmp_path / "run" / PROJECT_NAME
-    path.write_text(path.read_text(encoding="utf-8").replace("Q1", "Changed"))
+def test_the_name_of_a_run_is_kept_in_the_file(store):
+    assert store.status()["title"] is None
 
-    with pytest.raises(StoreError, match="does not match"):
-        Store.open(str(tmp_path / "run"))
+    store.set_title("mine")
+    assert store.status()["title"] == "mine"
+    store.set_title("")
+
+    assert store.status()["title"] is None
 
 
 def test_the_state_of_the_run_is_set_and_cleared(store):
@@ -335,7 +333,7 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
 
     data = store.snapshot()
 
-    assert data["schema_version"] == 7
+    assert data["schema_version"] == 8
     assert data["task_id"] == RUN_ID
     assert (data["judge_model"], data["judge_provider"], data["mode"]) == (
         "j",
@@ -539,7 +537,7 @@ def test_call_records_are_built_from_provider_results():
 
 
 def test_a_reader_sees_what_the_writer_committed_and_cannot_write(store):
-    reader = Store.open(store.folder, readonly=True)
+    reader = Store.open(store.path, readonly=True)
 
     store.add_reference("q1", "Four.", "provided")
 

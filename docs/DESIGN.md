@@ -205,7 +205,7 @@ The setup panel closes. Elapsed time and step count are in the topbar.
 
 ### 5.4 Archive
 
-A list in the right panel. Each item: `py-15 border-b border-line`, title in `text-subheading` (the open run is `text-fg` with a leading `size-6` filled marker, the others muted), then muted lines for date, `N models · N qs` and `judge: <full name>`. Newest first. A stopped or failed run has a fourth line (`stopped · 31 / 73 steps`) and can be opened and resumed. A run in progress is not in the archive, so it cannot be deleted. `rename` swaps the buttons for a field with `save` and `cancel` (an empty name restores the default; the name is stored in `meta.json`, run ids and export file names do not change). `delete` asks `delete this run?` with `delete` (warn) and `cancel`.
+A list in the right panel. Each item: `py-15 border-b border-line`, title in `text-subheading` (the open run is `text-fg` with a leading `size-6` filled marker, the others muted), then muted lines for date, `N models · N qs` and `judge: <full name>`. Newest first. A stopped or failed run has a fourth line (`stopped · 31 / 73 steps`) and can be opened and resumed. A run in progress is not in the archive, so it cannot be deleted. `rename` swaps the buttons for a field with `save` and `cancel` (an empty name restores the default; the name is stored in the run file, run ids and export file names do not change). `delete` asks `delete this run?` with `delete` (warn) and `cancel`.
 
 ### 5.5 Settings
 

@@ -1,7 +1,7 @@
-"""The store of one run: a SQLite database next to the project file.
+"""The store of one run: one self-contained SQLite file, `<id>.sqlite`.
 
-A run folder holds `project.jsonl` (what to run, see `core.project`) and
-`run.sqlite` (what happened). The database is written by one process: one
+The file holds what to run (the project, as the text of a project file, see
+`core.project`) and what happened. The database is written by one process: one
 connection behind one lock, WAL mode, one transaction per write. Readers (the
 web UI, a status command) open their own read-only connection.
 
@@ -56,10 +56,9 @@ from .scoring import (
     summarize_questions,
 )
 
-FORMAT_VERSION = 7
+FORMAT_VERSION = 8
 _PAGE_SIZE = 500
-DB_NAME = "run.sqlite"
-PROJECT_NAME = "project.jsonl"
+DB_SUFFIX = ".sqlite"
 
 KIND_REFERENCE = "reference"
 KIND_ANSWER = "answer"
@@ -82,13 +81,20 @@ _MODEL_FIELDS = (
 
 
 class StoreError(Exception):
-    """Raised when a run folder cannot be created or opened."""
+    """Raised when a run file cannot be created or opened."""
+
+
+def run_path(history_dir: str, run_id: str) -> str:
+    """The file of a run: `<history_dir>/<run_id>.sqlite`."""
+    return os.path.join(history_dir, f"{run_id}{DB_SUFFIX}")
 
 
 _SCHEMA = """
 CREATE TABLE run (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     run_id TEXT NOT NULL,
+    title TEXT,
+    definition TEXT NOT NULL,
     schema_version INTEGER NOT NULL,
     lmao_version TEXT,
     definition_sha256 TEXT NOT NULL,
@@ -305,13 +311,6 @@ def add_metrics(total: dict, metrics: dict) -> None:
         )
 
 
-def _write_text(path: str, text: str) -> None:
-    temporary = f"{path}.tmp"
-    with open(temporary, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(temporary, path)
-
-
 def _connect(path: str, *, readonly: bool, durable: bool) -> sqlite3.Connection:
     connection = sqlite3.connect(path, check_same_thread=False)
     connection.row_factory = sqlite3.Row
@@ -404,13 +403,13 @@ class Store:
     """The database of one run.
 
     Attributes:
-        folder (str): The run folder.
-        project (Project): The definition of the run, read from `project.jsonl`.
+        path (str): The file of the run.
+        project (Project): The definition of the run, read from the database.
         profile_id (str): The id of the grading profile of this run.
     """
 
-    def __init__(self, folder: str, project: Project, connection: sqlite3.Connection):
-        self.folder = folder
+    def __init__(self, path: str, project: Project, connection: sqlite3.Connection):
+        self.path = path
         self.project = project
         self.profile_id = grading_profile_sha256(project)
         self._conn = connection
@@ -424,7 +423,7 @@ class Store:
     @classmethod
     def create(
         cls,
-        folder: str,
+        path: str,
         project: Project,
         *,
         run_id: str,
@@ -434,23 +433,24 @@ class Store:
         exposures: Mapping[str, str] | None = None,
         durable: bool = True,
     ) -> Store:
-        """Starts a run folder: writes the project file and an empty database.
+        """Starts a run: one database that holds the project and no results yet.
 
         Args:
-            folder (str): The run folder. It is created if missing.
+            path (str): The file of the run (see `run_path`). Its directory is
+                created if missing.
             project (Project): The definition of the run.
             run_id (str): The id of this execution.
             mode (str): "local" or "cloud".
             text (str, optional): The project file as it was given, kept byte for
-                byte. Defaults to the canonical text of `project`.
+                byte inside the database. Defaults to the canonical text of
+                `project`.
             lmao_version (str, optional): The version that makes the run.
             exposures (Mapping, optional): Where each provider is reachable
                 (`loopback`, `host` or `network`), by provider id.
             durable (bool, optional): False skips the fsync of every step.
 
         Raises:
-            StoreError: If the folder already holds a run or `text` is not the
-                project.
+            StoreError: If the file already exists or `text` is not the project.
         """
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}.")
@@ -462,11 +462,9 @@ class Store:
         if definition_sha256(written) != definition_sha256(project):
             raise StoreError("the project text is not the project.")
 
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, DB_NAME)
         if os.path.exists(path):
-            raise StoreError("this folder already holds a run.")
-        _write_text(os.path.join(folder, PROJECT_NAME), text)
+            raise StoreError("this file already holds a run.")
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
 
         connection = _connect(path, readonly=False, durable=durable)
         try:
@@ -477,12 +475,15 @@ class Store:
             profile = project.judge
             with connection:
                 connection.execute(
-                    "INSERT INTO run (id, run_id, schema_version, lmao_version, "
-                    "definition_sha256, answers_sha256, grading_sha256, "
-                    "scoring_sha256, mode, status, total_steps, created_at) "
-                    "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO run (id, run_id, title, definition, "
+                    "schema_version, lmao_version, definition_sha256, "
+                    "answers_sha256, grading_sha256, scoring_sha256, mode, status, "
+                    "total_steps, created_at) "
+                    "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         run_id,
+                        project.title or None,
+                        text,
                         FORMAT_VERSION,
                         lmao_version,
                         definition_sha256(project),
@@ -526,26 +527,21 @@ class Store:
                 if os.path.exists(path + suffix):
                     os.remove(path + suffix)
             raise
-        return cls(folder, project, connection)
+        return cls(path, project, connection)
 
     @classmethod
-    def open(
-        cls, folder: str, *, readonly: bool = False, durable: bool = True
-    ) -> Store:
-        """Opens the run of a folder.
+    def open(cls, path: str, *, readonly: bool = False, durable: bool = True) -> Store:
+        """Opens the run of a file.
 
         Args:
             readonly (bool, optional): A connection that cannot write, for readers
                 that run beside the process that owns the run.
 
         Raises:
-            StoreError: If the folder is not a run of this format, or its project
-                file was changed after the run started.
+            StoreError: If the file is not a run of this format.
         """
-        path = os.path.join(folder, DB_NAME)
-        project_path = os.path.join(folder, PROJECT_NAME)
-        if not (os.path.isfile(path) and os.path.isfile(project_path)):
-            raise StoreError("this folder does not hold a run.")
+        if not os.path.isfile(path):
+            raise StoreError("this file does not hold a run.")
 
         connection = None
         try:
@@ -555,25 +551,24 @@ class Store:
                 raise StoreError(
                     f"unsupported run format {version}: expected {FORMAT_VERSION}."
                 )
-            row = connection.execute("SELECT definition_sha256 FROM run").fetchone()
+            row = connection.execute("SELECT definition FROM run").fetchone()
         except sqlite3.DatabaseError as e:
             if connection is not None:
                 connection.close()
-            raise StoreError(f"cannot read {DB_NAME}: {e}") from None
+            raise StoreError(f"cannot read {os.path.basename(path)}: {e}") from None
         except StoreError:
             connection.close()
             raise
 
+        if row is None:
+            connection.close()
+            raise StoreError("this file does not hold a run.")
         try:
-            with open(project_path, "r", encoding="utf-8") as f:
-                project = parse_project(f.read())
-        except (OSError, ProjectError) as e:
+            project = parse_project(row[0])
+        except ProjectError as e:
             connection.close()
-            raise StoreError(f"cannot read {PROJECT_NAME}: {e}") from None
-        if row is None or row[0] != definition_sha256(project):
-            connection.close()
-            raise StoreError(f"{PROJECT_NAME} does not match this run.")
-        return cls(folder, project, connection)
+            raise StoreError(f"cannot read the project of this run: {e}") from None
+        return cls(path, project, connection)
 
     def close(self) -> None:
         with self._lock:
@@ -606,6 +601,13 @@ class Store:
                 "UPDATE run SET status = ?, error = ?, error_kind = ?, "
                 "finished_at = ? WHERE id = 1",
                 (status, error, error_kind, finished_at),
+            )
+
+    def set_title(self, title: str | None) -> None:
+        """Names the run. An empty title restores the default name."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE run SET title = ? WHERE id = 1", (title or None,)
             )
 
     def set_warnings(self, warnings: list[str]) -> None:

@@ -2,13 +2,11 @@
 Global pytest fixtures for the Local Model Assessment Operator.
 """
 
-import os
-
 import pytest
 
 from api import create_app
 from core.project import Provider, build_project
-from core.store import Store
+from core.store import Store, run_path
 
 PROVIDERS = {
     "local": Provider("local", "ollama", "http://localhost:11434"),
@@ -111,7 +109,7 @@ def make_run():
             PROVIDERS,
         )
         store = Store.create(
-            os.path.join(history, task_id),
+            run_path(history, task_id),
             project,
             run_id=task_id,
             mode="local" if judge_provider == "local" else "cloud",

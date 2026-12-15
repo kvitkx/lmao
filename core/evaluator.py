@@ -39,7 +39,7 @@ from .project import Project
 from .provider import ProviderResolver, UnloadFailed, loaded
 from .run import PHASE_GRADING, Run, RunCancelled
 from .scoring import STATUS_GENERATION_ERROR
-from .store import Store
+from .store import Store, run_path
 from .version import lmao_version
 
 MODE_LOCAL = "local"
@@ -52,7 +52,7 @@ class EvaluationPipeline:
     The providers are not part of the pipeline: every run brings its own pair.
 
     Attributes:
-        history_dir (str): Directory where the run folders are stored.
+        history_dir (str): Directory where the run files are stored.
         durable (bool): Whether every step is flushed to disk (see `Store`).
     """
 
@@ -78,7 +78,7 @@ class EvaluationPipeline:
         """Starts a run: writes its folder and executes it.
 
         Args:
-            task_id (str): The id of the run, also the name of its folder.
+            task_id (str): The id of the run, also the name of its file.
             project (Project): The definition of the run.
             update_status_cb (Callable): Pushes events to the app stream.
             resolver (ProviderResolver): Maps provider ids to `Provider` instances.
@@ -94,10 +94,10 @@ class EvaluationPipeline:
                 setup of the providers; saved as warnings of the run.
 
         Raises:
-            StoreError: If the folder already holds a run.
+            StoreError: If the file already holds a run.
         """
         store = Store.create(
-            os.path.join(self.history_dir, task_id),
+            run_path(self.history_dir, task_id),
             project,
             run_id=task_id,
             mode=mode,
@@ -119,11 +119,9 @@ class EvaluationPipeline:
         """Continues a stopped or failed run from its saved results.
 
         Raises:
-            StoreError: If the folder does not hold a run of this format.
+            StoreError: If the file does not hold a run of this format.
         """
-        store = Store.open(
-            os.path.join(self.history_dir, task_id), durable=self.durable
-        )
+        store = Store.open(run_path(self.history_dir, task_id), durable=self.durable)
         store.set_status(RUN_RUNNING)
         self._run(store, update_status_cb, resolver, cancel, notes)
 

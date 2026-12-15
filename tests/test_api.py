@@ -515,11 +515,10 @@ def test_history_skips_old_corrupted_and_incomplete_entries(client):
         Path("data/history/run_old_20260101_000000/evaluation_results.json"),
         {"questions_results": []},
     )
-    broken = Path("data/history/run_broken_20260101_000000/run.sqlite")
-    broken.parent.mkdir(parents=True)
+    broken = Path("data/history/run_broken_20260101_000000.sqlite")
+    broken.parent.mkdir(parents=True, exist_ok=True)
     broken.write_bytes(b"this is not a database" * 50)
-    (broken.parent / "project.jsonl").write_text("{}", encoding="utf-8")
-    Path("data/history/run_empty_20260101_000000").mkdir()
+    Path("data/history/run_empty_20260101_000000.sqlite").write_bytes(b"")
     Path("data/history/readme.txt").write_text("not a run", encoding="utf-8")
 
     response = client.get("/api/history")
@@ -975,7 +974,7 @@ def test_delete_removes_the_run_folder(client, make_run):
 
     assert response.status_code == 200
     assert response.get_json() == {"task_id": task_id}
-    assert not Path("data/history", task_id).exists()
+    assert not Path("data/history", f"{task_id}.sqlite").exists()
     assert client.get("/api/history").get_json() == []
 
 
@@ -986,7 +985,7 @@ def test_delete_refuses_a_run_in_progress(client, registry, make_run):
     response = client.delete(f"/api/results/{task_id}")
 
     assert response.status_code == 409
-    assert Path("data/history", task_id).exists()
+    assert Path("data/history", f"{task_id}.sqlite").exists()
 
 
 def test_delete_rejects_unknown_and_unsafe_ids(client):
@@ -1002,7 +1001,7 @@ def test_delete_works_for_a_stopped_run(client, make_run):
     response = client.delete(f"/api/results/{RESUME_ID}")
 
     assert response.status_code == 200
-    assert not Path("data/history", RESUME_ID).exists()
+    assert not Path("data/history", f"{RESUME_ID}.sqlite").exists()
 
 
 def test_rename_sets_the_title_shown_in_the_archive(client, make_run):
@@ -1023,7 +1022,6 @@ def test_an_empty_title_restores_the_default_name(client, make_run):
     response = client.put(f"/api/results/{task_id}/title", json={"title": " "})
 
     assert response.get_json()["title"] is None
-    assert not Path("data/history", task_id, "meta.json").exists()
     assert client.get("/api/history").get_json()[0]["tag_name"] == "X"
 
 
