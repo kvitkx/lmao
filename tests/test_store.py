@@ -333,7 +333,7 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
 
     data = store.snapshot()
 
-    assert data["schema_version"] == 9
+    assert data["schema_version"] == 8
     assert data["task_id"] == RUN_ID
     assert (data["judge_model"], data["judge_provider"], data["mode"]) == (
         "j",

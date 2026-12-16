@@ -57,7 +57,7 @@ from .scoring import (
     summarize_questions,
 )
 
-FORMAT_VERSION = 9
+FORMAT_VERSION = 8
 _PAGE_SIZE = 500
 DB_SUFFIX = ".sqlite"
 

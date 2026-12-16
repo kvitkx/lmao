@@ -1,4 +1,4 @@
-// Shape of /api/results/<id> (schema_version 9): the snapshot of a run store.
+// Shape of /api/results/<id> (schema_version 8): the snapshot of a run store.
 // Written by core/store.py (Store.snapshot), read by frontend/report.ts.
 // Keep it in step with FORMAT_VERSION in core/store.py.
 
@@ -175,7 +175,7 @@ export interface Settings {
 
 /** The snapshot of a run store. */
 export interface Results {
-    schema_version: 9;
+    schema_version: 8;
     task_id: string;
     judge_model: string;
     /** The id of the provider that served the judge. */
