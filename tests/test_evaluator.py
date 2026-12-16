@@ -408,7 +408,7 @@ def test_full_run_emits_events_and_saves_results():
     assert events[-2]["progress"] == {"done": 6, "total": 6}
 
     results = load(pipeline, "evaluation_results.json")
-    assert results["schema_version"] == 8
+    assert results["schema_version"] == 9
     assert "finished_steps" not in results
     assert results["thresholds"] == thresholds()
     assert results["task_id"] == TASK_ID

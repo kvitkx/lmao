@@ -155,3 +155,15 @@ class RunStore:
         for suffix in ("", "-wal", "-shm"):
             if os.path.exists(path + suffix):
                 os.remove(path + suffix)
+
+    def open_for_edit(self, task_id) -> Store:
+        """A store of a run that can be written, for an edit. The caller closes it.
+
+        Raises:
+            ApiError: 400 for an invalid id, 404 for a missing run.
+        """
+        path = self.file(task_id)
+        try:
+            return Store.open(path)
+        except StoreError:
+            raise ApiError(NOT_FOUND, 404) from None
