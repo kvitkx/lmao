@@ -434,3 +434,12 @@ def test_a_step_is_reset_through_the_api(client, services, make_run):
     assert done.get_json()["status"] == "stopped"
     assert (bad_kind.status_code, bad_slot.status_code) == (400, 400)
     assert services.runs.summary(RUN)["status"] == "stopped"
+
+
+def test_the_snapshot_names_the_candidates_by_id_too(made):
+    store = made()
+    _finish(store)
+
+    assert store.snapshot()["candidate_ids"] == ["c1", "c2"]
+    store.change_candidates(without_candidate(store.project, "c1"), reason="removed")
+    assert store.snapshot()["candidate_ids"] == ["c2"]

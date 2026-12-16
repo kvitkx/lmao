@@ -2,6 +2,7 @@
 // Registered on 'alpine:init'; this module is loaded before Alpine itself (see templates/base.html).
 
 import { registerMd } from "./directives.ts";
+import { editsSlice } from "./slices/edits.ts";
 import { providersSlice } from "./slices/providers.ts";
 import { remoteSlice } from "./slices/remote.ts";
 import { resultsSlice } from "./slices/results.ts";
@@ -22,6 +23,7 @@ document.addEventListener("alpine:init", () => {
             remoteSlice(),
             runSlice(),
             resultsSlice(),
+            editsSlice(),
         ),
     );
 });

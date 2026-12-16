@@ -87,6 +87,8 @@ export function matrixCell(
 
 export interface EvalEntry {
     qid: string;
+    cid: string; // the candidate of the answer
+    gradable: boolean; // the answer exists: it can be graded again
     anchor: string;
     label: string;
     question: string;
@@ -111,6 +113,8 @@ function evalEntry(question: Question, result: Entry): EvalEntry {
 
     return {
         qid: question.id,
+        cid: result.candidate_id,
+        gradable: !generationFailed,
         anchor: domId("answer", result.model_name, question.id),
         label: questionLabel(question),
         question: question.question || "",
@@ -558,6 +562,7 @@ export interface ReportModel {
 
 export interface ReportReference {
     id: string;
+    source: string; // generated, provided or none
     title: string;
     question: string;
     text: string;
@@ -627,6 +632,9 @@ export function buildReport(raw: unknown): Readonly<Report> {
     }
     if (data.judge_is_candidate) {
         notes.push("the judge is also a candidate: its own score may be biased.");
+    }
+    if (data.mixed_judges) {
+        notes.push("graded by more than one judge: scores of different judges are mixed. regrade all to compare like with like.");
     }
     const withoutReference = questions.filter((q) => q.no_reference).length;
     if (withoutReference) {
@@ -733,6 +741,7 @@ export function buildReport(raw: unknown): Readonly<Report> {
             let blocks: MdBlock[] | null = null;
             return {
                 id: q.id,
+                source: ref.source || "none",
                 title: `${q.id} · ${q.tag || "–"} · ${ref.source || "none"}`,
                 question: q.question || "",
                 text: ref.text || "",

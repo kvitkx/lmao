@@ -1468,6 +1468,7 @@ class Store:
             "error_kind": run["error_kind"],
             "progress": {"done": done, "total": run["total_steps"]},
             "candidates": labels,
+            "candidate_ids": [c.id for c in project.candidates],
             "base_rationale": project.criteria,
             "thresholds": limits,
             "finished_at": run["finished_at"],

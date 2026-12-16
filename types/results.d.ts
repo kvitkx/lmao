@@ -191,6 +191,8 @@ export interface Results {
     progress: { done: number; total: number };
     /** The labels of the candidates. */
     candidates: string[];
+    /** The ids of the candidates, in the same order. */
+    candidate_ids: string[];
     base_rationale: string;
     /** How the summary was counted. */
     thresholds: Thresholds;

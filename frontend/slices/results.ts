@@ -49,7 +49,7 @@ export function resultsSlice() {
     return slice({
         resultsView: "model", // model | question
         resultsTab: "overview", // overview | answers
-        sections: { overview: "summary", answers: "scores" } as Record<string, string>, // the section nav, per tab
+        sections: { overview: "summary", answers: "scores", edit: "judge" } as Record<string, string>, // the section nav, per tab
 
         history: [] as HistoryRun[],
         historyLoaded: false,
@@ -142,9 +142,10 @@ export function resultsSlice() {
             this.scores = [];
             this.scoreSort = { key: null, dir: "asc" };
             this.resultsTab = "overview";
-            this.sections = { overview: "summary", answers: "scores" };
+            this.sections = { overview: "summary", answers: "scores", edit: "judge" };
             this.openAnswers = {};
             this.folds = initialFolds([], []);
+            this.resetEdit();
             this.resultsError = "";
             try {
                 const response = await fetch(`/api/results/${encodeURIComponent(id)}`);

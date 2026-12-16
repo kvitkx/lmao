@@ -293,6 +293,7 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         error_kind: null,
         progress: { done: total, total },
         candidates,
+        candidate_ids: candidates.map((_, index) => `c${index + 1}`),
         base_rationale: "",
         thresholds: { pass_min_score: 70, critical_below: 40, pass_rate: 0.7, min_questions: 5 },
         finished_at: "2026-01-01T12:00:30",
