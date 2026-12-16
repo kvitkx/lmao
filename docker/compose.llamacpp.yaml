@@ -9,7 +9,7 @@ services:
         condition: service_started
 
   llamacpp:
-    image: ghcr.io/ggml-org/llama.cpp:server@sha256:9547102e04ebb17443c8251ee0dd7fddfe4ecfe5a770d8a8dfba6ad12abc84b0
+    image: ghcr.io/ggml-org/llama.cpp:server-v1.2.0@sha256:e3f7294ef852457f7eaebcd34bf021e26a5d3433d5f8f01183787debd3e109ca
     restart: unless-stopped
     # Router mode: the server keeps the models of /models and loads one on request.
     # lmao loads and unloads them itself, so autoload is off and only one fits.

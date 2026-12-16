@@ -29,3 +29,20 @@ export function mix(...parts: object[]): Lmao {
     }
     return page as Lmao;
 }
+
+export interface JsonReply {
+    ok: boolean;
+    status: number;
+    data: Record<string, unknown>;
+}
+
+// One JSON request; a reply that is not JSON has empty data.
+export async function sendJson(method: string, url: string, body?: unknown): Promise<JsonReply> {
+    const response = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    return { ok: response.ok, status: response.status, data };
+}

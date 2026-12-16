@@ -1,15 +1,13 @@
 """The saved runs on disk.
 
-The one place that knows the layout of a run folder and the one rule for what
-a run id is. A run is read through its `Store`.
+The one place that knows where a run lives and the one rule for what a run id
+is. A run is one self-contained file, `<id>.sqlite`, read through its `Store`.
 """
 
 import os
 import re
-import shutil
 
-from core.jsonfile import read_json, write_json
-from core.store import Store, StoreError
+from core.store import DB_SUFFIX, Store, StoreError, run_path
 
 from .errors import ApiError
 
@@ -22,7 +20,7 @@ class RunStore:
     """Reads, names and deletes the runs in the history directory.
 
     Attributes:
-        history_dir (str): Where the run folders are. It is resolved on every
+        history_dir (str): Where the run files are. It is resolved on every
             call, so a relative path follows the working directory.
     """
 
@@ -30,7 +28,7 @@ class RunStore:
         self.history_dir = history_dir
 
     def path(self, task_id) -> str | None:
-        """The folder of a run, or None if the id is not a run id.
+        """The file of a run, or None if the id is not a run id.
 
         The id must look like run_<tag>_<date>_<time>, and the resolved path
         must stay inside the history directory.
@@ -38,12 +36,12 @@ class RunStore:
         if not isinstance(task_id, str) or not _RUN_ID_RE.fullmatch(task_id):
             return None
         base = os.path.realpath(self.history_dir)
-        path = os.path.realpath(os.path.join(base, task_id))
+        path = os.path.realpath(run_path(base, task_id))
         if not path.startswith(base + os.sep):
             return None
         return path
 
-    def folder(self, task_id) -> str:
+    def file(self, task_id) -> str:
         """Like `path`, but an id that is not a run id is an error.
 
         Raises:
@@ -55,19 +53,25 @@ class RunStore:
         return path
 
     def ids(self) -> list[str]:
-        """The names in the history directory (not all of them are runs)."""
+        """The ids of the run files in the history directory (not every one
+        is readable)."""
         if not os.path.isdir(self.history_dir):
             return []
-        return os.listdir(self.history_dir)
+        names = (
+            name.removesuffix(DB_SUFFIX)
+            for name in os.listdir(self.history_dir)
+            if name.endswith(DB_SUFFIX)
+        )
+        return sorted(name for name in names if _RUN_ID_RE.fullmatch(name))
 
     def open(self, task_id) -> Store | None:
         """A read-only store of a run, or None if the id is not a run id or the
-        folder does not hold a run of this format. The caller closes it."""
-        folder = self.path(task_id)
-        if folder is None:
+        file does not hold a run of this format. The caller closes it."""
+        path = self.path(task_id)
+        if path is None:
             return None
         try:
-            return Store.open(folder, readonly=True)
+            return Store.open(path, readonly=True)
         except StoreError:
             return None
 
@@ -75,9 +79,9 @@ class RunStore:
         """What a listing needs, without reading any answer.
 
         Returns:
-            dict | None: status, progress, judge_model, judge_provider,
-                candidates (model names), models, questions; None for anything
-                that is not a run.
+            dict | None: status, progress, title (the name the run was given, or
+                None), judge_model, judge_provider, candidates (model names),
+                models, questions; None for anything that is not a run.
         """
         store = self.open(task_id)
         if store is None:
@@ -91,6 +95,7 @@ class RunStore:
                     "done": store.done_count(),
                     "total": state["total_steps"],
                 },
+                "title": state["title"],
                 "judge_model": project.judge.model,
                 "judge_provider": project.judge.provider,
                 "candidates": [c.model for c in project.candidates],
@@ -116,35 +121,49 @@ class RunStore:
         Raises:
             ApiError: 400 for an invalid id, 404 for a missing run.
         """
-        self.folder(task_id)
+        self.file(task_id)
         data = self.read(task_id)
         if data is None:
             raise ApiError(NOT_FOUND, 404)
         return data
 
-    def title(self, task_id) -> str | None:
-        """The name a run was given, or None for the default one."""
-        folder = self.path(task_id)
-        if folder is None:
-            return None
-        title = (read_json(os.path.join(folder, "meta.json")) or {}).get("title")
-        return title.strip() if isinstance(title, str) and title.strip() else None
-
     def set_title(self, task_id, title: str) -> None:
-        """Names a run. An empty title restores the default name."""
-        path = os.path.join(self.folder(task_id), "meta.json")
-        if title:
-            write_json(path, {"title": title})
-        elif os.path.exists(path):
-            os.remove(path)
-
-    def delete(self, task_id) -> None:
-        """Removes the folder of a run.
+        """Names a run. An empty title restores the default name.
 
         Raises:
             ApiError: 400 for an invalid id, 404 for a missing run.
         """
-        folder = self.folder(task_id)
-        if not os.path.isdir(folder):
+        path = self.file(task_id)
+        try:
+            store = Store.open(path)
+        except StoreError:
+            raise ApiError(NOT_FOUND, 404) from None
+        try:
+            store.set_title(title)
+        finally:
+            store.close()
+
+    def delete(self, task_id) -> None:
+        """Removes the file of a run.
+
+        Raises:
+            ApiError: 400 for an invalid id, 404 for a missing run.
+        """
+        path = self.file(task_id)
+        if not os.path.isfile(path):
             raise ApiError(NOT_FOUND, 404)
-        shutil.rmtree(folder)
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(path + suffix):
+                os.remove(path + suffix)
+
+    def open_for_edit(self, task_id) -> Store:
+        """A store of a run that can be written, for an edit. The caller closes it.
+
+        Raises:
+            ApiError: 400 for an invalid id, 404 for a missing run.
+        """
+        path = self.file(task_id)
+        try:
+            return Store.open(path)
+        except StoreError:
+            raise ApiError(NOT_FOUND, 404) from None

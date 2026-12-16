@@ -9,7 +9,6 @@ logic without any model. Every test runs in a temporary working directory (see
 
 import dataclasses
 import json
-import os
 import re
 import threading
 from collections import Counter
@@ -33,7 +32,7 @@ from core.prompts import (
 from core.provider import Provider, ProviderResolver, UnloadFailed
 from core.scoring import thresholds
 from core.settings import SCOPE_JUDGE, default_of
-from core.store import Store
+from core.store import Store, run_path
 from core.version import lmao_version
 
 JUDGE_NUM_CTX = default_of(SCOPE_JUDGE, "context_length")
@@ -269,9 +268,7 @@ class Pipeline(EvaluationPipeline):
         )
 
     def resume_evaluation(self, task_id, update_status_cb, judge=None, cancel=None):
-        store = Store.open(
-            os.path.join(self.history_dir, task_id), durable=self.durable
-        )
+        store = Store.open(run_path(self.history_dir, task_id), durable=self.durable)
         try:
             project = store.project
         finally:
@@ -317,7 +314,7 @@ def run(pipeline, payload=None, judge_provider=None, task_id=TASK_ID):
 
 def saved(pipeline, task_id=TASK_ID):
     """The snapshot of a saved run, as the results API shows it."""
-    store = Store.open(str(Path(pipeline.history_dir) / task_id), readonly=True)
+    store = Store.open(run_path(pipeline.history_dir, task_id), readonly=True)
     try:
         return store.snapshot()
     finally:
@@ -325,7 +322,7 @@ def saved(pipeline, task_id=TASK_ID):
 
 
 def finished_steps(pipeline, task_id=TASK_ID):
-    store = Store.open(str(Path(pipeline.history_dir) / task_id), readonly=True)
+    store = Store.open(run_path(pipeline.history_dir, task_id), readonly=True)
     try:
         return store.finished_steps()
     finally:
@@ -411,7 +408,7 @@ def test_full_run_emits_events_and_saves_results():
     assert events[-2]["progress"] == {"done": 6, "total": 6}
 
     results = load(pipeline, "evaluation_results.json")
-    assert results["schema_version"] == 7
+    assert results["schema_version"] == 8
     assert "finished_steps" not in results
     assert results["thresholds"] == thresholds()
     assert results["task_id"] == TASK_ID
@@ -1257,7 +1254,7 @@ def test_replay_events_rebuild_the_stream_of_a_stopped_run():
     pipeline = Pipeline(StopAfter(cancel))
     run_with(pipeline, two_questions(), cancel=cancel)
 
-    store = Store.open(str(Path(pipeline.history_dir) / TASK_ID))
+    store = Store.open(run_path(pipeline.history_dir, TASK_ID))
     try:
         events = replay_events(store)
     finally:
@@ -1280,7 +1277,7 @@ def test_replay_counts_a_skipped_grading_without_an_event():
     pipeline = Pipeline(FakeOllama(answers={"cand-b": fail("oom")}))
     run_with(pipeline, make_payload())
 
-    store = Store.open(str(Path(pipeline.history_dir) / TASK_ID))
+    store = Store.open(run_path(pipeline.history_dir, TASK_ID))
     try:
         events = replay_events(store)
     finally:
@@ -1435,7 +1432,7 @@ def test_live_and_replayed_events_agree_on_progress_with_skipped_grading():
     live = run_with(pipeline, make_payload())
     live_done = [e for e in live if e["type"].endswith("_done")]
 
-    store = Store.open(str(Path(pipeline.history_dir) / TASK_ID))
+    store = Store.open(run_path(pipeline.history_dir, TASK_ID))
     try:
         replayed = replay_events(store)
     finally:

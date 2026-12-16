@@ -130,4 +130,4 @@ def test_llamacpp_runs_in_router_mode_and_reads_its_models_read_only():
     assert "read_only: true" in text
     assert "create_host_path: false" in text
     gpu = (ROOT / "docker" / "compose.llamacpp-gpu.yaml").read_text(encoding="utf-8")
-    assert "server-cuda@sha256:" in gpu
+    assert re.search(r"server-cuda-v\d+\.\d+\.\d+@sha256:", gpu)

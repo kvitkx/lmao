@@ -1,0 +1,87 @@
+{% import "_components.html" as ui %}
+
+{# The edit tab: another judge, more or fewer candidates (docs/DESIGN.md 5.3).
+   Every edit leaves the run stopped; `resume` in the header does the work. #}
+<div x-show="resultsTab === 'edit'" x-cloak class="flex flex-col gap-33 print:hidden">
+    {{ ui.warn_notice("editError", "editError") }}
+    <p x-show="!canEdit" x-cloak class="text-fg-muted">a run in progress cannot be edited.</p>
+
+    {# 01 judge #}
+    <section id="sec-judge" x-show="canEdit" x-cloak class="flex flex-col gap-15 scroll-mt-33">
+        {{ ui.section_label("01 judge") }}
+        <div class="flex flex-wrap items-center gap-12">
+            <span class="break-words" x-text="judgeLine"></span>
+            <span x-show="results?.mixed_judges" x-cloak>{{ ui.badge("'graded by more than one judge'", "'warn'") }}</span>
+        </div>
+        <p class="text-fg-muted break-words">the answers are kept. the run is left stopped: resume does the work.</p>
+
+        <div x-show="providers.length > 1">
+            {{ ui.provider_select("editProviderId", "pickEditProvider($event.target.value)") }}
+        </div>
+        <label class="flex flex-col gap-8">
+            <span class="text-fg-muted">new judge model</span>
+            <input type="text" x-model="editJudgeName" list="edit-judge-models" autocomplete="off"
+                   placeholder="e.g. gpt-4.1-mini"
+                   class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none">
+        </label>
+        <datalist id="edit-judge-models">
+            <template x-for="m in editJudgeModels" :key="m.name">
+                <option :value="m.name"></option>
+            </template>
+        </datalist>
+
+        <div class="flex flex-col gap-8">
+            <span class="text-fg-muted">grades</span>
+            <div class="flex" role="radiogroup" aria-label="grading mode">
+                <template x-for="o in gradeModes" :key="o.value">
+                    <button type="button" role="radio" :aria-checked="editMode === o.value"
+                            @click="editMode = o.value" class="px-15 py-9 border"
+                            :class="editMode === o.value ? 'bg-fg text-bg border-fg' : 'border-line text-fg-muted hover:text-fg'"
+                            x-text="o.label"></button>
+                </template>
+            </div>
+            <p class="text-fg-muted break-words" x-text="gradeModeHint"></p>
+        </div>
+
+        {{ ui.confirm_notice("editNotice", "confirmEdit()") }}
+        <button type="button" @click="changeJudge()" :disabled="editBusy"
+                class="self-start bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">change judge</button>
+    </section>
+
+    {# 02 candidates #}
+    <section id="sec-candidates" x-show="canEdit" x-cloak class="flex flex-col gap-15 scroll-mt-33">
+        {{ ui.section_label("02 candidates") }}
+        <p class="text-fg-muted break-words">a removed candidate keeps its rows in the file but no longer counts. an added one is answered and graded on resume.</p>
+
+        <div class="flex flex-col">
+            <template x-for="c in editCandidates" :key="c.id">
+                <div x-data="{ confirming: false }" class="flex justify-between items-center gap-15 py-12 border-b border-line">
+                    <span class="min-w-0 break-words" x-text="c.short" :title="c.label"></span>
+                    <span x-show="!confirming" class="shrink-0 text-fg-muted">
+                        <button type="button" @click="confirming = true"
+                                :disabled="editBusy || editCandidates.length < 2" :aria-label="'remove ' + c.short"
+                                class="enabled:hover:text-fg disabled:cursor-not-allowed">remove</button>
+                    </span>
+                    <span x-show="confirming" x-cloak class="shrink-0 flex items-center gap-15 text-fg-muted">
+                        <span>remove this candidate?</span>
+                        <button type="button" :aria-label="'confirm remove ' + c.short" class="text-warn hover:text-fg"
+                                @click="removeCandidate(c.id).then(() => (confirming = false))">remove</button>
+                        <button type="button" @click="confirming = false" class="hover:text-fg">cancel</button>
+                    </span>
+                </div>
+            </template>
+        </div>
+
+        <div class="flex flex-col gap-8">
+            <span class="text-fg-muted">add models</span>
+            <p x-show="editAddHint" x-cloak class="text-fg-muted break-words" x-text="editAddHint"></p>
+            <div class="max-h-240 overflow-y-auto">
+                <template x-for="m in editAddable" :key="m.name">
+                    {{ ui.checkbox_row("editPicked", value="m.name", text_expr="modelLabelOf(m)", title_expr="m.name") }}
+                </template>
+            </div>
+            <button type="button" @click="addCandidates()" :disabled="editBusy || !editPicked.length"
+                    class="self-start border border-fg-muted text-fg px-22 py-13 enabled:hover:border-fg disabled:text-fg-muted disabled:cursor-not-allowed">add selected</button>
+        </div>
+    </section>
+</div>

@@ -160,7 +160,7 @@ def resume_evaluation(task_id: str):
         Response: 202 with the task id; 400, 404 or 409 with the reason.
     """
     svc = get_services()
-    svc.runs.folder(task_id)  # 400 for anything that is not a run id
+    svc.runs.file(task_id)  # 400 for anything that is not a run id
     if svc.registry.active_id():
         raise ApiError("A run is already in progress.", 409)
 

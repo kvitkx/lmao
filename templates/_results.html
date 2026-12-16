@@ -52,14 +52,19 @@
                 </div>
             </div>
 
+            {{ ui.info_strip("editNote", "editNote", "'the run is stopped. resume redoes only what the edit changed.'") }}
+
             {# tabs and the section nav of the open tab #}
             <div class="flex justify-between items-center gap-22">
-                {{ ui.tabs("resultsTab", [("overview", "overview"), ("answers", "answers")], "results tab") }}
+                {{ ui.tabs("resultsTab", [("overview", "overview"), ("answers", "answers"), ("edit", "edit")], "results tab") }}
                 <div x-show="resultsTab === 'overview'">
                     {{ ui.section_nav([("summary", "summary"), ("models", "models"), ("chart", "speed vs quality"), ("details", "details"), ("questions", "questions"), ("run", "run")]) }}
                 </div>
                 <div x-show="resultsTab === 'answers'" x-cloak>
                     {{ ui.section_nav([("scores", "scores"), ("answers", "answers"), ("references", "reference answers")]) }}
+                </div>
+                <div x-show="resultsTab === 'edit'" x-cloak>
+                    {{ ui.section_nav([("judge", "judge"), ("candidates", "candidates")]) }}
                 </div>
             </div>
 
@@ -508,6 +513,9 @@
                     </section>
                 </div>
 
+                {# ============ edit ============ #}
+                {% include "_edit.html" %}
+
                 {# ============ answers ============ #}
                 <div x-show="resultsTab === 'answers'" x-cloak class="flex flex-col gap-33">
 
@@ -663,6 +671,10 @@
                                 </summary>
                                 <div class="pb-15 flex flex-col gap-12">
                                     <div class="text-fg-muted" x-text="r.question"></div>
+                                    <div x-show="canEdit && r.source !== 'provided'" x-cloak class="print:hidden">
+                                        <button type="button" :disabled="editBusy" @click="redo('reference', r.id, null)"
+                                                class="text-fg-muted enabled:hover:text-fg disabled:cursor-not-allowed">redo reference</button>
+                                    </div>
                                     <template x-if="shown && r.text">
                                         {{ ui.answer_box("r.blocks()", "r.text") }}
                                     </template>

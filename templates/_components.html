@@ -199,6 +199,12 @@
             <div class="text-fg-muted" x-text="n"></div>
         </template>
         <div class="break-words" :class="e.error && 'text-warn'" x-text="e.comment"></div>
+        <div x-show="canEdit" x-cloak class="flex items-center gap-15 text-fg-muted print:hidden">
+            <button type="button" :disabled="editBusy" @click="redo('answer', e.qid, e.cid)"
+                    class="enabled:hover:text-fg disabled:cursor-not-allowed">redo answer</button>
+            <button type="button" x-show="e.gradable" :disabled="editBusy" @click="redo('grade', e.qid, e.cid)"
+                    class="enabled:hover:text-fg disabled:cursor-not-allowed">redo grade</button>
+        </div>
         <div x-show="e.answer" class="flex flex-col gap-8">
             <button type="button" @click="toggleAnswer({{ anchor }})"
                     :aria-expanded="isAnswerOpen({{ anchor }})"

@@ -1,7 +1,7 @@
-"""The store of one run: a SQLite database next to the project file.
+"""The store of one run: one self-contained SQLite file, `<id>.sqlite`.
 
-A run folder holds `project.jsonl` (what to run, see `core.project`) and
-`run.sqlite` (what happened). The database is written by one process: one
+The file holds what to run (the project, as the text of a project file, see
+`core.project`) and what happened. The database is written by one process: one
 connection behind one lock, WAL mode, one transaction per write. Readers (the
 web UI, a status command) open their own read-only connection.
 
@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
+from .edits import GRADE_MODES, REGRADE_ALL
 from .kinds import PROVIDER_KINDS
 from .project import (
     Project,
@@ -56,15 +57,17 @@ from .scoring import (
     summarize_questions,
 )
 
-FORMAT_VERSION = 7
+FORMAT_VERSION = 8
 _PAGE_SIZE = 500
-DB_NAME = "run.sqlite"
-PROJECT_NAME = "project.jsonl"
+DB_SUFFIX = ".sqlite"
 
 KIND_REFERENCE = "reference"
 KIND_ANSWER = "answer"
 KIND_GRADE = "grade"
 KIND_SUMMARY = "summary"
+
+# What `Store.reset` can make be done again.
+RESET_KINDS = ("reference", "answer", "grade")
 
 OUTCOME_OK = "ok"
 OUTCOME_ERROR = "error"
@@ -82,13 +85,20 @@ _MODEL_FIELDS = (
 
 
 class StoreError(Exception):
-    """Raised when a run folder cannot be created or opened."""
+    """Raised when a run file cannot be created or opened."""
+
+
+def run_path(history_dir: str, run_id: str) -> str:
+    """The file of a run: `<history_dir>/<run_id>.sqlite`."""
+    return os.path.join(history_dir, f"{run_id}{DB_SUFFIX}")
 
 
 _SCHEMA = """
 CREATE TABLE run (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     run_id TEXT NOT NULL,
+    title TEXT,
+    definition TEXT NOT NULL,
     schema_version INTEGER NOT NULL,
     lmao_version TEXT,
     definition_sha256 TEXT NOT NULL,
@@ -209,12 +219,13 @@ CREATE INDEX grades_answer ON grades (answer_id, seq);
 CREATE TABLE resets (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('reference', 'answer', 'grade')),
-    question_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('reference', 'answer', 'grade', 'analysis')),
+    question_id TEXT,
     candidate_id TEXT,
     reason TEXT,
     at TEXT NOT NULL
 );
+CREATE INDEX resets_slot ON resets (kind, question_id, candidate_id);
 
 CREATE TABLE analyses (
     seq INTEGER PRIMARY KEY,
@@ -226,10 +237,15 @@ CREATE TABLE analyses (
     at TEXT NOT NULL
 );
 
+-- A reset is newer than a row when its id is greater (ids are time-ordered).
 CREATE VIEW latest_references AS
     SELECT r.* FROM reference_answers r
     WHERE r.seq = (
         SELECT MAX(s.seq) FROM reference_answers s WHERE s.question_id = r.question_id
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM resets x
+        WHERE x.kind = 'reference' AND x.question_id = r.question_id AND x.id > r.id
     );
 
 CREATE VIEW latest_answers AS
@@ -237,18 +253,42 @@ CREATE VIEW latest_answers AS
     WHERE a.seq = (
         SELECT MAX(b.seq) FROM answers b
         WHERE b.candidate_id = a.candidate_id AND b.question_id = a.question_id
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM resets x
+        WHERE x.kind = 'answer' AND x.candidate_id = a.candidate_id
+          AND x.question_id = a.question_id AND x.id > a.id
     );
 
 CREATE VIEW latest_grades AS
     SELECT g.* FROM grades g
-    WHERE g.seq = (SELECT MAX(h.seq) FROM grades h WHERE h.answer_id = g.answer_id);
+    WHERE g.seq = (SELECT MAX(h.seq) FROM grades h WHERE h.answer_id = g.answer_id)
+    AND NOT EXISTS (
+        SELECT 1 FROM resets x JOIN answers a ON a.id = g.answer_id
+        WHERE x.kind = 'grade' AND x.candidate_id = a.candidate_id
+          AND x.question_id = a.question_id AND x.id > g.id
+    );
 """
 
 # An answer is graded when it has a grade row, or when there is nothing to grade.
 _GRADED = (
     "(a.status = 'generation_error' "
-    "OR EXISTS (SELECT 1 FROM grades g WHERE g.answer_id = a.id))"
+    "OR EXISTS (SELECT 1 FROM latest_grades g WHERE g.answer_id = a.id))"
 )
+
+# The candidates of the definition: a removed candidate keeps its rows, which no
+# longer count. One bound parameter, a JSON list of ids (`Store._active`).
+_ACTIVE = "a.candidate_id IN (SELECT value FROM json_each(?))"
+
+# The last analysis, unless a result or a reset is newer than it.
+_CURRENT_ANALYSIS = """
+SELECT an.id, an.summary FROM analyses an
+WHERE an.seq = (SELECT MAX(seq) FROM analyses)
+  AND NOT EXISTS (SELECT 1 FROM answers x WHERE x.id > an.id)
+  AND NOT EXISTS (SELECT 1 FROM grades x WHERE x.id > an.id)
+  AND NOT EXISTS (SELECT 1 FROM reference_answers x WHERE x.id > an.id)
+  AND NOT EXISTS (SELECT 1 FROM resets x WHERE x.id > an.id)
+"""
 
 _ANSWERS_SQL = """
 SELECT a.id, a.question_id, a.candidate_id, a.status, a.text, a.done_reason,
@@ -303,13 +343,6 @@ def add_metrics(total: dict, metrics: dict) -> None:
         total["tokens_per_second"] = round(
             total["tokens_generated"] / total["eval_time_sec"], 2
         )
-
-
-def _write_text(path: str, text: str) -> None:
-    temporary = f"{path}.tmp"
-    with open(temporary, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(temporary, path)
 
 
 def _connect(path: str, *, readonly: bool, durable: bool) -> sqlite3.Connection:
@@ -404,27 +437,33 @@ class Store:
     """The database of one run.
 
     Attributes:
-        folder (str): The run folder.
-        project (Project): The definition of the run, read from `project.jsonl`.
+        path (str): The file of the run.
+        project (Project): The definition of the run, read from the database.
         profile_id (str): The id of the grading profile of this run.
     """
 
-    def __init__(self, folder: str, project: Project, connection: sqlite3.Connection):
-        self.folder = folder
-        self.project = project
-        self.profile_id = grading_profile_sha256(project)
+    def __init__(self, path: str, project: Project, connection: sqlite3.Connection):
+        self.path = path
         self._conn = connection
         self._lock = threading.RLock()
+        self._use(project)
+
+    def _use(self, project: Project) -> None:
+        """Takes a project as the definition of the run: everything derived
+        from it."""
+        self.project = project
+        self.profile_id = grading_profile_sha256(project)
         self._questions = {q.id: q for q in project.questions}
         self._question_ids = set(self._questions)
         self._candidate_ids = {c.id for c in project.candidates}
+        self._active = json.dumps(sorted(self._candidate_ids))
 
     # --- create, open, close ------------------------------------------------
 
     @classmethod
     def create(
         cls,
-        folder: str,
+        path: str,
         project: Project,
         *,
         run_id: str,
@@ -434,23 +473,24 @@ class Store:
         exposures: Mapping[str, str] | None = None,
         durable: bool = True,
     ) -> Store:
-        """Starts a run folder: writes the project file and an empty database.
+        """Starts a run: one database that holds the project and no results yet.
 
         Args:
-            folder (str): The run folder. It is created if missing.
+            path (str): The file of the run (see `run_path`). Its directory is
+                created if missing.
             project (Project): The definition of the run.
             run_id (str): The id of this execution.
             mode (str): "local" or "cloud".
             text (str, optional): The project file as it was given, kept byte for
-                byte. Defaults to the canonical text of `project`.
+                byte inside the database. Defaults to the canonical text of
+                `project`.
             lmao_version (str, optional): The version that makes the run.
             exposures (Mapping, optional): Where each provider is reachable
                 (`loopback`, `host` or `network`), by provider id.
             durable (bool, optional): False skips the fsync of every step.
 
         Raises:
-            StoreError: If the folder already holds a run or `text` is not the
-                project.
+            StoreError: If the file already exists or `text` is not the project.
         """
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}.")
@@ -462,11 +502,9 @@ class Store:
         if definition_sha256(written) != definition_sha256(project):
             raise StoreError("the project text is not the project.")
 
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, DB_NAME)
         if os.path.exists(path):
-            raise StoreError("this folder already holds a run.")
-        _write_text(os.path.join(folder, PROJECT_NAME), text)
+            raise StoreError("this file already holds a run.")
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
 
         connection = _connect(path, readonly=False, durable=durable)
         try:
@@ -477,12 +515,15 @@ class Store:
             profile = project.judge
             with connection:
                 connection.execute(
-                    "INSERT INTO run (id, run_id, schema_version, lmao_version, "
-                    "definition_sha256, answers_sha256, grading_sha256, "
-                    "scoring_sha256, mode, status, total_steps, created_at) "
-                    "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO run (id, run_id, title, definition, "
+                    "schema_version, lmao_version, definition_sha256, "
+                    "answers_sha256, grading_sha256, scoring_sha256, mode, status, "
+                    "total_steps, created_at) "
+                    "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         run_id,
+                        project.title or None,
+                        text,
                         FORMAT_VERSION,
                         lmao_version,
                         definition_sha256(project),
@@ -526,26 +567,21 @@ class Store:
                 if os.path.exists(path + suffix):
                     os.remove(path + suffix)
             raise
-        return cls(folder, project, connection)
+        return cls(path, project, connection)
 
     @classmethod
-    def open(
-        cls, folder: str, *, readonly: bool = False, durable: bool = True
-    ) -> Store:
-        """Opens the run of a folder.
+    def open(cls, path: str, *, readonly: bool = False, durable: bool = True) -> Store:
+        """Opens the run of a file.
 
         Args:
             readonly (bool, optional): A connection that cannot write, for readers
                 that run beside the process that owns the run.
 
         Raises:
-            StoreError: If the folder is not a run of this format, or its project
-                file was changed after the run started.
+            StoreError: If the file is not a run of this format.
         """
-        path = os.path.join(folder, DB_NAME)
-        project_path = os.path.join(folder, PROJECT_NAME)
-        if not (os.path.isfile(path) and os.path.isfile(project_path)):
-            raise StoreError("this folder does not hold a run.")
+        if not os.path.isfile(path):
+            raise StoreError("this file does not hold a run.")
 
         connection = None
         try:
@@ -555,25 +591,24 @@ class Store:
                 raise StoreError(
                     f"unsupported run format {version}: expected {FORMAT_VERSION}."
                 )
-            row = connection.execute("SELECT definition_sha256 FROM run").fetchone()
+            row = connection.execute("SELECT definition FROM run").fetchone()
         except sqlite3.DatabaseError as e:
             if connection is not None:
                 connection.close()
-            raise StoreError(f"cannot read {DB_NAME}: {e}") from None
+            raise StoreError(f"cannot read {os.path.basename(path)}: {e}") from None
         except StoreError:
             connection.close()
             raise
 
+        if row is None:
+            connection.close()
+            raise StoreError("this file does not hold a run.")
         try:
-            with open(project_path, "r", encoding="utf-8") as f:
-                project = parse_project(f.read())
-        except (OSError, ProjectError) as e:
+            project = parse_project(row[0])
+        except ProjectError as e:
             connection.close()
-            raise StoreError(f"cannot read {PROJECT_NAME}: {e}") from None
-        if row is None or row[0] != definition_sha256(project):
-            connection.close()
-            raise StoreError(f"{PROJECT_NAME} does not match this run.")
-        return cls(folder, project, connection)
+            raise StoreError(f"cannot read the project of this run: {e}") from None
+        return cls(path, project, connection)
 
     def close(self) -> None:
         with self._lock:
@@ -606,6 +641,13 @@ class Store:
                 "UPDATE run SET status = ?, error = ?, error_kind = ?, "
                 "finished_at = ? WHERE id = 1",
                 (status, error, error_kind, finished_at),
+            )
+
+    def set_title(self, title: str | None) -> None:
+        """Names the run. An empty title restores the default name."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE run SET title = ? WHERE id = 1", (title or None,)
             )
 
     def set_warnings(self, warnings: list[str]) -> None:
@@ -808,7 +850,7 @@ class Store:
             ):
                 if candidate in labels:
                     steps.add(step_key(PHASE_GRADING, labels[candidate], question))
-            if self._conn.execute("SELECT 1 FROM analyses LIMIT 1").fetchone():
+            if self._current_analysis() is not None:
                 steps.add(step_key(PHASE_SUMMARY, judge))
         return steps
 
@@ -817,13 +859,18 @@ class Store:
         the keys, for listings."""
         with self._lock:
             one = self._conn.execute
+            active = (self._active,)
             return (
                 one("SELECT COUNT(*) FROM latest_references").fetchone()[0]
-                + one("SELECT COUNT(*) FROM latest_answers").fetchone()[0]
                 + one(
-                    f"SELECT COUNT(*) FROM latest_answers a WHERE {_GRADED}"
+                    f"SELECT COUNT(*) FROM latest_answers a WHERE {_ACTIVE}", active
                 ).fetchone()[0]
-                + (1 if one("SELECT 1 FROM analyses LIMIT 1").fetchone() else 0)
+                + one(
+                    f"SELECT COUNT(*) FROM latest_answers a "
+                    f"WHERE {_GRADED} AND {_ACTIVE}",
+                    active,
+                ).fetchone()[0]
+                + (1 if self._current_analysis() is not None else 0)
             )
 
     def pending_references(self) -> Iterator:
@@ -833,7 +880,7 @@ class Store:
         while True:
             with self._lock:
                 rows = self._conn.execute(
-                    "SELECT seq, question_id FROM reference_answers "
+                    "SELECT seq, question_id FROM latest_references "
                     "WHERE seq > ? ORDER BY seq LIMIT ?",
                     (last_seq, _PAGE_SIZE),
                 ).fetchall()
@@ -852,7 +899,7 @@ class Store:
         while True:
             with self._lock:
                 rows = self._conn.execute(
-                    "SELECT seq, question_id FROM answers "
+                    "SELECT seq, question_id FROM latest_answers "
                     "WHERE candidate_id = ? AND seq > ? ORDER BY seq LIMIT ?",
                     (candidate_id, last_seq, _PAGE_SIZE),
                 ).fetchall()
@@ -865,16 +912,17 @@ class Store:
                 yield question
 
     def pending_grades(self) -> Iterator[dict]:
-        """Latest answers that still need grading (excludes generation errors)."""
+        """Latest answers of the candidates of the run that still need grading
+        (excludes generation errors)."""
         last_seq = 0
         while True:
             with self._lock:
                 rows = self._conn.execute(
                     f"SELECT a.seq, a.id, a.candidate_id, a.question_id "
                     f"FROM latest_answers a "
-                    f"WHERE NOT ({_GRADED}) AND a.seq > ? "
+                    f"WHERE NOT ({_GRADED}) AND {_ACTIVE} AND a.seq > ? "
                     f"ORDER BY a.seq LIMIT ?",
-                    (last_seq, _PAGE_SIZE),
+                    (self._active, last_seq, _PAGE_SIZE),
                 ).fetchall()
             if not rows:
                 break
@@ -1052,11 +1100,8 @@ class Store:
         return answers, grades
 
     def has_analysis(self) -> bool:
-        with self._lock:
-            return (
-                self._conn.execute("SELECT 1 FROM analyses LIMIT 1").fetchone()
-                is not None
-            )
+        """The summary exists and still describes the results."""
+        return self._current_analysis() is not None
 
     def footprints(self) -> dict[str, dict]:
         """What is known about the size of every candidate, by label: size on
@@ -1074,6 +1119,240 @@ class Store:
                 for name in ("size_bytes", "memory_bytes", "vram_bytes")
             }
         return footprints
+
+    # --- edits ---------------------------------------------------------------
+    # An edit deletes nothing: it changes the definition and appends resets, and
+    # the latest_* views, `pending_*` and `_current_analysis` follow. A resumed
+    # run therefore redoes exactly what the edit made stale. After an edit a
+    # finished run is `stopped`, so that it can be resumed.
+
+    def _current_analysis(self):
+        """The last analysis, if it still describes the results: no answer,
+        grade, reference or reset is newer (ids are time-ordered)."""
+        with self._lock:
+            return self._conn.execute(_CURRENT_ANALYSIS).fetchone()
+
+    def used_candidate_ids(self) -> set[str]:
+        """Every candidate id the run has had. A removed candidate keeps its
+        rows, so its id is never given to another candidate."""
+        with self._lock:
+            rows = self._conn.execute("SELECT DISTINCT candidate_id FROM answers")
+            return {row[0] for row in rows} | self._candidate_ids
+
+    def _reopen(self) -> None:
+        """A finished run, or one that died while running, can be resumed."""
+        self._conn.execute(
+            "UPDATE run SET status = ?, finished_at = ? "
+            "WHERE id = 1 AND status IN (?, ?)",
+            (RUN_STOPPED, _now(), RUN_COMPLETED, RUN_RUNNING),
+        )
+
+    def _reset_question(self, question_id: str, reason: str | None) -> None:
+        """A new reference is due, and the grades made against the old one go."""
+        self._insert(
+            "resets",
+            kind="reference",
+            question_id=question_id,
+            candidate_id=None,
+            reason=reason,
+        )
+        for candidate in self.project.candidates:
+            self._insert(
+                "resets",
+                kind="grade",
+                question_id=question_id,
+                candidate_id=candidate.id,
+                reason=reason,
+            )
+
+    def reset(
+        self,
+        kind: str,
+        question_id: str,
+        candidate_id: str | None = None,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """Makes a step to be done again on the next resume.
+
+        `answer`: the answer of the slot and its grade. `grade`: only the grade.
+        `reference`: the reference of the question and the grades made against
+        it. The summary is made again in every case.
+
+        Raises:
+            ValueError: For an unknown kind, or a candidate given for a reference.
+            StoreError: For an unknown question or candidate.
+        """
+        if kind not in RESET_KINDS:
+            raise ValueError(f"kind must be one of {RESET_KINDS}.")
+        self._known_question(question_id)
+        if kind == "reference":
+            if candidate_id is not None:
+                raise ValueError(
+                    "a reference belongs to a question, not to a candidate."
+                )
+        elif candidate_id not in self._candidate_ids:
+            raise StoreError(f"unknown candidate '{candidate_id}'.")
+        with self._lock, self._conn:
+            if kind == "reference":
+                self._reset_question(question_id, reason)
+            else:
+                self._insert(
+                    "resets",
+                    kind=kind,
+                    question_id=question_id,
+                    candidate_id=candidate_id,
+                    reason=reason,
+                )
+            self._reopen()
+
+    def _apply(self, project: Project, mode: str | None, exposures) -> None:
+        """Writes a new definition. The caller holds the lock and a transaction."""
+        if mode is not None and mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}.")
+        layers = layer_hashes(project)
+        self._conn.execute(
+            "UPDATE run SET definition = ?, definition_sha256 = ?, "
+            "answers_sha256 = ?, grading_sha256 = ?, scoring_sha256 = ?, "
+            "total_steps = ?, mode = COALESCE(?, mode) WHERE id = 1",
+            (
+                to_text(project),
+                definition_sha256(project),
+                layers["answers"],
+                layers["grading"],
+                layers["scoring"],
+                total_steps(project),
+                mode,
+            ),
+        )
+        where = exposures or {}
+        for provider in project.providers:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO providers (id, kind, exposure, can_unload) "
+                "VALUES (?, ?, ?, ?)",
+                (
+                    provider.id,
+                    provider.kind,
+                    where.get(provider.id),
+                    int(PROVIDER_KINDS[provider.kind].can_unload),
+                ),
+            )
+            if provider.id in where:
+                self._conn.execute(
+                    "UPDATE providers SET exposure = ? WHERE id = ?",
+                    (where[provider.id], provider.id),
+                )
+        judge = project.judge
+        self._conn.execute(
+            "INSERT OR IGNORE INTO grading_profiles "
+            "(id, provider_id, model, params, at) VALUES (?, ?, ?, ?, ?)",
+            (
+                grading_profile_sha256(project),
+                judge.provider,
+                judge.model,
+                json.dumps(resolved_params(project, judge), sort_keys=True),
+                _now(),
+            ),
+        )
+
+    def change_judge(
+        self,
+        project: Project,
+        *,
+        grade_mode: str,
+        mode: str | None = None,
+        exposures: Mapping[str, str] | None = None,
+    ) -> None:
+        """Puts another judge on the run.
+
+        `regrade_all`: every grade is made again, and so is every reference that
+        was not provided. `grade_remaining`: the grades that were made stay;
+        only the grades that failed and the references the old judge could not
+        write are made again, besides what was never done. The answers are kept
+        in both cases.
+
+        Args:
+            project (Project): The project with the new judge (see
+                `core.edits.with_judge`).
+            grade_mode (str): `regrade_all` or `grade_remaining`.
+            mode (str, optional): The new `local` or `cloud` mode of the run.
+            exposures (Mapping, optional): Where each provider is reachable.
+        """
+        if grade_mode not in GRADE_MODES:
+            raise ValueError(f"grade_mode must be one of {GRADE_MODES}.")
+        reason = f"judge changed to {project.judge.model} ({grade_mode})"
+        with self._lock, self._conn:
+            self._apply(project, mode, exposures)
+            if grade_mode == REGRADE_ALL:
+                slots = self._conn.execute(
+                    f"SELECT a.candidate_id, a.question_id FROM latest_answers a "
+                    f"WHERE {_ACTIVE}",
+                    (self._active,),
+                ).fetchall()
+                for question in project.questions:
+                    if not question.reference:
+                        self._insert(
+                            "resets",
+                            kind="reference",
+                            question_id=question.id,
+                            candidate_id=None,
+                            reason=reason,
+                        )
+            else:
+                slots = self._conn.execute(
+                    "SELECT a.candidate_id, a.question_id FROM latest_answers a "
+                    "JOIN latest_grades g ON g.answer_id = a.id "
+                    f"WHERE g.status = ? AND {_ACTIVE}",
+                    (STATUS_JUDGE_ERROR, self._active),
+                ).fetchall()
+                unwritten = self._conn.execute(
+                    "SELECT question_id FROM latest_references WHERE source = 'none'"
+                ).fetchall()
+                for (question_id,) in unwritten:
+                    self._reset_question(question_id, reason)
+            for candidate_id, question_id in slots:
+                self._insert(
+                    "resets",
+                    kind="grade",
+                    question_id=question_id,
+                    candidate_id=candidate_id,
+                    reason=reason,
+                )
+            self._insert(
+                "resets",
+                kind="analysis",
+                question_id=None,
+                candidate_id=None,
+                reason=reason,
+            )
+            self._reopen()
+        self._use(project)
+
+    def change_candidates(
+        self,
+        project: Project,
+        *,
+        reason: str | None = None,
+        mode: str | None = None,
+        exposures: Mapping[str, str] | None = None,
+    ) -> None:
+        """Gives the run another set of candidates (see `core.edits`).
+
+        A candidate that was added is answered and graded on the next resume. One
+        that was removed keeps its rows, but they no longer count. The summary
+        is made again.
+        """
+        with self._lock, self._conn:
+            self._apply(project, mode, exposures)
+            self._insert(
+                "resets",
+                kind="analysis",
+                question_id=None,
+                candidate_id=None,
+                reason=reason,
+            )
+            self._reopen()
+        self._use(project)
 
     # --- everything the UI and the exports show -----------------------------
 
@@ -1100,10 +1379,13 @@ class Store:
                 "SELECT * FROM models ORDER BY provider_id, model"
             ).fetchall()
             providers = self._conn.execute("SELECT * FROM providers").fetchall()
-            analysis = self._conn.execute(
-                "SELECT summary FROM analyses ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
+            analysis = self._current_analysis()
             done = self.done_count()
+            judges = self._conn.execute(
+                "SELECT COUNT(DISTINCT g.profile_id) FROM latest_grades g "
+                f"JOIN latest_answers a ON a.id = g.answer_id WHERE {_ACTIVE}",
+                (self._active,),
+            ).fetchone()[0]
 
         labels = [c.label for c in project.candidates]
         models = {(row["provider_id"], row["model"]): row for row in model_rows}
@@ -1136,8 +1418,10 @@ class Store:
         metrics = {label: empty_metrics() for label in labels}
         by_id = {c.id: c.label for c in project.candidates}
         for answer in answers:
-            if answer["status"] != STATUS_GENERATION_ERROR and (
-                answer["total_sec"] is not None
+            if (
+                answer["candidate_id"] in by_id
+                and answer["status"] != STATUS_GENERATION_ERROR
+                and answer["total_sec"] is not None
             ):
                 add_metrics(
                     metrics[by_id[answer["candidate_id"]]],
@@ -1178,11 +1462,13 @@ class Store:
                 c.provider == judge.provider and c.model == judge.model
                 for c in project.candidates
             ),
+            "mixed_judges": judges > 1,
             "status": run["status"],
             "error": run["error"],
             "error_kind": run["error_kind"],
             "progress": {"done": done, "total": run["total_steps"]},
             "candidates": labels,
+            "candidate_ids": [c.id for c in project.candidates],
             "base_rationale": project.criteria,
             "thresholds": limits,
             "finished_at": run["finished_at"],

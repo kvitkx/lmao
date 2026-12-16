@@ -40,6 +40,7 @@ def thresholds() -> dict:
 
 
 def _median(values: list, digits: int):
+    values = [v for v in values if v is not None]
     return round(statistics.median(values), digits) if values else None
 
 

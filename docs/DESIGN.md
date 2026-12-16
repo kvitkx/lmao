@@ -186,7 +186,7 @@ The setup panel closes. Elapsed time and step count are in the topbar.
 
 ### 5.3 Results
 
-**Header.** Run name (`text-heading`); on the right `resume` (unfinished runs), `export json csv md print`. Two tabs, `overview` and `answers`, with an anchor navigation of the open tab on their right. A run that did not finish shows a note and the label `recommended so far`.
+**Header.** Run name (`text-heading`); on the right `resume` (unfinished runs), `export json csv md print`. Three tabs, `overview`, `answers` and `edit`, with an anchor navigation of the open tab on their right. A run that did not finish shows a note and the label `recommended so far`.
 
 **Overview**
 - **01 summary**: the verdict (`recommended` or `no recommendation`, short model name, the rule in words) beside four key figures of the recommended model (mean score, pass rate, speed in c/s, median time); a muted `notes` row (the judge is also a candidate, questions without a reference, low confidence, why the run failed, candidates of an api that have no c/s, the warnings of the servers); `judge summary`, the judge text as Markdown, collapsed by default, with full model names replaced by short ones.
@@ -203,9 +203,11 @@ The setup panel closes. Elapsed time and step count are in the topbar.
 
 **Eval block.** Two columns, gap 33. Left (120px): label (question or model), score in `text-display font-thin`, `/ 100`, category. Right: first line (the question, or `rank 01 / 03`), muted notes, judge comment, `show answer` / `hide answer` and the answer box, which exists only while open. A failed block has a `border border-warn` frame, `err` instead of the score and the reason in warn.
 
+**Edit.** Only a saved run that is not in progress can be edited (a note says so otherwise). Every edit leaves the run `stopped` and reloads it on the same tab; a note says what was done and `resume` in the header does the work. `01 judge`: the current judge, a warn badge `graded by more than one judge` when the grades come from several judges, an optional provider select, `new judge model` with the models of the provider as suggestions, a radio pair `regrade all` / `grade remaining` with a line of explanation, the usual confirm notice for a destination or a cloud route, and `change judge`. `02 candidates`: one row per candidate with `remove` (asks `remove this candidate?`; disabled for the last one) and a checkbox list of the models of the candidates' provider that are not candidates yet, with `add selected`. In the answers tab every eval block has `redo answer` and `redo grade` (not for a failed generation) and every reference that was not provided has `redo reference`. None of these controls is printed.
+
 ### 5.4 Archive
 
-A list in the right panel. Each item: `py-15 border-b border-line`, title in `text-subheading` (the open run is `text-fg` with a leading `size-6` filled marker, the others muted), then muted lines for date, `N models · N qs` and `judge: <full name>`. Newest first. A stopped or failed run has a fourth line (`stopped · 31 / 73 steps`) and can be opened and resumed. A run in progress is not in the archive, so it cannot be deleted. `rename` swaps the buttons for a field with `save` and `cancel` (an empty name restores the default; the name is stored in `meta.json`, run ids and export file names do not change). `delete` asks `delete this run?` with `delete` (warn) and `cancel`.
+A list in the right panel. Each item: `py-15 border-b border-line`, title in `text-subheading` (the open run is `text-fg` with a leading `size-6` filled marker, the others muted), then muted lines for date, `N models · N qs` and `judge: <full name>`. Newest first. A stopped or failed run has a fourth line (`stopped · 31 / 73 steps`) and can be opened and resumed. A run in progress is not in the archive, so it cannot be deleted. `rename` swaps the buttons for a field with `save` and `cancel` (an empty name restores the default; the name is stored in the run file, run ids and export file names do not change). `delete` asks `delete this run?` with `delete` (warn) and `cancel`.
 
 ### 5.5 Settings
 
