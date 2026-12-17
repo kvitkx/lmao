@@ -68,7 +68,7 @@ def test_index_html_tags_are_balanced(client):
 def test_index_html_has_export_links_and_print_button(client):
     html = client.get("/").get_data(as_text=True)
 
-    for fmt in ("json", "csv", "md"):
+    for fmt in ("jsonl", "csv", "md", "sqlite"):
         assert f"/export?format={fmt}" in html
     assert "window.print()" in html
 

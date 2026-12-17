@@ -44,7 +44,7 @@
                     <button type="button" x-show="resumable" x-cloak @click="resumeRun(activeRunId)"
                             class="text-fg hover:text-fg-muted">resume</button>
                     <span>export</span>
-                    {%- for fmt in ("json", "csv", "md") %}
+                    {%- for fmt in ("jsonl", "csv", "md", "sqlite") %}
                     <a :href="'/api/results/' + encodeURIComponent(activeRunId) + '/export?format={{ fmt }}'"
                        download class="hover:text-fg">{{ fmt }}</a>
                     {%- endfor %}

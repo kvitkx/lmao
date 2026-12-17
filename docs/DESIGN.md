@@ -186,7 +186,7 @@ The setup panel closes. Elapsed time and step count are in the topbar.
 
 ### 5.3 Results
 
-**Header.** Run name (`text-heading`); on the right `resume` (unfinished runs), `export json csv md print`. Three tabs, `overview`, `answers` and `edit`, with an anchor navigation of the open tab on their right. A run that did not finish shows a note and the label `recommended so far`.
+**Header.** Run name (`text-heading`); on the right `resume` (unfinished runs), `export jsonl csv md sqlite print`. Three tabs, `overview`, `answers` and `edit`, with an anchor navigation of the open tab on their right. A run that did not finish shows a note and the label `recommended so far`.
 
 **Overview**
 - **01 summary**: the verdict (`recommended` or `no recommendation`, short model name, the rule in words) beside four key figures of the recommended model (mean score, pass rate, speed in c/s, median time); a muted `notes` row (the judge is also a candidate, questions without a reference, low confidence, why the run failed, candidates of an api that have no c/s, the warnings of the servers); `judge summary`, the judge text as Markdown, collapsed by default, with full model names replaced by short ones.
@@ -269,7 +269,7 @@ Durations come from event timestamps, so parallel calls are not added up. A dupl
 
 ## 9. Export and print
 
-`json`, `csv` and `md` are download links to `/api/results/<id>/export?format=…`; `print` calls `window.print()`. CSV cells that look like formulas are defused and Markdown exports fence model output. Export and print controls are hidden when printing.
+`jsonl`, `csv`, `md` and `sqlite` are download links to `/api/results/<id>/export?format=…`, which export everything; `print` calls `window.print()`. The same route takes a selection by POST, and `/export/preview` describes it (`core/export.py`). A `jsonl` export is a project file with result records, which the import skips. `sqlite` is always the whole run file. No export holds a key. CSV cells that look like formulas are defused and Markdown exports fence model output. Export and print controls are hidden when printing.
 
 `@media print` (plain CSS, unlayered, so it wins over utilities) gives the tokens a light variant (`bg #ffffff`, `surface #f5f5f6`, `line #c9c9cf`, `fg #000000`, `fg-muted #55555a`, `link #0b5cad`, `warn #8a5a00`), the only place colours differ. It sets `print-color-adjust: exact` (otherwise bars and surfaces disappear), hides the header, panels and tabs, and lets the body flow across pages. Only the active tab and view are printed, so switch first. Closed `<details>` and answers that were not opened print closed, and a wide matrix is clipped at the page edge.
 

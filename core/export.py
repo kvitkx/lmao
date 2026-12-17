@@ -1,36 +1,82 @@
-"""Export of saved results as CSV and Markdown.
+"""Export of a saved run: a selection of its data as JSONL, CSV, Markdown or SQLite.
 
-Pure module: no I/O. It renders the content of evaluation_results.json
-as text. Aggregates come from `summary`, nothing is recomputed here.
-Everything that comes from a model or a user is untrusted: CSV cells are
-defused against spreadsheet formulas, and Markdown blocks are fenced or quoted
-so they cannot break the structure of the document.
+No HTTP and no network: a caller gives a `Store` and a `Selection`. The text
+formats render one list of records, so they cannot disagree about what was
+selected. The recipe records are the ones of a project file (`core.project`);
+the result records (`RESULT_TYPES`) are skipped when such a file is read.
+
+SQLite is always the whole run file: the selection does not apply to it.
+
+Nothing here reads a key: a run holds none. Everything that comes from a model or
+a user is untrusted: CSV cells are defused against spreadsheet formulas, and
+Markdown blocks are fenced or quoted.
 """
 
 import csv
 import io
+import json
 import re
+from collections import defaultdict
+from dataclasses import dataclass, fields, replace
 
-from .scoring import BYTES_PER_GB
-
-CSV_COLUMNS = (
-    "question",
-    "tag",
-    "model",
-    "score",
-    "category",
-    "status",
-    "tps",
-    "cps",
-    "time_sec",
-    "tokens",
-    "chars",
+from .checkpoint import RUN_COMPLETED, RUN_RUNNING, RUN_STOPPED
+from .edits import with_candidates
+from .project import (
+    MAX_PROJECT_BYTES,
+    MAX_PROJECT_CHARS,
+    Execution,
+    Project,
+    ProjectError,
+    Scoring,
+    form_of,
+    parse_project,
+    portable,
+    to_records,
 )
+from .scoring import BYTES_PER_GB, recommend, summarize_questions
+from .settings import param_specs
+from .store import Store
+
+# format -> MIME type
+FORMATS = {
+    "jsonl": "application/x-ndjson",
+    "csv": "text/csv",
+    "md": "text/markdown",
+    "sqlite": "application/vnd.sqlite3",
+}
+PARAMETERS = tuple(param_specs())
+
+# What a preset changes in the selection of everything, and its default format.
+PRESETS = {
+    "run_file": {
+        "format": "jsonl",
+        "include": {"answers": False, "grades": False, "summary": False},
+    },
+    "full": {"format": "sqlite", "include": {}},
+    "results": {
+        "format": "csv",
+        "include": {
+            "judge": False,
+            "criteria": False,
+            "references": False,
+            "scoring": False,
+            "execution": False,
+            "parameters": [],
+        },
+    },
+}
+
+PREVIEW_LINES = 40
+PREVIEW_CHARS = 20_000
 
 # A cell that starts with one of these is run as a formula by spreadsheets.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 _MISSING = "–"
+
+_TIMINGS = ("tps", "cps", "time_sec", "tokens", "chars")
+_ANSWER_FIELDS = ("answer", "truncated", "done_reason", "error", *_TIMINGS)
+_GRADE_FIELDS = ("category", "score", "comment", "judge_provider", "judge_model")
 
 _TABLE_HEAD = (
     "model",
@@ -52,7 +98,281 @@ _TABLE_HEAD = (
 )
 
 
-# --- CSV --------------------------------------------------------------------
+class ExportError(ValueError):
+    """Raised when a selection cannot be exported. The text is for the user."""
+
+
+@dataclass(frozen=True)
+class Selection:
+    """What to export. The default is everything.
+
+    Attributes:
+        candidates, questions (tuple | None): The ids to keep; None keeps all.
+            They choose both the recipe records and the results.
+        parameters (tuple | None): Names of generation parameters; None keeps all.
+        extra_models (tuple): Models that are not candidates of the run, added to
+            the recipe on the provider and with the parameters of the others.
+    """
+
+    judge: bool = True
+    criteria: bool = True
+    references: bool = True
+    scoring: bool = True
+    execution: bool = True
+    answers: bool = True
+    grades: bool = True
+    summary: bool = True
+    candidates: tuple[str, ...] | None = None
+    questions: tuple[str, ...] | None = None
+    parameters: tuple[str, ...] | None = None
+    extra_models: tuple[str, ...] = ()
+
+
+_FLAGS = frozenset(f.name for f in fields(Selection) if f.type is bool)
+_LISTS = frozenset(f.name for f in fields(Selection)) - _FLAGS
+
+
+@dataclass(frozen=True)
+class Export:
+    """A finished export. `records` is empty for SQLite."""
+
+    content: bytes
+    records: list[dict]
+
+
+def parse_selection(include: object) -> Selection:
+    """Reads the `include` object of a request. A key that is missing is included.
+
+    Raises:
+        ExportError: For an unknown key or a value of the wrong type.
+    """
+    if include is None:
+        return Selection()
+    if not isinstance(include, dict):
+        raise ExportError("Field 'include' must be an object.")
+    values = {}
+    for key, value in include.items():
+        if key in _FLAGS:
+            if not isinstance(value, bool):
+                raise ExportError(f"'{key}' must be a boolean.")
+        elif key in _LISTS:
+            if value is None:
+                continue
+            if not isinstance(value, list) or not all(
+                isinstance(item, str) for item in value
+            ):
+                raise ExportError(f"'{key}' must be a list of strings.")
+            value = tuple(dict.fromkeys(value))
+        else:
+            raise ExportError(f"unknown section '{key}'.")
+        values[key] = value
+    return Selection(**values)
+
+
+def _chosen(selected: tuple | None, known: list | tuple, name: str) -> set:
+    """The selected ids, checked against the ones that exist."""
+    if selected is None:
+        return set(known)
+    unknown = sorted(set(selected) - set(known))
+    if unknown:
+        raise ExportError(f"unknown {name} '{unknown[0]}'.")
+    return set(selected)
+
+
+# --- records ----------------------------------------------------------------
+
+
+def _recipe_records(
+    project: Project,
+    references: dict,
+    selection: Selection,
+    title: str,
+    candidate_ids: set,
+    question_ids: set,
+) -> list[dict]:
+    """The project file of the selection, as records."""
+    if selection.extra_models:
+        before = {c.id for c in project.candidates}
+        try:
+            project = with_candidates(project, selection.extra_models, set())
+        except ProjectError as e:
+            raise ExportError(e.message) from None
+        candidate_ids = candidate_ids | ({c.id for c in project.candidates} - before)
+
+    def params(values: dict) -> dict:
+        if selection.parameters is None:
+            return values
+        return {k: v for k, v in values.items() if k in selection.parameters}
+
+    candidates = tuple(
+        replace(c, params=params(c.params))
+        for c in project.candidates
+        if c.id in candidate_ids
+    )
+    used = {c.provider for c in candidates}
+    if selection.judge:
+        used.add(project.judge.provider)
+
+    trimmed = replace(
+        project,
+        title=title,
+        providers=tuple(p for p in project.providers if p.id in used),
+        params=params(project.params),
+        judge=replace(project.judge, params=params(project.judge.params)),
+        candidates=candidates,
+        criteria=project.criteria if selection.criteria else "",
+        questions=tuple(
+            replace(q, reference=references[q.id] if selection.references else None)
+            for q in project.questions
+            if q.id in question_ids
+        ),
+        execution=project.execution if selection.execution else Execution(),
+    )
+    # `portable` looks at the providers that are left, so it goes last.
+    records = to_records(portable(trimmed))
+    skipped = {name for name in ("judge", "scoring") if not getattr(selection, name)}
+    return [record for record in records if record["type"] not in skipped]
+
+
+def _summary_record(snapshot: dict, questions: list, candidate_ids: set) -> dict:
+    """The stored summary. For a part of the run the numbers are counted again
+    and the judge's text, which retells the whole run, is left out."""
+    ids = snapshot["candidate_ids"]
+    partial = len(candidate_ids) < len(ids) or len(questions) < len(
+        snapshot["questions_results"]
+    )
+    summary = snapshot["summary"]
+    if partial:
+        labels = [
+            label
+            for label, candidate_id in zip(snapshot["candidates"], ids)
+            if candidate_id in candidate_ids
+        ]
+        known = {m["model"]: m for m in summary["models"]}
+        footprints = {
+            label: {
+                name: known.get(label, {}).get(name)
+                for name in ("size_bytes", "memory_bytes", "vram_bytes")
+            }
+            for label in labels
+        }
+        limits = snapshot["thresholds"]
+        stats = summarize_questions(questions, labels, footprints, limits)
+        summary = {
+            "models": stats,
+            "recommendation": recommend(stats, limits),
+            "text": "",
+        }
+    return {
+        "type": "summary",
+        "partial": partial,
+        "thresholds": snapshot["thresholds"],
+        **summary,
+    }
+
+
+def _result_records(
+    project: Project,
+    snapshot: dict,
+    selection: Selection,
+    candidate_ids: set,
+    question_ids: set,
+) -> list[dict]:
+    if not (selection.answers or selection.grades or selection.summary):
+        return []
+    questions = [
+        {
+            **question,
+            "results": [
+                entry
+                for entry in question["results"]
+                if entry["candidate_id"] in candidate_ids
+            ],
+        }
+        for question in snapshot["questions_results"]
+        if question["id"] in question_ids
+    ]
+    models = {
+        (c.provider, c.model) for c in project.candidates if c.id in candidate_ids
+    }
+    status = snapshot["status"]
+    run = snapshot["run"]
+    records = [
+        {
+            "type": "run",
+            "task_id": snapshot["task_id"],
+            # A saved run that says "running" belongs to a server that died.
+            "status": RUN_STOPPED if status == RUN_RUNNING else status,
+            "mode": snapshot["mode"],
+            "finished_at": snapshot["finished_at"],
+            **run,
+            "models": [
+                m for m in run["models"] if (m["provider"], m["model"]) in models
+            ],
+        }
+    ]
+
+    answers, grades = [], []
+    for question in questions:
+        for entry in question["results"]:
+            slot = {
+                "question": question["id"],
+                "candidate": entry["candidate_id"],
+                "model": entry["model_name"],
+            }
+            judge_failed = entry["status"] == "judge_error"
+            if selection.answers:
+                record = {"type": "answer", **slot}
+                record["status"] = entry["status"]
+                record.update({name: entry[name] for name in _ANSWER_FIELDS})
+                if judge_failed:
+                    # The snapshot reports the failed grade on the answer.
+                    record["status"] = "truncated" if entry["truncated"] else "ok"
+                    record["error"] = None
+                answers.append(record)
+            if selection.grades and entry["judge_model"] is not None:
+                record = {"type": "grade", **slot}
+                record["status"] = "judge_error" if judge_failed else "ok"
+                record.update({name: entry[name] for name in _GRADE_FIELDS})
+                record["error"] = entry["error"] if judge_failed else None
+                grades.append(record)
+
+    records += answers + grades
+    if selection.summary:
+        records.append(_summary_record(snapshot, questions, candidate_ids))
+    return records
+
+
+def _group(records: list[dict]) -> dict[str, list[dict]]:
+    groups = defaultdict(list)
+    for record in records:
+        groups[record["type"]].append(record)
+    return groups
+
+
+def _slots(groups: dict) -> dict[tuple[str, str], dict]:
+    """The answer and the grade of each (question, candidate), merged."""
+    slots: dict[tuple[str, str], dict] = {}
+    for kind in ("answer", "grade"):
+        for record in groups[kind]:
+            row = slots.setdefault((record["question"], record["candidate"]), {})
+            failed = record["status"] == "judge_error"
+            for key, value in record.items():
+                if key == "status" and kind == "grade" and "status" in row:
+                    if not failed:
+                        continue
+                elif key == "error" and value is None:
+                    row.setdefault(key, None)
+                    continue
+                row[key] = value
+    return slots
+
+
+# --- JSONL and CSV ----------------------------------------------------------
+
+
+def _to_jsonl(records: list[dict]) -> str:
+    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
 
 
 def _csv_cell(value):
@@ -62,42 +382,61 @@ def _csv_cell(value):
     """
     if value is None:
         return ""
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value, ensure_ascii=False)
     if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
         return "'" + value
     return value
 
 
-def to_csv(results: dict) -> str:
-    """Renders one row per answer.
+def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
+    questions = {q["id"]: q for q in groups["question"]}
+    columns = [
+        "question",
+        "tag",
+        "model",
+        *(("score", "category") if selection.grades else ()),
+        "status",
+        *(_TIMINGS if selection.answers else ()),
+        *(("comment",) if selection.grades else ()),
+        "error",
+        *(("answer",) if selection.answers else ()),
+        *(("reference",) if selection.references else ()),
+    ]
+    rows = []
+    for (question_id, _), slot in _slots(groups).items():
+        question = questions[question_id]
+        row = {
+            **slot,
+            "question": question_id,
+            "tag": question.get("tag"),
+            "reference": question.get("reference"),
+        }
+        rows.append([row.get(column) for column in columns])
+    return columns, rows
 
-    Args:
-        results (dict): The content of evaluation_results.json.
 
-    Returns:
-        str: CSV text with the columns of `CSV_COLUMNS`. `question` is the
-            question id (q1, q2, ...).
-    """
+def _to_csv(records: list[dict], selection: Selection) -> str:
+    """Answer rows; without them the summary rows; without them the recipe."""
+    groups = _group(records)
+    if selection.answers or selection.grades:
+        columns, rows = _result_table(groups, selection)
+    elif selection.summary:
+        models = groups["summary"][0]["models"]
+        columns = list(models[0]) if models else ["model"]
+        rows = [[m.get(column) for column in columns] for m in models]
+    else:
+        columns = ["section", "id", "key", "value"]
+        rows = [
+            [record["type"], record.get("id"), key, value]
+            for record in records[1:]
+            for key, value in record.items()
+            if key not in ("type", "id")
+        ]
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(CSV_COLUMNS)
-
-    for question in results.get("questions_results", []):
-        for entry in question.get("results", []):
-            row = (
-                question.get("id"),
-                question.get("tag"),
-                entry.get("model_name"),
-                entry.get("score"),
-                entry.get("category"),
-                entry.get("status"),
-                entry.get("tps"),
-                entry.get("cps"),
-                entry.get("time_sec"),
-                entry.get("tokens"),
-                entry.get("chars"),
-            )
-            writer.writerow(_csv_cell(value) for value in row)
-
+    writer.writerow(columns)
+    writer.writerows([_csv_cell(value) for value in row] for row in rows)
     return buffer.getvalue()
 
 
@@ -132,17 +471,42 @@ def _row(cells) -> str:
     return "| " + " | ".join(_cell(cell) for cell in cells) + " |"
 
 
-def _meta(results: dict) -> str:
-    parts = [
-        f"judge: {_line(results.get('judge_model'))}",
-        f"mode: {_line(results.get('mode'))}",
-    ]
-    status = results.get("status")
-    if status and status != "completed":
-        parts.append(f"status: {_line(status)}")
-    if results.get("finished_at"):
-        parts.append(f"finished: {_line(results['finished_at'])}")
+def _pairs(values: dict) -> str:
+    return " · ".join(f"{_line(k)} {_line(v)}" for k, v in values.items())
+
+
+def _meta(groups: dict) -> str:
+    parts = [f"judge: {_line(j['model'])}" for j in groups["judge"]]
+    for run in groups["run"]:
+        parts.append(f"mode: {_line(run['mode'])}")
+        if run["status"] != RUN_COMPLETED:
+            parts.append(f"status: {_line(run['status'])}")
+        if run["finished_at"]:
+            parts.append(f"finished: {_line(run['finished_at'])}")
     return " · ".join(parts)
+
+
+def _setup(groups: dict) -> list[str]:
+    kinds = {p["id"]: p["kind"] for p in groups["provider"]}
+    lines = []
+    for kind in ("judge", "candidate"):
+        for record in groups[kind]:
+            provider = record["provider"]
+            line = (
+                f"- {kind}: {_line(record.get('label') or record['model'])} "
+                f"({_line(provider)}, {_line(kinds[provider])})"
+            )
+            if record.get("params"):
+                line += f": {_pairs(record['params'])}"
+            lines.append(line)
+    for kind in ("params", "scoring", "execution"):
+        for record in groups[kind]:
+            values = {k: v for k, v in record.items() if k != "type"}
+            lines.append(f"- {kind}: {_pairs(values)}")
+
+    blocks = ["\n".join(lines)] if lines else []
+    blocks += [f"Criteria:\n\n{_quote(c['text'])}" for c in groups["criteria"]]
+    return ["## Setup", *blocks] if blocks else []
 
 
 def _recommendation(recommendation: dict) -> str:
@@ -194,67 +558,232 @@ def _models_table(models: list) -> str:
     return "\n".join(rows)
 
 
-def _answer_block(entry: dict) -> str:
-    status = (
-        f"score: {_cell(entry.get('score'))} · "
-        f"category: {_cell(entry.get('category'))} · "
-        f"status: {_cell(entry.get('status'))}"
-    )
-    if entry.get("truncated"):
+def _summary_blocks(record: dict) -> list[str]:
+    blocks = ["## Summary"]
+    if record["partial"]:
+        blocks.append("Counted over the exported part of the run only.")
+    blocks.append(_recommendation(record["recommendation"]))
+    if record["text"]:
+        blocks.append(_quote(record["text"]))
+    return [*blocks, "## Models", _models_table(record["models"])]
+
+
+def _answer_block(slot: dict) -> str:
+    keys = [k for k in ("score", "category", "status") if k in slot]
+    status = " · ".join(f"{key}: {_cell(slot[key])}" for key in keys)
+    if slot.get("truncated"):
         status += " · truncated"
 
-    blocks = [f"#### {_line(entry.get('model_name'))}", status]
-    if entry.get("error"):
-        blocks.append(_quote(f"Error: {entry['error']}"))
-    if entry.get("comment"):
-        blocks.append(_quote(entry["comment"]))
-    if entry.get("answer"):
-        blocks.append(_fence(entry["answer"]))
+    blocks = [f"#### {_line(slot['model'])}", status]
+    if slot.get("error"):
+        blocks.append(_quote(f"Error: {slot['error']}"))
+    if slot.get("comment"):
+        blocks.append(_quote(slot["comment"]))
+    if slot.get("answer"):
+        blocks.append(_fence(slot["answer"]))
     return "\n\n".join(blocks)
 
 
-def _question_block(question: dict) -> str:
-    tag = _line(question.get("tag"))
-    heading = f"### {_line(question.get('id'))}" + (f" · {tag}" if tag else "")
+def _question_blocks(groups: dict, selection: Selection) -> list[str]:
+    answers = defaultdict(list)
+    for (question_id, _), slot in _slots(groups).items():
+        answers[question_id].append(slot)
 
-    reference = question.get("reference") or {}
-    if reference.get("text"):
-        source = _line(reference.get("source"))
-        reference_block = f"Reference answer ({source}):\n\n{_fence(reference['text'])}"
+    blocks = []
+    for question in groups["question"]:
+        tag = _line(question.get("tag"))
+        heading = f"### {_line(question['id'])}" + (f" · {tag}" if tag else "")
+        blocks += [heading, _quote(question["question"])]
+        if question.get("specific_rationale"):
+            criteria = question["specific_rationale"]
+            blocks.append(f"Criteria:\n\n{_quote(criteria)}")
+        if selection.references:
+            reference = question.get("reference")
+            blocks.append(
+                f"Reference answer:\n\n{_fence(reference)}"
+                if reference
+                else "No reference answer."
+            )
+        blocks += [_answer_block(slot) for slot in answers[question["id"]]]
+    return ["## Questions", *blocks] if blocks else []
+
+
+def _to_markdown(records: list[dict], selection: Selection, title: str) -> str:
+    groups = _group(records)
+    blocks = [f"# {_line(title)}", _meta(groups), *_setup(groups)]
+    for record in groups["summary"]:
+        blocks += _summary_blocks(record)
+    blocks += _question_blocks(groups, selection)
+    return "\n\n".join(block for block in blocks if block) + "\n"
+
+
+# --- the export -------------------------------------------------------------
+
+
+def _check_selection(project: Project, selection: Selection) -> tuple[set, set]:
+    _chosen(selection.parameters, PARAMETERS, "parameter")
+    return (
+        _chosen(selection.candidates, [c.id for c in project.candidates], "candidate"),
+        _chosen(selection.questions, [q.id for q in project.questions], "question"),
+    )
+
+
+def _render(store: Store, snapshot: dict, fmt: str, selection: Selection) -> Export:
+    if fmt not in FORMATS:
+        raise ExportError(f"Unknown format. Use {', '.join(FORMATS)}.")
+    project = store.project
+    candidate_ids, question_ids = _check_selection(project, selection)
+    if fmt == "sqlite":
+        return Export(store.dump(), [])
+
+    title = store.status()["title"] or project.title
+    references = {
+        q["id"]: q["reference"]["text"] for q in snapshot["questions_results"]
+    }
+    records = _recipe_records(
+        project, references, selection, title, candidate_ids, question_ids
+    ) + _result_records(project, snapshot, selection, candidate_ids, question_ids)
+
+    if fmt == "jsonl":
+        text = _to_jsonl(records)
+    elif fmt == "csv":
+        text = _to_csv(records, selection)
     else:
-        reference_block = "No reference answer."
-
-    blocks = [heading]
-    if question.get("question"):
-        blocks.append(_quote(question["question"]))
-    blocks.append(reference_block)
-    blocks.extend(_answer_block(entry) for entry in question.get("results", []))
-    return "\n\n".join(blocks)
+        text = _to_markdown(records, selection, title or snapshot["task_id"])
+    return Export(text.encode("utf-8"), records)
 
 
-def to_markdown(results: dict) -> str:
-    """Renders the run as a Markdown report.
+def build_export(store: Store, fmt: str, selection: Selection) -> Export:
+    """Renders the selection of a run.
 
-    Structure: summary, table of models, one block per question. The numbers
-    are taken from `summary.models` as they are.
+    Raises:
+        ExportError: For an unknown format, id or parameter.
+    """
+    return _render(store, store.snapshot(), fmt, selection)
 
-    Args:
-        results (dict): The content of evaluation_results.json.
+
+# --- the preview ------------------------------------------------------------
+
+
+def _available(project: Project, snapshot: dict) -> dict:
+    """What a run has to offer: the choices of a selection."""
+    sources = [q["reference"]["source"] for q in snapshot["questions_results"]]
+    set_parameters = set(project.params) | set(project.judge.params)
+    for candidate in project.candidates:
+        set_parameters |= set(candidate.params)
+    return {
+        "judge": {"provider": project.judge.provider, "model": project.judge.model},
+        "candidates": [
+            {"id": c.id, "label": c.label, "provider": c.provider}
+            for c in project.candidates
+        ],
+        "questions": [{"id": q.id, "tag": q.tag} for q in project.questions],
+        "references": {
+            "provided": sources.count("provided"),
+            "generated": sources.count("generated"),
+        },
+        "parameters": [name for name in PARAMETERS if name in set_parameters],
+        "criteria": bool(project.criteria),
+        "execution": project.execution != Execution(),
+    }
+
+
+def _omitted(available: dict, project: Project, selection: Selection) -> list[str]:
+    """The parts of the recipe that the run has and the selection leaves out."""
+
+    def fewer(selected, known) -> bool:
+        return selected is not None and not set(known) <= set(selected)
+
+    references = available["references"]
+    left_out = {
+        "judge": not selection.judge,
+        "candidates": fewer(selection.candidates, [c.id for c in project.candidates]),
+        "questions": fewer(selection.questions, [q.id for q in project.questions]),
+        "criteria": available["criteria"] and not selection.criteria,
+        "references": any(references.values()) and not selection.references,
+        "parameters": fewer(selection.parameters, available["parameters"]),
+        "scoring": project.scoring != Scoring.default() and not selection.scoring,
+        "execution": available["execution"] and not selection.execution,
+    }
+    return [name for name, missing in left_out.items() if missing]
+
+
+def _check_runnable(content: bytes) -> dict:
+    """Reads the file the way the setup import does: one rule for both."""
+    text = content.decode("utf-8")
+    try:
+        # No providers: only whether the file can be read and shown in the form.
+        form_of(parse_project(text), {})
+    except ProjectError as e:
+        return {"runnable": False, "importable": False, "reason": e.message}
+    fits = len(text) <= MAX_PROJECT_CHARS and len(content) <= MAX_PROJECT_BYTES
+    reason = None if fits else "the file is too large for the setup import."
+    return {"runnable": True, "importable": fits, "reason": reason}
+
+
+def _head(text: str) -> tuple[str, bool]:
+    lines = text.split("\n", PREVIEW_LINES)
+    head = "\n".join(lines[:PREVIEW_LINES])[:PREVIEW_CHARS]
+    return head, len(head) < len(text.rstrip("\n"))
+
+
+def _notes(fmt: str, selection: Selection) -> list[str]:
+    if fmt == "sqlite":
+        notes = [
+            "the whole run file: it also keeps replaced results, removed "
+            "candidates and the addresses of the providers."
+        ]
+        if selection != Selection():
+            notes.append("the selection does not apply to sqlite.")
+        return notes
+    if fmt == "csv" and (selection.answers or selection.grades):
+        if selection.summary:
+            return ["csv holds the result rows: the summary is not in it."]
+    return []
+
+
+def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
+    """Describes an export without sending it.
 
     Returns:
-        str: The Markdown document.
+        dict: format, bytes (exact size), preview (the first lines, None for
+            sqlite), truncated, tables (row counts, sqlite only), counts,
+            check (runnable, importable and reason; jsonl only), omitted, notes,
+            available and presets.
+
+    Raises:
+        ExportError: As `build_export`.
     """
-    summary = results.get("summary") or {}
+    snapshot = store.snapshot()
+    export = _render(store, snapshot, fmt, selection)
+    project = store.project
+    available = _available(project, snapshot)
 
-    blocks = [
-        f"# {_line(results.get('task_id'))}",
-        _meta(results),
-        "## Summary",
-        _recommendation(summary.get("recommendation") or {}),
-    ]
-    if summary.get("text"):
-        blocks.append(_quote(summary["text"]))
+    if fmt == "sqlite":
+        head, truncated, tables = None, False, store.table_counts()
+        counts = {
+            "questions": len(project.questions),
+            "candidates": len(project.candidates),
+        }
+    else:
+        head, truncated = _head(export.content.decode("utf-8"))
+        tables = None
+        groups = _group(export.records)
+        counts = {
+            f"{kind}s": len(groups[kind])
+            for kind in ("question", "candidate", "answer", "grade")
+        }
 
-    blocks += ["## Models", _models_table(summary.get("models", [])), "## Questions"]
-    blocks += [_question_block(q) for q in results.get("questions_results", [])]
-    return "\n\n".join(blocks) + "\n"
+    return {
+        "format": fmt,
+        "bytes": len(export.content),
+        "preview": head,
+        "truncated": truncated,
+        "tables": tables,
+        "counts": counts,
+        "check": _check_runnable(export.content) if fmt == "jsonl" else None,
+        "omitted": [] if fmt == "sqlite" else _omitted(available, project, selection),
+        "notes": _notes(fmt, selection),
+        "available": available,
+        "presets": PRESETS,
+    }

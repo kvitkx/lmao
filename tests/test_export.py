@@ -1,213 +1,212 @@
 """
-Unit tests for the CSV and Markdown export of saved results.
+Unit tests for the export of a saved run.
 """
 
 import csv
 import io
+import json
+import sqlite3
 
 import pytest
 
-from core.export import CSV_COLUMNS, _csv_cell, _fence, to_csv, to_markdown
+from core.export import (
+    PRESETS,
+    ExportError,
+    Selection,
+    _csv_cell,
+    _fence,
+    build_export,
+    parse_selection,
+    preview_export,
+)
+from core.project import parse_project, resolved_params
+from core.store import Store
 
+RUN = "run_x_20260101_000000"
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
-def _entry(model, **overrides):
-    entry = {
-        "model_name": model,
-        "answer": "4",
-        "status": "ok",
-        "category": "perfect",
-        "score": 95,
-        "comment": "fine",
-        "truncated": False,
-        "done_reason": "stop",
-        "error": None,
-        "tps": 50.0,
-        "cps": 250.0,
-        "time_sec": 1.5,
-        "tokens": 40,
-        "chars": 120,
-    }
-    entry.update(overrides)
-    return entry
-
-
-def _failed(model):
-    return _entry(
-        model,
-        answer="",
-        status="generation_error",
-        category=None,
-        score=None,
-        comment="",
-        error="oom",
-        tps=None,
-        cps=None,
-        time_sec=None,
-        tokens=None,
-        chars=None,
+def _answer(store, question, candidate, status="ok", text="4", error=None):
+    return store.add_answer(
+        question,
+        candidate,
+        status=status,
+        text=text,
+        done_reason="stop",
+        error=error,
+        truncated=False,
+        call_id=None,
+        input_sha256="x",
     )
 
 
-def _results():
-    return {
-        "schema_version": 4,
-        "task_id": "run_x_20260101_000000",
-        "judge_model": "judge",
-        "mode": "local",
-        "finished_at": "2026-01-01T12:00:30",
-        "questions_results": [
-            {
-                "id": "q1",
-                "tag": "logic",
-                "question": "What is 2+2?",
-                "reference": {"text": "Four.", "source": "generated"},
-                "no_reference": False,
-                "results": [_entry("a"), _failed("b")],
-            },
-            {
-                "id": "q2",
-                "tag": "=SUM(1+1)",
-                "question": "Q2",
-                "reference": {"text": None, "source": "none"},
-                "no_reference": True,
-                "results": [
-                    _entry("a", score=72, category="acceptable"),
-                    _entry("b", score=30, category="broken_logic"),
-                ],
-            },
-        ],
-        "summary": {
-            "models": [
-                {
-                    "model": "a",
-                    "n": 1,
-                    "mean": 83.5,
-                    "median": 83.5,
-                    "pass_rate": 1.0,
-                    "fails": 0,
-                    "critical_fails": 0,
-                    "errors": 0,
-                    "judge_errors": 0,
-                    "median_tps": 50.0,
-                    "median_cps": 250.0,
-                    "median_time_sec": 1.5,
-                    "avg_chars": 1200,
-                    "score_per_gb": 41.8,
-                    "tokens_per_pass": 400,
-                    "memory_bytes": 5_000_000_000,
-                    "vram_bytes": 3_000_000_000,
-                },
-                {
-                    "model": "b",
-                    "n": 1,
-                    "mean": 15.0,
-                    "median": 15.0,
-                    "pass_rate": 0.0,
-                    "fails": 0,
-                    "critical_fails": 1,
-                    "errors": 1,
-                    "judge_errors": 0,
-                    "median_tps": None,
-                    "median_cps": None,
-                    "median_time_sec": None,
-                },
-            ],
-            "recommendation": {
-                "model": "a",
-                "rule": "fastest_above_threshold",
-                "confidence": "low",
-            },
-            "text": "## Verdict\n\nA wins.",
-        },
-    }
+def _grade(store, answer_id, score=95, error=None, comment="fine"):
+    store.add_grade(
+        answer_id,
+        status="judge_error" if error else "ok",
+        category=None if error else "perfect",
+        score=None if error else score,
+        comment="" if error else comment,
+        error=error,
+        call_id=None,
+    )
+
+
+@pytest.fixture
+def store(make_run):
+    """Two questions and two candidates: every kind of result once."""
+    store = make_run(RUN, judge="j", models=("a", "b"), questions=2, tag="=1+1")
+    store.add_reference("q1", "Four.", "generated")
+    store.add_reference("q2", None, "none")
+    _grade(store, _answer(store, "q1", "c1", text="```\n=x\n```"), comment="+note")
+    _answer(store, "q1", "c2", "generation_error", "", "oom")
+    _grade(store, _answer(store, "q2", "c1"), error="bad json")
+    _grade(store, _answer(store, "q2", "c2"), score=92)
+    store.add_analysis(
+        {
+            "models": [{"model": "a"}, {"model": "b"}],
+            "recommendation": {"model": "a", "rule": "r", "confidence": "low"},
+            "text": "## Verdict\n```\nnever closed",
+        }
+    )
+    store.set_status("completed")
+    return store
+
+
+def _text(store, fmt, **include):
+    return build_export(store, fmt, Selection(**include)).content.decode("utf-8")
+
+
+def _records(store, **include):
+    return [json.loads(line) for line in _text(store, "jsonl", **include).splitlines()]
+
+
+def _of(records, kind):
+    return [r for r in records if r["type"] == kind]
 
 
 def _rows(text):
-    return list(csv.reader(io.StringIO(text)))
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+RECIPE_ONLY = parse_selection(PRESETS["run_file"]["include"])
+
+
+# --- JSONL ------------------------------------------------------------------
+
+
+def test_the_recipe_reads_back_as_the_run(store):
+    content = build_export(store, "jsonl", RECIPE_ONLY).content.decode()
+
+    project = parse_project(content)
+
+    assert [c.model for c in project.candidates] == ["a", "b"]
+    assert [q.reference for q in project.questions] == ["Four.", None]
+    assert project.judge == store.project.judge
+    assert project.providers[0].base_url is None  # the address of a local runtime
+    assert project.scoring == store.project.scoring
+
+
+def test_results_are_skipped_when_the_file_is_read(store):
+    full = _text(store, "jsonl")
+    recipe = build_export(store, "jsonl", RECIPE_ONLY).content.decode()
+
+    assert parse_project(full) == parse_project(recipe)
+    assert [r["type"] for r in _records(store)].count("answer") == 4
+
+
+def test_answers_and_grades_are_separate_records(store):
+    records = _records(store)
+
+    answers = {(r["question"], r["candidate"]): r for r in _of(records, "answer")}
+    grades = {(r["question"], r["candidate"]): r for r in _of(records, "grade")}
+    assert (answers["q2", "c1"]["status"], answers["q2", "c1"]["error"]) == ("ok", None)
+    assert grades["q2", "c1"]["status"] == "judge_error"
+    assert grades["q2", "c1"]["error"] == "bad json"
+    assert "score" not in answers["q1", "c1"]
+    assert ("q1", "c2") not in grades  # nothing to grade after a failed answer
+    assert answers["q1", "c2"]["error"] == "oom"
+
+
+def test_a_selection_filters_the_recipe_and_the_results(store):
+    records = _records(store, candidates=("c2",), questions=("q2",))
+
+    assert [r["id"] for r in _of(records, "candidate")] == ["c2"]
+    assert [r["id"] for r in _of(records, "question")] == ["q2"]
+    assert [(r["question"], r["candidate"]) for r in _of(records, "answer")] == [
+        ("q2", "c2")
+    ]
+
+
+def test_the_summary_of_a_part_is_counted_again_without_the_judge_text(store):
+    [whole] = _of(_records(store), "summary")
+    [part] = _of(_records(store, candidates=("c2",)), "summary")
+
+    assert (whole["partial"], whole["text"][:10]) == (False, "## Verdict")
+    assert (part["partial"], part["text"]) == (True, "")
+    assert [m["model"] for m in part["models"]] == ["b"]
+    assert part["recommendation"]["model"] == "b"
+
+
+def test_only_the_selected_parameters_are_written(store):
+    records = _records(store, parameters=("seed",))
+
+    [judge] = _of(records, "judge")
+    assert set(judge["params"]) == {"seed"}
+    assert all("params" not in c for c in _of(records, "candidate"))
+    assert resolved_params(store.project, store.project.judge)["think"] is False
+
+
+def test_an_extra_model_joins_the_recipe_only(store):
+    records = _records(store, candidates=(), extra_models=("z",))
+
+    assert [(r["id"], r["model"]) for r in _of(records, "candidate")] == [("c3", "z")]
+    assert _of(records, "answer") == []
 
 
 # --- CSV --------------------------------------------------------------------
 
 
-def test_csv_has_the_documented_columns_including_cps():
-    header = _rows(to_csv(_results()))[0]
+def test_csv_has_one_row_per_answer(store):
+    rows = _rows(_text(store, "csv"))
 
-    assert header == [
-        "question",
-        "tag",
-        "model",
-        "score",
-        "category",
-        "status",
-        "tps",
-        "cps",
-        "time_sec",
-        "tokens",
-        "chars",
+    assert [(r["question"], r["model"]) for r in rows] == [
+        ("q1", "a"),
+        ("q1", "b"),
+        ("q2", "a"),
+        ("q2", "b"),
     ]
-    assert tuple(header) == CSV_COLUMNS
-
-
-def test_csv_has_one_row_per_answer():
-    rows = _rows(to_csv(_results()))[1:]
-
-    assert len(rows) == 4
-    assert rows[0] == [
-        "q1",
-        "logic",
-        "a",
-        "95",
-        "perfect",
+    assert [r["status"] for r in rows] == [
         "ok",
-        "50.0",
-        "250.0",
-        "1.5",
-        "40",
-        "120",
-    ]
-    assert rows[1] == [
-        "q1",
-        "logic",
-        "b",
-        "",
-        "",
         "generation_error",
-        "",
-        "",
-        "",
-        "",
-        "",
+        "judge_error",
+        "ok",
     ]
+    assert (rows[0]["score"], rows[1]["error"], rows[2]["error"]) == (
+        "95",
+        "oom",
+        "bad json",
+    )
 
 
-def test_csv_defuses_a_formula_in_the_tag():
-    rows = _rows(to_csv(_results()))
+def test_csv_columns_follow_the_selection(store):
+    header = _text(store, "csv", answers=False, references=False).splitlines()[0]
 
-    assert rows[3][1] == "'=SUM(1+1)"
+    assert header == "question,tag,model,score,category,status,comment,error"
 
 
-def test_csv_defuses_every_text_field():
-    data = _results()
-    data["questions_results"] = [
-        {
-            "id": "\tq1",
-            "tag": "=1+1",
-            "results": [
-                _entry("+cmd", category="-x", status="@y"),
-                _entry("\rz", score=0),
-            ],
-        }
-    ]
+def test_csv_without_results_lists_the_summary_or_the_recipe(store):
+    summary = _rows(_text(store, "csv", answers=False, grades=False))
+    recipe = _rows(_text(store, "csv", answers=False, grades=False, summary=False))
 
-    rows = _rows(to_csv(data))[1:]
+    assert [r["model"] for r in summary] == ["a", "b"]
+    assert {"judge", "candidate", "question"} <= {r["section"] for r in recipe}
 
-    assert len(rows) == 2
-    for row in rows:
+
+def test_csv_defuses_formulas(store):
+    for row in csv.reader(io.StringIO(_text(store, "csv"))):
         for cell in row:
             assert not cell.startswith(FORMULA_PREFIXES)
-    assert rows[0][:6] == ["'\tq1", "'=1+1", "'+cmd", "95", "'-x", "'@y"]
 
 
 @pytest.mark.parametrize("value", ["=SUM(1+1)", "+1", "-1", "@a", "\tx", "\rx"])
@@ -216,10 +215,7 @@ def test_csv_cell_prefixes_formula_starters(value):
 
 
 def test_csv_cell_keeps_ordinary_values():
-    assert _csv_cell("logic") == "logic"
-    assert _csv_cell(95) == 95
-    assert _csv_cell(-1.5) == -1.5
-    assert _csv_cell(None) == ""
+    assert (_csv_cell("logic"), _csv_cell(-1.5), _csv_cell(None)) == ("logic", -1.5, "")
 
 
 # --- Markdown ---------------------------------------------------------------
@@ -237,116 +233,159 @@ def test_fence_is_longer_than_any_backtick_run_inside(text, expected):
     assert _fence(text) == expected
 
 
-def test_markdown_keeps_an_answer_with_code_fences_inside_its_block():
-    answer = "Use:\n```python\nprint(4)\n```\nDone."
-    data = _results()
-    data["questions_results"][0]["results"][0]["answer"] = answer
-
-    markdown = to_markdown(data)
-
-    assert f"````\n{answer}\n````" in markdown
-
-
-def test_markdown_has_summary_models_and_a_block_per_question():
-    markdown = to_markdown(_results())
-    positions = [
-        markdown.index(part)
-        for part in (
-            "# run_x_20260101_000000",
-            "judge: judge · mode: local · finished: 2026-01-01T12:00:30",
-            "## Summary",
-            "Recommended model: a (rule: fastest_above_threshold, confidence: low).",
-            "## Models",
-            "## Questions",
-            "### q1 · logic",
-            "#### a",
-            "#### b",
-            "### q2 · =SUM(1+1)",
-        )
+def test_markdown_has_the_sections_in_order(store):
+    markdown = _text(store, "md")
+    parts = [
+        f"# {RUN}",
+        "judge: j · mode: local",
+        "## Setup",
+        "## Summary",
+        "## Models",
+        "## Questions",
+        "### q1 · =1+1",
+        "#### a",
+        "#### b",
+        "### q2",
     ]
 
+    positions = [markdown.index(part) for part in parts]
+
     assert positions == sorted(positions)
-    assert markdown.endswith("\n")
 
 
-def test_markdown_table_uses_the_summary_numbers_and_dashes_for_missing():
-    markdown = to_markdown(_results())
+def test_markdown_fences_answers_and_quotes_the_judge_text(store):
+    markdown = _text(store, "md")
 
-    assert (
-        "| model | graded | mean | median | pass | fails | critical | errors "
-        "| judge errors | c/s | t/s | time, s | length | score/GB | tok/pass "
-        "| memory GB |"
-    ) in markdown
-    assert (
-        "| a | 1 | 83.5 | 83.5 | 100% | 0 | 0 | 0 | 0 | 250.0 | 50.0 | 1.5 "
-        "| 1200 | 41.8 | 400 | 3.0+2.0 |"
-    ) in markdown
-    assert (
-        "| b | 1 | 15.0 | 15.0 | 0% | 0 | 1 | 1 | 0 | – | – | – | – | – | – | – |"
-    ) in markdown
+    assert "````\n```\n=x\n```\n````" in markdown
+    assert "> ## Verdict\n> ```\n> never closed" in markdown
 
 
-def test_markdown_escapes_pipes_in_table_cells():
-    data = _results()
-    data["summary"]["models"][0]["model"] = "m|x"
+def test_markdown_leaves_out_what_was_not_selected(store):
+    markdown = _text(store, "md", judge=False, references=False, summary=False)
 
-    assert "| m\\|x | 1 |" in to_markdown(data)
-
-
-def test_markdown_quotes_the_judge_text_so_an_open_fence_cannot_leak():
-    data = _results()
-    data["summary"]["text"] = "## Verdict\n\nA wins.\n```\nnever closed"
-
-    markdown = to_markdown(data)
-
-    assert "> ## Verdict\n>\n> A wins.\n> ```\n> never closed" in markdown
+    assert "judge: j" not in markdown
+    assert "Reference answer" not in markdown
+    assert "## Summary" not in markdown
 
 
-def test_markdown_headings_stay_on_one_line():
-    data = _results()
-    data["questions_results"][0]["tag"] = "a\n# injected"
-    data["questions_results"][0]["results"][0]["model_name"] = "m\n# evil"
-
-    markdown = to_markdown(data)
-
-    assert "### q1 · a # injected" in markdown
-    assert "#### m # evil" in markdown
-    assert "\n# injected" not in markdown
-    assert "\n# evil" not in markdown
+# --- SQLite -----------------------------------------------------------------
 
 
-def test_markdown_shows_errors_flags_and_missing_references():
-    data = _results()
-    data["questions_results"][0]["results"][0]["truncated"] = True
+def test_sqlite_is_the_whole_run_as_one_file(store, tmp_path):
+    path = tmp_path / "copy.sqlite"
+    path.write_bytes(build_export(store, "sqlite", Selection(judge=False)).content)
 
-    markdown = to_markdown(data)
+    copy = Store.open(str(path), readonly=True)
+    try:
+        assert copy.snapshot() == store.snapshot()
+    finally:
+        copy.close()
+    database = sqlite3.connect(path)
+    assert database.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    database.close()
 
-    assert "status: ok · truncated" in markdown
-    assert "> Error: oom" in markdown
-    assert "No reference answer." in markdown
-    assert "Reference answer (generated):\n\n```\nFour.\n```" in markdown
-    assert "> What is 2+2?" in markdown
+
+# --- the preview ------------------------------------------------------------
 
 
-def test_markdown_without_a_recommendation():
-    data = _results()
-    data["summary"]["recommendation"] = {
-        "model": None,
-        "rule": "none_graded",
-        "confidence": "low",
+def _preview(store, fmt="jsonl", **include):
+    return preview_export(store, fmt, Selection(**include))
+
+
+def test_a_complete_recipe_is_runnable_and_leaves_nothing_out(store):
+    preview = _preview(store)
+
+    assert preview["check"] == {"runnable": True, "importable": True, "reason": None}
+    assert preview["omitted"] == []
+    assert preview["counts"] == {
+        "questions": 2,
+        "candidates": 2,
+        "answers": 4,
+        "grades": 3,
     }
-    data["summary"]["text"] = ""
-
-    markdown = to_markdown(data)
-
-    assert "No model was recommended (rule: none_graded, confidence: low)." in markdown
-    assert "Recommended model" not in markdown
+    assert preview["available"]["references"] == {"provided": 0, "generated": 1}
 
 
-def test_markdown_shows_a_run_that_did_not_finish():
-    data = _results()
-    data["status"] = "stopped"
+@pytest.mark.parametrize(
+    "include, reason",
+    [
+        ({"judge": False}, "the file has no judge record."),
+        ({"candidates": ()}, "the file has no candidate record."),
+        ({"questions": ()}, "the file has no question record."),
+    ],
+)
+def test_a_recipe_without_a_required_part_is_not_runnable(store, include, reason):
+    preview = _preview(store, **include)
 
-    markdown = to_markdown(data)
+    assert preview["check"]["runnable"] is False
+    assert preview["check"]["reason"] == reason
 
-    assert "mode: local · status: stopped · finished: 2026-01-01T12:00:30" in markdown
+
+def test_a_file_too_large_to_import_is_still_runnable(store, monkeypatch):
+    monkeypatch.setattr("core.export.MAX_PROJECT_BYTES", 10)
+
+    check = _preview(store)["check"]
+
+    assert (check["runnable"], check["importable"]) == (True, False)
+
+
+def test_the_preview_names_what_the_recipe_lost(store):
+    preview = _preview(store, references=False, parameters=(), questions=("q1",))
+
+    assert preview["omitted"] == ["questions", "references", "parameters"]
+
+
+def test_the_preview_is_cut(store, monkeypatch):
+    monkeypatch.setattr("core.export.PREVIEW_LINES", 2)
+
+    preview = _preview(store)
+
+    assert preview["truncated"] is True
+    assert preview["preview"].count("\n") == 1
+
+
+def test_the_preview_of_sqlite_counts_rows_and_says_it_is_not_filtered(store):
+    preview = _preview(store, "sqlite", judge=False)
+
+    assert preview["preview"] is None and preview["check"] is None
+    assert preview["tables"]["answers"] == 4
+    assert "the selection does not apply to sqlite." in preview["notes"]
+
+
+# --- selections and secrets -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "include",
+    [
+        {"nope": True},
+        {"judge": "yes"},
+        {"questions": "q1"},
+        {"candidates": [1]},
+    ],
+)
+def test_a_malformed_selection_is_refused(include):
+    with pytest.raises(ExportError):
+        parse_selection(include)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        Selection(parameters=("top_z",)),
+        Selection(candidates=("c9",)),
+        Selection(extra_models=("a",)),
+    ],
+)
+def test_a_selection_the_run_cannot_answer_is_refused(store, selection):
+    with pytest.raises(ExportError):
+        build_export(store, "jsonl", selection)
+
+
+@pytest.mark.parametrize("fmt", ["jsonl", "csv", "md", "sqlite"])
+def test_no_export_holds_a_key(make_run, services, remote, fmt):
+    store = make_run(RUN, judge_provider="remote", status="completed")
+
+    content = build_export(store, fmt, Selection()).content
+
+    assert b"sk-secret" not in content

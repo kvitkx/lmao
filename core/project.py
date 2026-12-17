@@ -6,7 +6,8 @@ every other line is a record that maps to one section of the setup form:
 per line), `params`, `scoring` and `execution`. Records may come in any order
 and refer to each other by id. An unknown field is an error, except fields that
 start with `x-`: they are ignored (keep the original bytes of the file if they
-must survive).
+must survive). Result records (`RESULT_TYPES`, written by `core.export`) are
+skipped too: a file with results reads as the run it describes.
 
 The file says what to run. Nothing about one execution is in it (run id, start
 time, versions): that belongs to the run. A secret is never in it: a provider
@@ -56,6 +57,11 @@ MAX_QUESTIONS = 10_000
 MAX_CANDIDATES = 1_000
 MAX_TEXT_CHARS = 200_000
 MAX_NAME_CHARS = 200
+# The largest file the setup import takes.
+MAX_PROJECT_CHARS = 2_000_000
+MAX_PROJECT_BYTES = 2 * 1024 * 1024  # PROJECT_MAX_BYTES in frontend/project.ts
+# Records of an export that are not part of the definition.
+RESULT_TYPES = frozenset({"run", "answer", "grade", "summary"})
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _ENV_RE = re.compile(rf"{SECRET_PREFIX}[A-Z0-9_]+")
@@ -464,6 +470,11 @@ def _execution(record: dict, line) -> Execution:
     )
 
 
+def has_results(text: str) -> bool:
+    """Whether a file holds result records, which `parse_project` skips."""
+    return any(record["type"] in RESULT_TYPES for _, record in _read_lines(text))
+
+
 def parse_project(text: str) -> Project:
     """Reads and validates a project file.
 
@@ -503,6 +514,8 @@ def parse_project(text: str) -> Project:
 
     for line, record in entries[1:]:
         kind = record["type"]
+        if kind in RESULT_TYPES:
+            continue
         if kind == "lmao":
             raise ProjectError("the header can only be the first record.", line)
         if kind not in _SHAPES:

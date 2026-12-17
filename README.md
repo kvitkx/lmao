@@ -32,7 +32,7 @@ Select a judge model, candidate models, and your questions. `lmao` runs each can
 - **One local model at a time:** fits on a single GPU or CPU.
 - **Deterministic scoring:** Python computes all scores and the recommendation; the judge writes only the summary.
 - **Default rule:** grades run 0–100 (`70+` passes). `lmao` recommends the fastest model with at least a `70%` pass rate, or the highest median score if none reaches `70%`.
-- **Resumable runs and export:** stop and resume any run, even after a restart, and export results to JSON, CSV, or Markdown.
+- **Resumable runs and export:** stop and resume any run, even after a restart, and export runs to JSONL, CSV, Markdown, or SQLite.
 
 ## Quick start
 
