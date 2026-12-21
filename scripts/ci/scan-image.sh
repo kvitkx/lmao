@@ -11,6 +11,10 @@
 # same options, and every finding of the image is sorted:
 #   to fix   the newest base image does not have it: rebuild the image or bump
 #            the base image or a dependency. Fails the scan.
+#   pending  (only when BASE_FIXED_ON_MAIN=1, set by scan-published.sh): an OS
+#            finding absent from the newest base image while the Dockerfile on
+#            main already pins that newest base digest. A warning and a report
+#            section; the next release updates the published image.
 #   waiting  the newest base image has it too: only a base image rebuild fixes
 #            it. A warning and a report section; it fails the scan only when the
 #            base image is older than BASE_MAX_AGE_DAYS, because a base image
@@ -103,10 +107,10 @@ trivy_convert() {
 }
 
 # One tab-separated row per finding:
-# id, package, installed version, fixed version, severity, target.
-# Single quotes on purpose: $target is a Go template variable, not a shell one.
+# id, package, installed version, fixed version, severity, target, class.
+# Single quotes on purpose: $target and $class are Go template variables.
 # shellcheck disable=SC2016
-rows_template='{{ range . }}{{ $target := .Target }}{{ range .Vulnerabilities }}{{ .VulnerabilityID }}{{ "\t" }}{{ .PkgName }}{{ "\t" }}{{ .InstalledVersion }}{{ "\t" }}{{ .FixedVersion }}{{ "\t" }}{{ .Severity }}{{ "\t" }}{{ $target }}{{ "\n" }}{{ end }}{{ end }}'
+rows_template='{{ range . }}{{ $target := .Target }}{{ $class := .Class }}{{ range .Vulnerabilities }}{{ .VulnerabilityID }}{{ "\t" }}{{ .PkgName }}{{ "\t" }}{{ .InstalledVersion }}{{ "\t" }}{{ .FixedVersion }}{{ "\t" }}{{ .Severity }}{{ "\t" }}{{ $target }}{{ "\t" }}{{ $class }}{{ "\n" }}{{ end }}{{ end }}'
 
 # findings REPORT OUTPUT: writes the sorted rows of REPORT to OUTPUT.
 findings() {
@@ -117,7 +121,7 @@ findings() {
         : > "$2"
         return 0
     fi
-    awk -F'\t' 'NF != 6 { exit 1 }' <<<"$rows" \
+    awk -F'\t' 'NF != 7 { exit 1 }' <<<"$rows" \
         || die "Unexpected Trivy template output: $rows"
     LC_ALL=C sort -u <<<"$rows" > "$2"
 }
@@ -157,6 +161,7 @@ findings trivy.json "$image_rows"
 base_rows="$temporary_dir/report/base.tsv"
 : > "$base_rows"
 base_created=""
+base_pulled=0
 
 log "Pulling the newest $base_ref"
 if docker pull --quiet "$base_ref" >/dev/null; then
@@ -165,6 +170,7 @@ if docker pull --quiet "$base_ref" >/dev/null; then
     scan_image base.tar base.json
     findings base.json "$base_rows"
     base_created="$(docker image inspect --format '{{.Created}}' "$base_ref")"
+    base_pulled=1
 else
     warn "Cannot pull $base_ref: every finding counts as one to fix."
 fi
@@ -172,17 +178,36 @@ fi
 # --- sort the findings ------------------------------------------------------
 
 to_fix_rows="$temporary_dir/report/to-fix.tsv"
+pending_rows="$temporary_dir/report/pending.tsv"
 waiting_rows="$temporary_dir/report/waiting.tsv"
 : > "$to_fix_rows"
+: > "$pending_rows"
 : > "$waiting_rows"
 
+base_fixed=0
+if [[ "${BASE_FIXED_ON_MAIN:-0}" == "1" ]] && ((base_pulled)); then
+    base_fixed=1
+fi
+
 # The key is (id, package). FILENAME, not NR == FNR: the base file can be empty.
-awk -F'\t' -v to_fix="$to_fix_rows" -v waiting="$waiting_rows" '
+# Drop column 7 (class) so markdown_table receives the 6 display columns.
+awk -F'\t' -v OFS='\t' -v base_fixed="$base_fixed" \
+    -v to_fix="$to_fix_rows" -v pending="$pending_rows" -v waiting="$waiting_rows" '
     FILENAME == ARGV[1] { known[$1 FS $2] = 1; next }
-    { print > (($1 FS $2) in known ? waiting : to_fix) }
+    {
+        row = $1 OFS $2 OFS $3 OFS $4 OFS $5 OFS $6
+        if (($1 FS $2) in known) {
+            print row > waiting
+        } else if (base_fixed && $7 == "os-pkgs") {
+            print row > pending
+        } else {
+            print row > to_fix
+        }
+    }
 ' "$base_rows" "$image_rows"
 
 to_fix="$(count_rows "$to_fix_rows")"
+pending="$(count_rows "$pending_rows")"
 waiting="$(count_rows "$waiting_rows")"
 
 stale=0
@@ -197,13 +222,19 @@ fi
 
 {
     printf '### Trivy: %s\n\n' "$image"
-    if ((to_fix + waiting == 0)); then
+    if ((to_fix + pending + waiting == 0)); then
         echo "No fixable HIGH or CRITICAL vulnerabilities."
     fi
     if ((to_fix > 0)); then
         printf '**%s fixable HIGH/CRITICAL vulnerabilities that the newest %s does not have.** Rebuild the image or bump the base image or a dependency.\n\n' \
             "$to_fix" "$base_ref"
         markdown_table "$to_fix_rows" ID Package Installed Fixed Severity Target
+        echo
+    fi
+    if ((pending > 0)); then
+        printf '**%s fixable HIGH/CRITICAL OS vulnerabilities are already fixed on main (pending release).** The Dockerfile pins the newest %s; cut a release to update the published image.\n\n' \
+            "$pending" "$base_ref"
+        markdown_table "$pending_rows" ID Package Installed Fixed Severity Target
         echo
     fi
     if ((waiting > 0)); then
@@ -218,6 +249,9 @@ fi
     fi
 } | report_details
 
+if ((pending > 0)); then
+    warn "$pending fixable OS vulnerabilities in $image are already fixed on main (pending release)."
+fi
 if ((waiting > 0 && !stale)); then
     warn "$waiting fixable vulnerabilities wait for a rebuild of $base_ref (${base_age_days} days old, limit $BASE_MAX_AGE_DAYS)."
 fi
