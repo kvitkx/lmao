@@ -4,12 +4,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      skip-image:
-        description: Skip the image build and scan; the caller builds and verifies it.
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -50,14 +44,31 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check changed files
+        id: changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
+          if [[ -n "$files" ]] && ! grep -vqE '^(docs/|.*\.md$)' <<<"$files"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Docs-only PR: skipping Check code."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Docker
+        if: steps.changes.outputs.skip != 'true'
         uses: ./.github/actions/setup-docker # zizmor: ignore[self-repository]
 
       - name: make report-check-code
+        if: steps.changes.outputs.skip != 'true'
         run: make report-check-code
 
       - name: Upload coverage report
-        if: always()
+        if: always() && steps.changes.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
@@ -69,8 +80,6 @@ jobs:
 
   check-image:
     name: Check image
-    # inputs is empty outside workflow_call, so this is true on PRs.
-    if: ${{ !inputs.skip-image }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -80,11 +89,29 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check changed files
+        id: changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
+          if [[ -n "$files" ]] && ! grep -vqE '^(docs/|.*\.md$)' <<<"$files"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Docs-only PR: skipping Check image."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Docker
+        if: steps.changes.outputs.skip != 'true'
         uses: ./.github/actions/setup-docker # zizmor: ignore[self-repository]
 
       - name: Set up Trivy cache
+        if: steps.changes.outputs.skip != 'true'
         uses: ./.github/actions/setup-trivy-cache # zizmor: ignore[self-repository]
 
       - name: make report-check-image
+        if: steps.changes.outputs.skip != 'true'
         run: make report-check-image

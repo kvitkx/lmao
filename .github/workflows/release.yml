@@ -22,27 +22,12 @@ env:
   CI_IMAGE: lmao:release-scan
 
 jobs:
-  ci:
-    name: CI gate
-    # The image is built and verified once, in the publish job.
-    # Temporary, targeted exception for the existing tooling issue.
-    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
-    with:
-      skip-image: true
-    permissions:
-      contents: read
-
-  publish:
-    name: Build, Verify & Publish
-    needs: ci
+  plan:
+    name: Plan release
+    # Protect main requires Check workflows, Check code and Check image on
+    # every PR, so skip re-running CI here and only build when publishing.
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
+    timeout-minutes: 5
 
     outputs:
       release: ${{ steps.plan.outputs.release }}
@@ -59,6 +44,40 @@ jobs:
       - name: Plan release
         id: plan
         run: scripts/release/plan.sh
+
+      - name: Write summary
+        if: steps.plan.outputs.release != 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          {
+            echo "### No release"
+            echo
+            echo "Tag ${TAG} already exists. Skipping image build."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  publish:
+    name: Build, Verify & Publish
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+
+    outputs:
+      release: ${{ needs.plan.outputs.release }}
+      tag: ${{ needs.plan.outputs.tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Compute image names
         id: image
@@ -99,9 +118,9 @@ jobs:
             ${{ steps.image.outputs.name }}
             ${{ steps.image.outputs.dockerhub }}
           tags: |
-            type=semver,pattern={{version}},value=${{ steps.plan.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ steps.plan.outputs.tag }},enable=${{ !contains(steps.plan.outputs.tag, '-') }}
-            type=semver,pattern={{major}},value=${{ steps.plan.outputs.tag }},enable=${{ !contains(steps.plan.outputs.tag, '-') && !startsWith(steps.plan.outputs.tag, 'v0.') }}
+            type=semver,pattern={{version}},value=${{ needs.plan.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.plan.outputs.tag }},enable=${{ !contains(needs.plan.outputs.tag, '-') }}
+            type=semver,pattern={{major}},value=${{ needs.plan.outputs.tag }},enable=${{ !contains(needs.plan.outputs.tag, '-') && !startsWith(needs.plan.outputs.tag, 'v0.') }}
 
       # Built once. Everything below tests and publishes this digest.
       - name: Build candidate
@@ -138,7 +157,6 @@ jobs:
         run: make report-test-image
 
       - name: Log in to GHCR
-        if: steps.plan.outputs.release == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -146,14 +164,12 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to Docker Hub
-        if: steps.plan.outputs.release == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Promote verified image to release tags
-        if: steps.plan.outputs.release == 'true'
         env:
           IMAGE_SOURCE: ${{ env.STAGING_IMAGE }}@${{ steps.build.outputs.digest }}
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
@@ -161,7 +177,6 @@ jobs:
         run: scripts/release/promote.sh
 
       - name: Attest build provenance
-        if: steps.plan.outputs.release == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.image.outputs.name }}
@@ -171,7 +186,6 @@ jobs:
           # gh attestation verify, and GHCR keeps no referrer manifests.
 
       - name: Attest build provenance (Docker Hub)
-        if: steps.plan.outputs.release == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: index.docker.io/${{ vars.DOCKERHUB_REPOSITORY }}
@@ -180,23 +194,16 @@ jobs:
 
       - name: Write summary
         env:
-          RELEASE: ${{ steps.plan.outputs.release }}
-          TAG: ${{ steps.plan.outputs.tag }}
+          TAG: ${{ needs.plan.outputs.tag }}
           IMAGE_REF: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
           DOCKERHUB_REF: ${{ steps.image.outputs.dockerhub }}@${{ steps.build.outputs.digest }}
         run: |
           {
-            if [[ "${RELEASE}" == true ]]; then
-              echo "### Published ${TAG}"
-              echo
-              echo "\`${IMAGE_REF}\`"
-              echo
-              echo "\`${DOCKERHUB_REF}\`"
-            else
-              echo "### No release"
-              echo
-              echo "Tag ${TAG} already exists. The image was built and verified only."
-            fi
+            echo "### Published ${TAG}"
+            echo
+            echo "\`${IMAGE_REF}\`"
+            echo
+            echo "\`${DOCKERHUB_REF}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
 
   # Last step: creating the release creates the tag.
@@ -227,7 +234,7 @@ jobs:
     # One issue for the whole workflow: any failed job opens or updates it,
     # the first green run closes it (scripts/ci/maintenance-alert.sh).
     # Main only: a branch test run must not touch the production alert.
-    needs: [ci, publish, github-release]
+    needs: [plan, publish, github-release]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -247,7 +254,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALERT_TITLE: Release workflow failed
           ALERT_JOBS: >-
-            ci=${{ needs.ci.result }},
+            plan=${{ needs.plan.result }},
             publish=${{ needs.publish.result }},
             github-release=${{ needs.github-release.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
