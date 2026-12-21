@@ -155,16 +155,17 @@ markdown_table() {
 
 
 # ---------- Check report ----------
-# `scripts/ci/report.sh begin` opens a report by creating $REPORT_DIR/checks.tsv.
-# While it is open, every script that sources lib.sh records one row on exit
-# (label, exit status, seconds); `report.sh render` turns the rows into a table.
+# `scripts/ci/report.sh begin` opens a report by creating $REPORT_DIR/rows and
+# $REPORT_DIR/details. While it is open, every script that sources lib.sh writes
+# its own temp files on exit (safe under `make -j`, works with any label);
+# `report.sh render` sorts and merges them into one table.
 
 REPORT_DIR="${REPORT_DIR:-$REPO_ROOT/reports}"
 _report_label="$(basename "$0" .sh)"
 _report_start=$SECONDS
 
 report_open() {
-    [[ -f "$REPORT_DIR/checks.tsv" ]]
+    [[ -d "$REPORT_DIR/rows" ]]
 }
 
 # report_label TEXT: the name of this check in the report ("" = do not record).
@@ -172,10 +173,13 @@ report_label() {
     _report_label="$1"
 }
 
-# Append Markdown from stdin to the report details. Dropped when no report is open.
+# Write Markdown from stdin to its own details file. Dropped when no report is open.
 report_details() {
     if report_open; then
-        cat >> "$REPORT_DIR/details.md"
+        local file
+        mkdir -p "$REPORT_DIR/details"
+        file="$(mktemp "$REPORT_DIR/details/detail.XXXXXX")"
+        cat > "$file"
     else
         cat > /dev/null
     fi
@@ -186,8 +190,9 @@ _record_check() {
     if [[ -z "$_report_label" ]] || ! report_open; then
         return 0
     fi
-    printf '%s\t%s\t%s\n' "$_report_label" "$1" "$((SECONDS - _report_start))" \
-        >> "$REPORT_DIR/checks.tsv"
+    local file
+    file="$(mktemp "$REPORT_DIR/rows/row.XXXXXX")"
+    printf '%s\t%s\t%s\n' "$_report_label" "$1" "$((SECONDS - _report_start))" > "$file"
 }
 
 # Registered first, so it runs last: the duration includes the cleanup.

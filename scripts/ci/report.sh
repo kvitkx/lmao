@@ -11,16 +11,16 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 # This script is not a check.
 report_label ""
 
-checks="$REPORT_DIR/checks.tsv"
-details="$REPORT_DIR/details.md"
+rows_dir="$REPORT_DIR/rows"
+details_dir="$REPORT_DIR/details"
 title_file="$REPORT_DIR/title"
 summary="$REPORT_DIR/summary.md"
 
 begin() {
     mkdir -p "$REPORT_DIR"
-    rm -f -- "$details" "$summary"
+    rm -rf -- "$rows_dir" "$details_dir" "$summary"
+    mkdir -p "$rows_dir" "$details_dir"
     printf '%s\n' "${1:-Checks}" > "$title_file"
-    : > "$checks"
 }
 
 result_markdown() {
@@ -44,7 +44,20 @@ render() {
 
     local title label status seconds
     local total=0 failed=0
+    local checks
     title="$(cat "$title_file" 2>/dev/null || echo Checks)"
+    checks="$(mktemp "$REPORT_DIR/checks.XXXXXX")"
+
+    shopt -s nullglob
+    local -a row_files=("$rows_dir"/row.*)
+    local -a detail_files=("$details_dir"/detail.*)
+    shopt -u nullglob
+
+    if ((${#row_files[@]} > 0)); then
+        cat -- "${row_files[@]}" | LC_ALL=C sort -t$'\t' -k1,1 > "$checks"
+    else
+        : > "$checks"
+    fi
 
     {
         printf '## %s\n\n' "$title"
@@ -66,9 +79,12 @@ render() {
         fi
         echo
 
-        if [[ -s "$details" ]]; then
-            cat "$details"
-        fi
+        local detail_file
+        for detail_file in ${detail_files[@]+"${detail_files[@]}"}; do
+            if [[ -s "$detail_file" ]]; then
+                cat -- "$detail_file"
+            fi
+        done
     } > "$summary"
 
     {
@@ -85,7 +101,7 @@ render() {
     fi
 
     # Close the report: later standalone runs must not append to it.
-    rm -f -- "$checks" "$title_file"
+    rm -rf -- "$rows_dir" "$details_dir" "$title_file" "$checks"
 
     log "Report: ${summary#"$REPO_ROOT"/}"
 }
