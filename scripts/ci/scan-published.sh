@@ -8,6 +8,21 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
 require_env PUBLISHED_IMAGE
 
+# Check once whether the Dockerfile on main already pins the newest base digest.
+base_fixed=0
+base_line="$(
+    sed -nE 's/^FROM[[:space:]]+([^@[:space:]]+)@(sha256:[0-9a-f]+)[[:space:]]+AS[[:space:]]+base[[:space:]]*$/\1 \2/p' \
+        Dockerfile | head -n1
+)"
+if [[ -n "$base_line" ]]; then
+    read -r base_ref pinned_digest <<<"$base_line"
+    newest_digest="$(docker buildx imagetools inspect "$base_ref" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+    if [[ -n "$newest_digest" && "$pinned_digest" == "$newest_digest" ]]; then
+        log "Dockerfile already pins the newest $base_ref ($pinned_digest)."
+        base_fixed=1
+    fi
+fi
+
 version="$(project_version)"
 # 1.2.3 -> 1.2, 1.2.3rc1 -> 1.2
 minor="${version%.*}"
@@ -39,7 +54,7 @@ for tag in latest "$minor"; do
     log "Pulling $ref"
     docker pull --quiet "$ref" >/dev/null
 
-    SCAN_IMAGE="$ref" SARIF_FILE="$sarif" scripts/ci/scan-image.sh || status=1
+    SCAN_IMAGE="$ref" SARIF_FILE="$sarif" BASE_FIXED_ON_MAIN="$base_fixed" scripts/ci/scan-image.sh || status=1
 done
 
 exit "$status"

@@ -28,6 +28,7 @@ A failed run of `security.yml` (daily, 01:34 UTC), `release.yml`, or `auto-bump.
 |---|---|
 | `audit`, `audit-npm` | Merge the Dependabot security PR, then release. |
 | `scan-published` (*to fix*) | Merge the `runtime` PR that bumps the base digest, then release. |
+| `scan-published` (*pending*) | Base OS fix is already on `main`; cut a release to update the published image. |
 | `scan-published` (*waiting*) | Wait for an upstream base image rebuild. Fails only after `BASE_MAX_AGE_DAYS` (30). |
 | `zizmor` | Fix the workflow using the Code scanning alert. |
 | `ci` (release) | Fix the broken `main` branch. |
