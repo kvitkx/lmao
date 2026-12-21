@@ -125,12 +125,41 @@ jobs:
         with:
           sarif_file: reports/zizmor.sarif
           category: zizmor
+  bump-base-digest:
+    name: Open base digest bump PR
+    # Bridges Dependabot's weekly runtime schedule when scan-published fails
+    # and the registry already has a newer digest for FROM ... AS base.
+    # Main only: a branch test run must not open a PR.
+    needs: scan-published
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.scan-published.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open or update base digest bump PR
+        env:
+          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN || github.token }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: scripts/ci/bump-base-digest.sh
+
   alert:
     name: Maintenance alert
     # One issue for the whole workflow: any failed job opens or updates it,
     # the first green run closes it (scripts/ci/maintenance-alert.sh).
     # Main only: a branch test run must not touch the production alert.
-    needs: [audit, audit-npm, scan-published, zizmor]
+    needs: [audit, audit-npm, scan-published, zizmor, bump-base-digest]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -153,6 +182,7 @@ jobs:
             audit=${{ needs.audit.result }},
             audit-npm=${{ needs.audit-npm.result }},
             scan-published=${{ needs.scan-published.result }},
-            zizmor=${{ needs.zizmor.result }}
+            zizmor=${{ needs.zizmor.result }},
+            bump-base-digest=${{ needs.bump-base-digest.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: scripts/ci/maintenance-alert.sh
