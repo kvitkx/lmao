@@ -4,11 +4,11 @@
   "description": "Build tools for static/css/app.css. Never shipped in the image.",
   "devDependencies": {
     "@fontsource/ibm-plex-mono": "5.3.2",
-    "@fontsource/inter": "5.3.1",
-    "@playwright/test": "1.66.0",
+    "@fontsource/inter": "5.3.2",
+    "@playwright/test": "1.66.1",
     "@tailwindcss/cli": "4.3.5",
     "@types/alpinejs": "3.17.0",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "alpinejs": "3.17.6",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2"
