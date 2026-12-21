@@ -1,7 +1,7 @@
-FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 
-FROM python:3.15.3-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS base
+FROM python:3.15.3-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS base
 
 # No apt-get upgrade: OS patches arrive via base image bumps (Dependabot),
 # which keeps this layer reproducible.
@@ -76,7 +76,7 @@ RUN ./node_modules/.bin/tsc --project tsconfig.check.json
 # Browser smoke test (scripts/ci/test-dom.sh). The Playwright image brings the
 # browsers, and its version must equal @playwright/test in package.json
 # (make check-playwright). Never part of the production image.
-FROM mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe AS dom-test
+FROM mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199 AS dom-test
 
 WORKDIR /build
 
