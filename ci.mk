@@ -7,6 +7,7 @@
 
 export CI_DEV_IMAGE    ?= lmao:dev-ci
 export CI_IMAGE        ?= lmao:ci-local
+export CI_PARALLEL     ?= 3
 # In GitHub Actions: $RUNNER_TEMP/trivy-cache, the path that
 # .github/actions/setup-trivy-cache restores and saves.
 export TRIVY_CACHE_DIR ?= $(if $(RUNNER_TEMP),$(RUNNER_TEMP)/trivy-cache,$(HOME)/.cache/lmao/trivy)
@@ -52,7 +53,7 @@ export RELEASE_JOBS  := test-image
 # in GitHub Actions, the job summary. Exits with the status of the checks.
 # Usage in a recipe: @$(call run_report,TITLE,TARGETS)
 run_report = scripts/ci/report.sh begin '$(1)'; \
-	status=0; $(MAKE) -k $(2) || status=$$?; \
+	status=0; $(MAKE) -k -j $(CI_PARALLEL) $(2) || status=$$?; \
 	scripts/ci/report.sh render; \
 	exit $$status
 
@@ -87,7 +88,8 @@ check-python: # Dockerfile and requires-python agree on Python version.
 check-playwright: # package.json and the Dockerfile use the same Playwright version.
 	scripts/ci/check-playwright.sh
 
-check-image: lint-docker build-prod test-image # Lint Docker config, build and test prod image.
+check-image: lint-docker build-prod # Lint Docker config, build and test prod image.
+	$(MAKE) -k test-image
 
 test-image: smoke-test test-dom scan-image # Smoke-test, browser-test and scan existing CI_IMAGE (it builds only the browser test image).
 
