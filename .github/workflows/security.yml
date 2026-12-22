@@ -31,7 +31,7 @@ env:
 jobs:
   audit:
     name: Audit dependencies
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
 
     steps:
@@ -48,7 +48,7 @@ jobs:
 
   audit-npm:
     name: Audit npm dependencies
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
 
     steps:
@@ -62,7 +62,7 @@ jobs:
 
   scan-published:
     name: Scan published image
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
 
     permissions:
@@ -100,7 +100,7 @@ jobs:
 
   zizmor:
     name: Audit workflows (online)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
 
     permissions:
@@ -132,7 +132,7 @@ jobs:
     # Main only: a branch test run must not open a PR.
     needs: scan-published
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.scan-published.result == 'failure' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
 
     permissions:
@@ -161,7 +161,7 @@ jobs:
     # Main only: a branch test run must not touch the production alert.
     needs: [audit, audit-npm, scan-published, zizmor, bump-base-digest]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
 
     permissions:
