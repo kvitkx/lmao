@@ -9,6 +9,10 @@ const available: lib.Available = {
         { id: "c1", label: "a", provider: "local" },
         { id: "c2", label: "b", provider: "local" },
     ],
+    removed_candidates: [
+        { id: "c3", label: "z", provider: "local", model: "z" },
+        { id: "c4", label: "y", provider: "local", model: "y" },
+    ],
     questions: [
         { id: "q1", tag: "logic" },
         { id: "q2", tag: "" },
@@ -93,21 +97,21 @@ test("toggled adds and removes without changing its input", () => {
     assert.deepEqual(list, ["a", "b"]);
 });
 
-test("rows: the candidates of the run, then the models that are not in it", () => {
+test("rows: active candidates of the run, then removed candidates", () => {
     const include = { ...lib.allIncluded(available), candidates: ["c1"], extraModels: ["z"] };
 
-    const rows = lib.candidateRows(available, include, ["z", "y"]);
+    const rows = lib.candidateRows(available, include);
 
     assert.deepEqual(
         rows.map((r) => [r.value, r.id, r.tag, r.checked, r.extra]),
         [
             ["c1", "c1", "a", true, false],
             ["c2", "c2", "b", false, false],
-            ["z", "", "z", true, true],
-            ["y", "", "y", false, true],
+            ["z", "c3", "z", true, true],
+            ["y", "c4", "y", false, true],
         ],
     );
-    assert.equal(rows[3].text, "not in this run");
+    assert.equal(rows[3].text, "local · removed from this run");
     assert.equal(lib.groupCount(rows), "2 of 4");
 });
 

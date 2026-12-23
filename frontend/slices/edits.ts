@@ -181,9 +181,7 @@ export function editsSlice() {
 
         // The models of the providers the edit tab shows are listed once it is open.
         syncEdit(): void {
-            // The export tab offers the models that could join a recipe.
-            if (this.view !== "results") return;
-            if (this.resultsTab !== "edit" && this.resultsTab !== "export") return;
+            if (this.view !== "results" || this.resultsTab !== "edit") return;
             for (const id of new Set([this.editProviderId, this.editCandidateProviderId])) {
                 const host = this.providers.find((p) => p.id === id);
                 if (host?.confirmed && this.modelLists[id] === undefined) void this.loadModelsOf(id);

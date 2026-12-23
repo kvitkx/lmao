@@ -48,9 +48,17 @@ export interface ParamInfo {
     used_by: string[];
 }
 
+export interface RemovedCandidate {
+    id: string;
+    label: string;
+    provider: string;
+    model: string;
+}
+
 export interface Available {
     judge: { provider: string; model: string };
     candidates: { id: string; label: string; provider: string }[];
+    removed_candidates: RemovedCandidate[];
     questions: { id: string; tag: string }[];
     references: { provided: number; generated: number };
     parameters: ParamInfo[];
@@ -194,8 +202,8 @@ export interface PickRow {
     extra: boolean; // a model that is not in the run
 }
 
-// The candidates of the run, then the models that could be added to a recipe.
-export function candidateRows(available: Available, include: Include, extras: string[]): PickRow[] {
+// Active candidates of the run, then candidates that were removed from it.
+export function candidateRows(available: Available, include: Include): PickRow[] {
     const chosen = new Set(include.candidates);
     const added = new Set(include.extraModels);
     return [
@@ -207,12 +215,12 @@ export function candidateRows(available: Available, include: Include, extras: st
             checked: chosen.has(c.id),
             extra: false,
         })),
-        ...extras.map((model) => ({
-            value: model,
-            id: "",
-            tag: model,
-            text: "not in this run",
-            checked: added.has(model),
+        ...available.removed_candidates.map((c) => ({
+            value: c.model,
+            id: c.id,
+            tag: c.label,
+            text: `${c.provider} · removed from this run`,
+            checked: added.has(c.model),
             extra: true,
         })),
     ];

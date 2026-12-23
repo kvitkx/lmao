@@ -19,8 +19,9 @@ from core.export import (
     parse_selection,
     preview_export,
 )
+from core.edits import without_candidate
 from core.project import parse_project, resolved_params
-from core.store import Store
+from core.store import CallRecord, Store
 
 RUN = "run_x_20260101_000000"
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -162,6 +163,29 @@ def test_an_extra_model_joins_the_recipe_only(store):
 
     assert [(r["id"], r["model"]) for r in _of(records, "candidate")] == [("c3", "z")]
     assert _of(records, "answer") == []
+
+
+def test_available_lists_removed_candidates_from_run_history(make_run):
+    store = make_run(RUN, judge="j", models=("a", "b"), questions=1)
+    call_id = store.add_call("answer", CallRecord(provider_id="local", model="b"))
+    store.add_answer(
+        "q1",
+        "c2",
+        status="ok",
+        text="hello",
+        done_reason="stop",
+        error=None,
+        truncated=False,
+        call_id=call_id,
+        input_sha256="x",
+    )
+    store.change_candidates(without_candidate(store.project, "c2"), reason="removed")
+
+    removed = preview_export(store, "jsonl", Selection())["available"][
+        "removed_candidates"
+    ]
+
+    assert removed == [{"id": "c2", "label": "b", "provider": "local", "model": "b"}]
 
 
 # --- CSV --------------------------------------------------------------------

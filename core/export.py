@@ -732,7 +732,9 @@ def _parameters(project: Project) -> list[dict]:
     return rows
 
 
-def _available(project: Project, snapshot: dict) -> dict:
+def _available(
+    project: Project, snapshot: dict, removed_candidates: list[dict]
+) -> dict:
     """What a run has to offer: the choices of a selection."""
     questions = snapshot["questions_results"]
     sources = [q["reference"]["source"] for q in questions]
@@ -743,6 +745,7 @@ def _available(project: Project, snapshot: dict) -> dict:
             {"id": c.id, "label": c.label, "provider": c.provider}
             for c in project.candidates
         ],
+        "removed_candidates": removed_candidates,
         "questions": [{"id": q.id, "tag": q.tag} for q in project.questions],
         "references": {
             "provided": sources.count("provided"),
@@ -850,7 +853,7 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
     snapshot = store.snapshot()
     export = _render(store, snapshot, fmt, selection)
     project = store.project
-    available = _available(project, snapshot)
+    available = _available(project, snapshot, store.removed_candidates())
 
     if fmt == "sqlite":
         head, truncated, tables = None, False, store.table_counts()

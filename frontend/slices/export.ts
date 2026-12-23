@@ -76,7 +76,8 @@ export function exportSlice() {
         },
 
         get exportExtras(): string[] {
-            return this.editAddable.map((m) => m.name);
+            const removed = this.exportMeta?.available.removed_candidates ?? [];
+            return Array.from(new Set(removed.map((c) => c.model)));
         },
 
         get exportBody(): ExportRequest {
@@ -106,7 +107,7 @@ export function exportSlice() {
         get exportCandidateRows(): PickRow[] {
             const meta = this.exportMeta;
             const include = this.exportInclude;
-            return meta && include ? candidateRows(meta.available, include, this.exportExtras) : [];
+            return meta && include ? candidateRows(meta.available, include) : [];
         },
 
         get exportQuestionRows(): PickRow[] {

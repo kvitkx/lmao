@@ -1140,6 +1140,35 @@ class Store:
             rows = self._conn.execute("SELECT DISTINCT candidate_id FROM answers")
             return {row[0] for row in rows} | self._candidate_ids
 
+    def removed_candidates(self) -> list[dict]:
+        """Candidates that answered in this run but were later removed from its
+        definition, using their latest recorded call for provider and model."""
+        with self._lock:
+            active = set(self._candidate_ids)
+            rows = self._conn.execute(
+                """
+                SELECT a.candidate_id, c.provider_id, c.model
+                FROM answers a
+                JOIN calls c ON c.id = a.call_id
+                ORDER BY a.seq DESC
+                """
+            ).fetchall()
+        seen: set[str] = set()
+        removed = []
+        for candidate_id, provider, model in rows:
+            if candidate_id in active or candidate_id in seen:
+                continue
+            seen.add(candidate_id)
+            removed.append(
+                {
+                    "id": candidate_id,
+                    "label": model,
+                    "provider": provider,
+                    "model": model,
+                }
+            )
+        return sorted(removed, key=lambda item: item["id"])
+
     def _reopen(self) -> None:
         """A finished run, or one that died while running, can be resumed."""
         self._conn.execute(
