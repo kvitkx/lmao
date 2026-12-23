@@ -188,7 +188,7 @@ The setup panel closes. Elapsed time and step count are in the topbar.
 
 ### 5.3 Results
 
-**Header.** Run name (`text-heading`); on the right `resume` (unfinished runs) and `print`. Four tabs, `overview`, `answers`, `edit` and `export`, with an anchor navigation of the open tab on their right. A run that did not finish shows a note and the label `recommended so far`.
+**Header.** Run name (`text-heading`); on the right `resume` (unfinished runs). Four tabs, `overview`, `answers`, `edit` and `export`, with an anchor navigation of the open tab on their right. A run that did not finish shows a note and the label `recommended so far`.
 
 **Overview**
 - **01 summary**: the verdict (`recommended` or `no recommendation`, short model name, the rule in words) beside four key figures of the recommended model (mean score, pass rate, speed in c/s, median time); a muted `notes` row (the judge is also a candidate, questions without a reference, low confidence, why the run failed, candidates of an api that have no c/s, the warnings of the servers); `judge summary`, the judge text as Markdown, collapsed by default, with full model names replaced by short ones.
@@ -280,7 +280,7 @@ Durations come from event timestamps, so parallel calls are not added up. A dupl
 
 ## 9. Export and print
 
-The export tab (5.3) downloads `jsonl`, `csv`, `md` and `sqlite` through `POST /api/results/<id>/export`; `GET …/export?format=…` exports everything, and `POST …/export/preview` describes a selection (`core/export.py`). `print` calls `window.print()`. A `jsonl` export is a project file with result records, which the import skips. `sqlite` is always the whole run file. No export holds a key. CSV cells that look like formulas are defused and Markdown exports fence model output. The export tab and the print control are hidden when printing.
+The export tab (5.3) downloads `jsonl`, `csv`, `md` and `sqlite` through `POST /api/results/<id>/export`; `GET …/export?format=…` exports everything, and `POST …/export/preview` describes a selection (`core/export.py`). A `jsonl` export is a project file with result records, which the import skips. `sqlite` is always the whole run file. No export holds a key. CSV cells that look like formulas are defused and Markdown exports fence model output. The export tab is hidden when printing.
 
 `@media print` (plain CSS, unlayered, so it wins over utilities) gives the tokens a light variant (`bg #ffffff`, `surface #f5f5f6`, `line #c9c9cf`, `fg #000000`, `fg-muted #55555a`, `link #0b5cad`, `warn #8a5a00`), the only place colours differ. It sets `print-color-adjust: exact` (otherwise bars and surfaces disappear), hides the header, panels and tabs, and lets the body flow across pages. Only the active tab and view are printed, so switch first. Closed `<details>` and answers that were not opened print closed, and a wide matrix is clipped at the page edge.
 
