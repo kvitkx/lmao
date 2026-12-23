@@ -283,8 +283,9 @@ test("the parameters of a run open from the setup panel", async ({ page }) => {
     await mockApi(page);
     await page.goto("/");
 
-    await expect(page.getByText("defaults", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "edit", exact: true }).click();
+    const candidates = page.locator('#setup-params [data-param-scope="candidate"]');
+    await expect(candidates.getByText("defaults", { exact: true })).toBeVisible();
+    await candidates.getByRole("button", { name: "edit", exact: true }).click();
     await expect(page.getByLabel("max output tokens")).toBeVisible();
 });
 
@@ -343,7 +344,12 @@ test("llama.cpp takes its context window from the server, so its field is disabl
     await mockApi(page, { providers: [llamacpp] });
     await page.goto("/");
 
-    await page.locator("#setup-params").getByRole("button", { name: "edit", exact: true }).click();
+    for (const scope of ["candidate", "judge"]) {
+        await page
+            .locator(`#setup-params [data-param-scope="${scope}"]`)
+            .getByRole("button", { name: "edit", exact: true })
+            .click();
+    }
 
     await expect(page.getByLabel("context length", { exact: true })).toBeDisabled();
     await expect(page.getByLabel("judge context length")).toBeDisabled();

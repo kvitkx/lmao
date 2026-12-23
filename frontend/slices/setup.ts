@@ -3,7 +3,7 @@
 
 import { type FormCase, type PayloadCase, payloadCase } from "../cases.ts";
 import { pad2, shortName, shortNames } from "../names.ts";
-import { paramsFromForm, type ParamsPayload } from "../params.ts";
+import { paramsFromForm, readParams, type ParamsPayload } from "../params.ts";
 import {
     formCase,
     type ImportedProject,
@@ -523,7 +523,9 @@ export function setupSlice() {
                     }
                 }
                 this.paramValues = next;
-                if (this.paramsResult.changed) this.paramsOpen = true;
+                for (const group of this.paramGroups) {
+                    if (this.paramGroupChanged(group)) this.paramGroupOpen[group.scope] = true;
+                }
                 merged.push("parameters");
             }
             this.projectNotice = plan.notes.join(" · ");
@@ -558,7 +560,11 @@ export function setupSlice() {
             }
             const bad = this.paramsResult.error;
             if (bad) {
-                this.paramsOpen = true;
+                for (const group of this.paramGroups) {
+                    if (readParams([group], this.paramValues, this.launchOnlyIds).error) {
+                        this.paramGroupOpen[group.scope] = true;
+                    }
+                }
                 return { section: "params", text: bad };
             }
             return null;

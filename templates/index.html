@@ -134,51 +134,55 @@
 
             </div>
         </div>
-        {# 05 parameters: one field per run-level entry of the settings registry #}
-        <div class="flex flex-col gap-8">
+        {# 05 parameters: one collapsible card per scope, matching 04 test cases #}
+        <div class="flex flex-col gap-12">
             {{ ui.setup_label("05 parameters", "params") }}
-            <div id="setup-params" x-show="!setupFolds.params" class="flex flex-col gap-8">
+            <div id="setup-params" x-show="!setupFolds.params" class="flex flex-col gap-12">
+                <template x-for="g in paramGroups" :key="g.scope">
+                    <div :data-param-scope="g.scope">
+                        {# collapsed #}
+                        <template x-if="!paramGroupOpen[g.scope]">
+                            <div class="border border-line px-15 py-12 flex items-center gap-15">
+                                <span x-text="g.title"></span>
+                                <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="paramGroupMeta(g)"></span>
+                                <button type="button" @click="paramGroupOpen[g.scope] = true"
+                                        class="text-fg-muted hover:text-fg">edit</button>
+                            </div>
+                        </template>
 
-                <div x-show="!paramsOpen" class="border border-line px-15 py-12 flex items-center gap-15">
-                    <span x-text="paramsResult.changed ? paramsResult.changed + ' changed' : 'defaults'"></span>
-                    <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="paramsMeta"></span>
-                    <button type="button" @click="paramsOpen = true"
-                            class="text-fg-muted hover:text-fg">edit</button>
-                </div>
-
-                <div x-show="paramsOpen" x-cloak class="border border-line p-15 flex flex-col gap-15">
-                    <div class="flex justify-between items-center">
-                        <span>parameters</span>
-                        <span class="flex items-center gap-15">
-                            <button type="button" x-show="paramsResult.changed" @click="resetParams()"
-                                    class="text-fg-muted hover:text-fg">reset</button>
-                            <button type="button" @click="paramsOpen = false"
-                                    class="text-fg-muted hover:text-fg">collapse</button>
-                        </span>
-                    </div>
-                    <template x-for="g in paramGroups" :key="g.scope">
-                        <div class="flex flex-col gap-12">
-                            <div class="pb-8 border-b border-line text-fg-muted" x-text="g.title"></div>
-                            <template x-for="f in g.fields" :key="f.id">
-                                <div>
-                                    <template x-if="f.type === 'bool'">
-                                        {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name", title_expr="f.description") }}
-                                    </template>
-                                    <template x-if="f.type !== 'bool'">
-                                        <label class="flex flex-col gap-8"
-                                               :title="isLaunchOnly(f) ? 'llama.cpp takes the context window from --ctx-size when it starts' : f.description">
-                                            <span class="text-fg-muted" x-text="f.name"></span>
-                                            <input type="text" inputmode="decimal" x-model="paramValues[f.id]"
-                                                   :disabled="isLaunchOnly(f)"
-                                                   :placeholder="isLaunchOnly(f) ? 'set when the server starts' : f.placeholder"
-                                                   class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none disabled:text-fg-muted disabled:cursor-not-allowed">
-                                        </label>
-                                    </template>
+                        {# expanded #}
+                        <template x-if="paramGroupOpen[g.scope]">
+                            <div class="border border-line p-15 flex flex-col gap-12">
+                                <div class="flex justify-between items-center">
+                                    <span x-text="g.title"></span>
+                                    <span class="flex items-center gap-15">
+                                        <button type="button" x-show="paramGroupChanged(g)" @click="resetParamGroup(g)"
+                                                class="text-fg-muted hover:text-fg">reset</button>
+                                        <button type="button" @click="paramGroupOpen[g.scope] = false"
+                                                class="text-fg-muted hover:text-fg">collapse</button>
+                                    </span>
                                 </div>
-                            </template>
-                        </div>
-                    </template>
-                </div>
+                                <template x-for="f in g.fields" :key="f.id">
+                                    <div>
+                                        <template x-if="f.type === 'bool'">
+                                            {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name", title_expr="f.description", border=False) }}
+                                        </template>
+                                        <template x-if="f.type !== 'bool'">
+                                            <label class="flex flex-col gap-8"
+                                                   :title="isLaunchOnly(f) ? 'llama.cpp takes the context window from --ctx-size when it starts' : f.description">
+                                                <span class="text-fg-muted" x-text="f.name"></span>
+                                                <input type="text" inputmode="decimal" x-model="paramValues[f.id]"
+                                                       :disabled="isLaunchOnly(f)"
+                                                       :placeholder="isLaunchOnly(f) ? 'set when the server starts' : f.placeholder"
+                                                       class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none disabled:text-fg-muted disabled:cursor-not-allowed">
+                                            </label>
+                                        </template>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+                </template>
             </div>
         </div>
     </div>

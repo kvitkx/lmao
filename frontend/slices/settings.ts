@@ -34,7 +34,7 @@ export function settingsSlice() {
 
         paramGroups: [] as ParamGroup[],
         paramValues: {} as ParamValues,
-        paramsOpen: false,
+        paramGroupOpen: {} as Record<string, boolean>,
 
         get limits(): RegistryEntry[] {
             return limitFields(this.serverSettings?.registry ?? []);
@@ -61,8 +61,17 @@ export function settingsSlice() {
             return readParams(this.paramGroups, this.paramValues, this.launchOnlyIds);
         },
 
-        get paramsMeta(): string {
-            return this.paramGroups.map((group) => group.title).join(" · ");
+        paramGroupChanged(group: ParamGroup): number {
+            return readParams([group], this.paramValues, this.launchOnlyIds).changed;
+        },
+
+        paramGroupMeta(group: ParamGroup): string {
+            const changed = this.paramGroupChanged(group);
+            return changed ? `${changed} changed` : "defaults";
+        },
+
+        resetParamGroup(group: ParamGroup): void {
+            this.paramValues = { ...this.paramValues, ...emptyValues([group]) };
         },
 
         async loadSettings(): Promise<void> {
