@@ -487,10 +487,173 @@ def test_a_selection_the_run_cannot_answer_is_refused(store, selection):
         build_export(store, "jsonl", selection)
 
 
-@pytest.mark.parametrize("fmt", ["jsonl", "csv", "md", "sqlite"])
+@pytest.mark.parametrize("fmt", ["jsonl", "csv", "md", "sqlite", "pdf"])
 def test_no_export_holds_a_key(make_run, services, remote, fmt):
     store = make_run(RUN, judge_provider="remote", status="completed")
 
     content = build_export(store, fmt, Selection()).content
 
     assert b"sk-secret" not in content
+
+
+# --- PDF --------------------------------------------------------------------
+
+
+def test_pdf_export_is_valid_binary_and_preview_is_manifest(store):
+    export = build_export(store, "pdf", Selection())
+    preview = preview_export(store, "pdf", Selection())
+
+    assert export.content.startswith(b"%PDF-")
+    assert len(export.content) > 1000
+    assert preview["format"] == "pdf"
+    assert preview["truncated"] is False
+    assert preview["tables"] is None
+    assert preview["check"] is None
+    assert "01 summary" in preview["preview"]
+    assert "02 models" in preview["preview"]
+    assert "03 speed vs quality" in preview["preview"]
+    assert "04 details" in preview["preview"]
+    assert "05 hardest questions" in preview["preview"]
+    assert "06 run" in preview["preview"]
+    assert "questions & answers" in preview["preview"]
+
+
+def test_pdf_supports_utf8_cyrillic_and_partial_selections(make_run):
+    run = make_run(RUN, judge="j", models=("m1", "m2"), questions=1, tag="кирилиця")
+    run.add_reference("q1", "Еталонна відповідь українською.", "provided")
+    ans = run.add_answer(
+        "q1",
+        "c1",
+        status="ok",
+        text="Привіт, світе!\n```python\nprint('тест')\n```\n" + "рядок " * 400,
+        done_reason="stop",
+        error=None,
+        truncated=False,
+        call_id=None,
+        input_sha256="x",
+    )
+    run.add_grade(
+        ans,
+        status="ok",
+        category="perfect",
+        score=95,
+        comment="Чудова відповідь із кодом.",
+        error=None,
+        call_id=None,
+    )
+    run.add_analysis(
+        {
+            "models": [
+                {
+                    "model": "m1",
+                    "n": 1,
+                    "mean": 95.0,
+                    "median": 95.0,
+                    "pass_rate": 1.0,
+                    "median_cps": 150.0,
+                    "median_tps": 50.0,
+                    "median_time_sec": 0.6,
+                    "avg_chars": 200,
+                    "score_per_gb": 40.0,
+                    "tokens_per_pass": 100,
+                    "size_bytes": 2_200_000_000,
+                    "memory_bytes": 2_500_000_000,
+                    "vram_bytes": 2_000_000_000,
+                },
+                {
+                    "model": "m2",
+                    "n": 1,
+                    "mean": 72.0,
+                    "median": 72.0,
+                    "pass_rate": 1.0,
+                    "median_cps": 220.0,
+                    "median_tps": 70.0,
+                    "median_time_sec": 0.3,
+                    "avg_chars": 150,
+                    "score_per_gb": 50.0,
+                    "tokens_per_pass": 80,
+                    "size_bytes": 1_500_000_000,
+                    "memory_bytes": 1_600_000_000,
+                    "vram_bytes": 1_600_000_000,
+                },
+            ],
+            "recommendation": {
+                "model": "m1",
+                "rule": "fastest_above_threshold",
+                "confidence": "low",
+            },
+            "text": "Підсумок судді українською.",
+        }
+    )
+    run.set_status("completed")
+
+    full_pdf = build_export(run, "pdf", Selection()).content
+    assert full_pdf.startswith(b"%PDF-")
+    assert full_pdf.count(b"/Type /Page") >= 3  # multi-page long answer
+
+    summary_only = build_export(
+        run,
+        "pdf",
+        Selection(
+            judge=False,
+            criteria=False,
+            references=False,
+            scoring=False,
+            execution=False,
+            run_meta=False,
+            timings=False,
+            answers=False,
+            grades=False,
+            summary=True,
+            judge_summary=False,
+        ),
+    ).content
+    assert summary_only.startswith(b"%PDF-")
+
+    empty_pdf = build_export(
+        run,
+        "pdf",
+        Selection(
+            judge=False,
+            criteria=False,
+            references=False,
+            scoring=False,
+            execution=False,
+            run_meta=False,
+            timings=False,
+            answers=False,
+            grades=False,
+            summary=False,
+            judge_summary=False,
+            candidates=(),
+            questions=(),
+            parameters=(),
+        ),
+    ).content
+    assert empty_pdf.startswith(b"%PDF-")
+
+
+def test_pdf_dark_theme_and_invalid_theme():
+    from core.pdf import render_pdf
+
+    dark = render_pdf([], Selection(), "Dark Report", theme="dark")
+    assert dark.startswith(b"%PDF-")
+    with pytest.raises(ValueError, match="Unknown PDF theme"):
+        render_pdf([], Selection(), "Bad Theme", theme="neon")  # type: ignore[arg-type]
+
+
+def test_report_preset_builds_compact_pdf_without_raw_answers(store):
+    preset = PRESETS["report"]
+    selection = parse_selection(preset["include"])
+
+    export = build_export(store, preset["format"], selection)
+    preview = preview_export(store, preset["format"], selection)
+
+    assert preset["format"] == "pdf"
+    assert export.content.startswith(b"%PDF-")
+    assert "01 summary" in preview["preview"]
+    assert "02 models" in preview["preview"]
+    assert "04 details" in preview["preview"]
+    assert "05 hardest questions" in preview["preview"]
+    assert "06 run" in preview["preview"]
+    assert "questions & answers" not in preview["preview"]

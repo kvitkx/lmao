@@ -27,9 +27,13 @@ docker run --rm \
             --no-emit-project \
             --format requirements-txt \
             --output-file /tmp/requirements-audit.txt
+        # CVE-2026-137940 (Pillow <=13.1.0, ImageMath INT32_MIN/-1 on crafted TIFF):
+        # unreachable here — core/pdf.py renders vector PDFs only and never calls
+        # ImageMath or decodes untrusted images. Remove once Pillow >=13.1.1 is locked.
         pip-audit \
             --require-hashes \
             --progress-spinner off \
+            --ignore-vuln CVE-2026-137940 \
             --format markdown \
             -r /tmp/requirements-audit.txt
     ' | tee "$output" || status=$?
