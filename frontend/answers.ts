@@ -57,6 +57,47 @@ export function nextScoreSort(current: ScoreSort, key: number | null): ScoreSort
     return { key, dir: key === null ? "asc" : "desc" };
 }
 
+// --- horizontal column windowing --------------------------------------------
+
+export const SCORES_OVERSCAN = 4;
+
+export interface ColumnWindow {
+    start: number; // inclusive, 0-based
+    end: number; // exclusive
+    leftPad: number; // px for skipped columns on the left
+    rightPad: number; // px for skipped columns on the right
+}
+
+// Visible question columns inside a horizontally scrolling matrix (O(1)).
+// Returns a bounded initial slice before ResizeObserver reports a width.
+export function visibleWindow(
+    total: number,
+    colWidth: number,
+    scrollLeft: number,
+    viewportWidth: number,
+    overscan: number = SCORES_OVERSCAN,
+): ColumnWindow {
+    if (total <= 0 || colWidth <= 0) {
+        return { start: 0, end: 0, leftPad: 0, rightPad: 0 };
+    }
+    const width = Math.max(0, viewportWidth);
+    if (width === 0) {
+        const end = Math.min(total, overscan * 2 + 16);
+        return { start: 0, end, leftPad: 0, rightPad: (total - end) * colWidth };
+    }
+    const visibleCount = Math.ceil(width / colWidth);
+    const maxFirst = Math.max(0, total - visibleCount);
+    const first = Math.min(maxFirst, Math.floor(Math.max(0, scrollLeft) / colWidth));
+    const start = Math.max(0, first - overscan);
+    const end = Math.min(total, first + visibleCount + overscan);
+    return {
+        start,
+        end,
+        leftPad: start * colWidth,
+        rightPad: (total - end) * colWidth,
+    };
+}
+
 // --- folds of the answers tab -----------------------------------------------
 
 export const ANSWERS_SHOWN = 4; // answers of an opened model shown before `show all`
