@@ -190,14 +190,18 @@ def test_csv_has_one_row_per_answer(store):
 
 
 def test_csv_columns_follow_the_selection(store):
-    header = _text(store, "csv", answers=False, references=False).splitlines()[0]
+    header = _text(
+        store, "csv", answers=False, timings=False, references=False
+    ).splitlines()[0]
 
     assert header == "question,tag,model,score,category,status,comment,error"
 
 
 def test_csv_without_results_lists_the_summary_or_the_recipe(store):
-    summary = _rows(_text(store, "csv", answers=False, grades=False))
-    recipe = _rows(_text(store, "csv", answers=False, grades=False, summary=False))
+    summary = _rows(_text(store, "csv", answers=False, timings=False, grades=False))
+    recipe = _rows(
+        _text(store, "csv", answers=False, timings=False, grades=False, summary=False)
+    )
 
     assert [r["model"] for r in summary] == ["a", "b"]
     assert {"judge", "candidate", "question"} <= {r["section"] for r in recipe}
@@ -358,6 +362,57 @@ def test_the_preview_is_cut(store, monkeypatch):
 
     assert preview["truncated"] is True
     assert preview["preview"].count("\n") == 1
+
+
+def test_only_parameters_exports_a_standalone_params_record(store):
+    records = _records(
+        store,
+        judge=False,
+        criteria=False,
+        references=False,
+        scoring=False,
+        execution=False,
+        run_meta=False,
+        timings=False,
+        answers=False,
+        grades=False,
+        summary=False,
+        judge_summary=False,
+        candidates=(),
+        questions=(),
+        parameters=("seed",),
+    )
+
+    [params] = _of(records, "params")
+    assert params["seed"] == 42
+
+
+def test_empty_scope_adds_a_note_for_results(store):
+    preview = _preview(store, "csv", candidates=(), questions=(), answers=True)
+
+    assert (
+        "no candidates or questions selected in scope: results are empty."
+        in preview["notes"]
+    )
+
+
+def test_timings_and_judge_summary_are_independent(store):
+    records = _records(
+        store,
+        run_meta=False,
+        answers=False,
+        timings=True,
+        grades=False,
+        summary=False,
+        judge_summary=True,
+    )
+
+    assert _of(records, "run") == []
+    assert "answer" not in _of(records, "answer")[0]
+    assert "tps" in _of(records, "answer")[0]
+    [summary] = _of(records, "summary")
+    assert "models" not in summary
+    assert summary["text"].startswith("## Verdict")
 
 
 def test_the_preview_of_sqlite_counts_rows_and_says_it_is_not_filtered(store):

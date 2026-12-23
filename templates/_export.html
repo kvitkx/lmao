@@ -63,11 +63,19 @@
                      :class="!exportApplies && 'opacity-40'" :inert="!exportApplies">
                 {{ head("02 granular", "exportApplies ? 'tap to include or leave out' : 'sqlite is always the whole run file'") }}
 
-                <div class="pt-15 pb-8 text-fg-muted">setup</div>
-                {{ flag_row("judge", "judge", "'grades the answers'", "exportMeta.available.judge.model") }}
-                {{ flag_row("criteria", "criteria", "'applied to every question'", "'general criteria'", show="exportMeta.available.criteria") }}
+                <div class="flex justify-between items-center gap-15 pt-15 pb-8 text-fg-muted">
+                    <span>scope</span>
+                    <span>filters recipe, metrics and outputs</span>
+                </div>
                 {{ pick_group("candidates", "candidates", "exportCandidateRows", "exportCount(exportCandidateRows)") }}
                 {{ pick_group("questions", "questions", "exportQuestionRows", "exportCount(exportQuestionRows)") }}
+
+                <div class="flex justify-between items-center gap-15 pt-22 pb-8 text-fg-muted">
+                    <span>recipe</span>
+                    <span>what is needed to re-run</span>
+                </div>
+                {{ flag_row("judge", "judge", "'grades the answers'", "exportMeta.available.judge.model") }}
+                {{ flag_row("criteria", "criteria", "'applied to every question'", "'general criteria'", show="exportMeta.available.criteria") }}
                 <div class="flex items-center gap-12 py-12 border-b border-line">
                     <span class="w-12 shrink-0"></span>
                     <span class="w-180 shrink-0 text-fg">references</span>
@@ -79,10 +87,21 @@
                 {{ flag_row("scoring", "scoring", "'verdict thresholds'", "'pass ≥ ' + exportMeta.available.scoring.pass_min_score") }}
                 {{ flag_row("execution", "execution", "'retries of the judge'", "'limits'", show="exportMeta.available.execution") }}
 
-                <div class="pt-22 pb-8 text-fg-muted">results</div>
+                <div class="flex justify-between items-center gap-15 pt-22 pb-8 text-fg-muted">
+                    <span>metrics</span>
+                    <span>exact numbers and run metadata</span>
+                </div>
+                {{ flag_row("run_meta", "run & models", "'status, versions, provider and memory'", "'metadata'") }}
+                {{ flag_row("timings", "timings", "'t/s, c/s, time, tokens and length'", "exportMeta.available.results.answers + ' rows'") }}
+                {{ flag_row("summary", "summary table", "'deterministic stats and recommendation'", "'numbers'") }}
+
+                <div class="flex justify-between items-center gap-15 pt-22 pb-8 text-fg-muted">
+                    <span>outputs</span>
+                    <span>generated text and judge evaluations</span>
+                </div>
                 {{ flag_row("answers", "answers", "'what each candidate wrote'", "exportMeta.available.results.answers + ' answers'") }}
                 {{ flag_row("grades", "grades", "'score, category and comment'", "exportMeta.available.results.grades + ' grades'") }}
-                {{ flag_row("summary", "summary", "'recommendation and the judge text'", "'verdict'") }}
+                {{ flag_row("judge_summary", "judge summary", "'written verdict text from the judge'", "'text'") }}
             </section>
 
             {# 03 format #}

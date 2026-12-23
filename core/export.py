@@ -51,7 +51,14 @@ PARAMETERS = tuple(param_specs())
 PRESETS = {
     "run_file": {
         "format": "jsonl",
-        "include": {"answers": False, "grades": False, "summary": False},
+        "include": {
+            "run_meta": False,
+            "timings": False,
+            "answers": False,
+            "grades": False,
+            "summary": False,
+            "judge_summary": False,
+        },
     },
     "full": {"format": "sqlite", "include": {}},
     "results": {
@@ -76,7 +83,7 @@ _BACKTICK_RUN_RE = re.compile(r"`+")
 _MISSING = "–"
 
 _TIMINGS = ("tps", "cps", "time_sec", "tokens", "chars")
-_ANSWER_FIELDS = ("answer", "truncated", "done_reason", "error", *_TIMINGS)
+_ANSWER_TEXT_FIELDS = ("answer", "truncated", "done_reason", "error")
 _GRADE_FIELDS = ("category", "score", "comment", "judge_provider", "judge_model")
 
 _TABLE_HEAD = (
@@ -120,9 +127,12 @@ class Selection:
     references: bool = True
     scoring: bool = True
     execution: bool = True
+    run_meta: bool = True
+    timings: bool = True
     answers: bool = True
     grades: bool = True
     summary: bool = True
+    judge_summary: bool = True
     candidates: tuple[str, ...] | None = None
     questions: tuple[str, ...] | None = None
     parameters: tuple[str, ...] | None = None
@@ -229,13 +239,31 @@ def _recipe_records(
         ),
         execution=project.execution if selection.execution else Execution(),
     )
+    # If parameters were selected but judge/candidates are excluded (or only
+    # set them locally), keep a standalone params record with resolved values.
+    params_extra: dict = {}
+    if selection.parameters is None or selection.parameters:
+        wanted = set(PARAMETERS) if selection.parameters is None else set(selection.parameters)
+        already = set(trimmed.params)
+        if selection.judge:
+            already |= set(trimmed.judge.params)
+        for c in candidates:
+            already |= set(c.params)
+        for row in _parameters(project):
+            if row["name"] in wanted and row["used_by"] and row["name"] not in already:
+                params_extra[row["name"]] = row["value"]
+    if params_extra:
+        trimmed = replace(trimmed, params={**trimmed.params, **params_extra})
+
     # `portable` looks at the providers that are left, so it goes last.
     records = to_records(portable(trimmed))
     skipped = {name for name in ("judge", "scoring") if not getattr(selection, name)}
     return [record for record in records if record["type"] not in skipped]
 
 
-def _summary_record(snapshot: dict, questions: list, candidate_ids: set) -> dict:
+def _summary_record(
+    snapshot: dict, questions: list, candidate_ids: set, selection: Selection
+) -> dict:
     """The stored summary. For a part of the run the numbers are counted again
     and the judge's text, which retells the whole run, is left out."""
     ids = snapshot["candidate_ids"]
@@ -243,33 +271,36 @@ def _summary_record(snapshot: dict, questions: list, candidate_ids: set) -> dict
         snapshot["questions_results"]
     )
     summary = snapshot["summary"]
-    if partial:
-        labels = [
-            label
-            for label, candidate_id in zip(snapshot["candidates"], ids)
-            if candidate_id in candidate_ids
-        ]
-        known = {m["model"]: m for m in summary["models"]}
-        footprints = {
-            label: {
-                name: known.get(label, {}).get(name)
-                for name in ("size_bytes", "memory_bytes", "vram_bytes")
+    record: dict = {"type": "summary", "partial": partial}
+    if selection.summary:
+        if partial:
+            labels = [
+                label
+                for label, candidate_id in zip(snapshot["candidates"], ids)
+                if candidate_id in candidate_ids
+            ]
+            known = {m["model"]: m for m in summary["models"]}
+            footprints = {
+                label: {
+                    name: known.get(label, {}).get(name)
+                    for name in ("size_bytes", "memory_bytes", "vram_bytes")
+                }
+                for label in labels
             }
-            for label in labels
-        }
-        limits = snapshot["thresholds"]
-        stats = summarize_questions(questions, labels, footprints, limits)
-        summary = {
-            "models": stats,
-            "recommendation": recommend(stats, limits),
-            "text": "",
-        }
-    return {
-        "type": "summary",
-        "partial": partial,
-        "thresholds": snapshot["thresholds"],
-        **summary,
-    }
+            limits = snapshot["thresholds"]
+            stats = summarize_questions(questions, labels, footprints, limits)
+            record["thresholds"] = limits
+            record["models"] = stats
+            record["recommendation"] = recommend(stats, limits)
+        else:
+            record["thresholds"] = snapshot["thresholds"]
+            record["models"] = summary["models"]
+            record["recommendation"] = summary["recommendation"]
+    if selection.judge_summary:
+        record["text"] = "" if partial else summary["text"]
+    elif selection.summary:
+        record["text"] = ""
+    return record
 
 
 def _result_records(
@@ -279,7 +310,15 @@ def _result_records(
     candidate_ids: set,
     question_ids: set,
 ) -> list[dict]:
-    if not (selection.answers or selection.grades or selection.summary):
+    has_any = (
+        selection.run_meta
+        or selection.timings
+        or selection.answers
+        or selection.grades
+        or selection.summary
+        or selection.judge_summary
+    )
+    if not has_any:
         return []
     questions = [
         {
@@ -298,22 +337,28 @@ def _result_records(
     }
     status = snapshot["status"]
     run = snapshot["run"]
-    records = [
-        {
-            "type": "run",
-            "task_id": snapshot["task_id"],
-            # A saved run that says "running" belongs to a server that died.
-            "status": RUN_STOPPED if status == RUN_RUNNING else status,
-            "mode": snapshot["mode"],
-            "finished_at": snapshot["finished_at"],
-            **run,
-            "models": [
-                m for m in run["models"] if (m["provider"], m["model"]) in models
-            ],
-        }
-    ]
+    records: list[dict] = []
+    if selection.run_meta:
+        records.append(
+            {
+                "type": "run",
+                "task_id": snapshot["task_id"],
+                # A saved run that says "running" belongs to a server that died.
+                "status": RUN_STOPPED if status == RUN_RUNNING else status,
+                "mode": snapshot["mode"],
+                "finished_at": snapshot["finished_at"],
+                **run,
+                "models": [
+                    m for m in run["models"] if (m["provider"], m["model"]) in models
+                ],
+            }
+        )
 
     answers, grades = [], []
+    answer_fields = (
+        *(_ANSWER_TEXT_FIELDS if selection.answers else ()),
+        *(_TIMINGS if selection.timings else ()),
+    )
     for question in questions:
         for entry in question["results"]:
             slot = {
@@ -322,14 +367,15 @@ def _result_records(
                 "model": entry["model_name"],
             }
             judge_failed = entry["status"] == "judge_error"
-            if selection.answers:
+            if selection.answers or selection.timings:
                 record = {"type": "answer", **slot}
                 record["status"] = entry["status"]
-                record.update({name: entry[name] for name in _ANSWER_FIELDS})
+                record.update({name: entry[name] for name in answer_fields})
                 if judge_failed:
                     # The snapshot reports the failed grade on the answer.
                     record["status"] = "truncated" if entry["truncated"] else "ok"
-                    record["error"] = None
+                    if selection.answers:
+                        record["error"] = None
                 answers.append(record)
             if selection.grades and entry["judge_model"] is not None:
                 record = {"type": "grade", **slot}
@@ -339,8 +385,8 @@ def _result_records(
                 grades.append(record)
 
     records += answers + grades
-    if selection.summary:
-        records.append(_summary_record(snapshot, questions, candidate_ids))
+    if selection.summary or selection.judge_summary:
+        records.append(_summary_record(snapshot, questions, candidate_ids, selection))
     return records
 
 
@@ -398,9 +444,9 @@ def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
         "model",
         *(("score", "category") if selection.grades else ()),
         "status",
-        *(_TIMINGS if selection.answers else ()),
+        *(_TIMINGS if selection.timings else ()),
         *(("comment",) if selection.grades else ()),
-        "error",
+        *((("error",) if (selection.answers or selection.grades) else ())),
         *(("answer",) if selection.answers else ()),
         *(("reference",) if selection.references else ()),
     ]
@@ -418,12 +464,12 @@ def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
 
 
 def _to_csv(records: list[dict], selection: Selection) -> str:
-    """Answer rows; without them the summary rows; without them the recipe."""
+    """Result rows; without them the summary rows; without them the recipe."""
     groups = _group(records)
-    if selection.answers or selection.grades:
+    if selection.answers or selection.grades or selection.timings:
         columns, rows = _result_table(groups, selection)
-    elif selection.summary:
-        models = groups["summary"][0]["models"]
+    elif selection.summary and groups["summary"]:
+        models = groups["summary"][0].get("models", [])
         columns = list(models[0]) if models else ["model"]
         rows = [[m.get(column) for column in columns] for m in models]
     else:
@@ -563,10 +609,13 @@ def _summary_blocks(record: dict) -> list[str]:
     blocks = ["## Summary"]
     if record["partial"]:
         blocks.append("Counted over the exported part of the run only.")
-    blocks.append(_recommendation(record["recommendation"]))
-    if record["text"]:
+    if "recommendation" in record:
+        blocks.append(_recommendation(record["recommendation"]))
+    if record.get("text"):
         blocks.append(_quote(record["text"]))
-    return [*blocks, "## Models", _models_table(record["models"])]
+    if "models" in record:
+        blocks += ["## Models", _models_table(record["models"])]
+    return blocks
 
 
 def _answer_block(slot: dict) -> str:
@@ -752,7 +801,9 @@ def _head(text: str) -> tuple[str, bool]:
     return head, len(head) < len(text.rstrip("\n"))
 
 
-def _notes(fmt: str, selection: Selection) -> list[str]:
+def _notes(
+    fmt: str, selection: Selection, candidate_ids: set, question_ids: set
+) -> list[str]:
     if fmt == "sqlite":
         notes = [
             "the whole run file: it also keeps replaced results, removed "
@@ -761,10 +812,27 @@ def _notes(fmt: str, selection: Selection) -> list[str]:
         if selection != Selection():
             notes.append("the selection does not apply to sqlite.")
         return notes
-    if fmt == "csv" and (selection.answers or selection.grades):
+    notes = []
+    wants_results = (
+        selection.timings
+        or selection.answers
+        or selection.grades
+        or selection.summary
+        or selection.judge_summary
+    )
+    if wants_results:
+        if not candidate_ids and not question_ids:
+            notes.append(
+                "no candidates or questions selected in scope: results are empty."
+            )
+        elif not candidate_ids:
+            notes.append("no candidates selected in scope: results are empty.")
+        elif not question_ids:
+            notes.append("no questions selected in scope: results are empty.")
+    if fmt == "csv" and (selection.answers or selection.grades or selection.timings):
         if selection.summary:
-            return ["csv holds the result rows: the summary is not in it."]
-    return []
+            notes.append("csv holds the result rows: the summary is not in it.")
+    return notes
 
 
 def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
@@ -799,6 +867,7 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
             for kind in ("question", "candidate", "answer", "grade")
         }
 
+    candidate_ids, question_ids = _check_selection(project, selection)
     return {
         "format": fmt,
         "bytes": len(export.content),
@@ -808,7 +877,7 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
         "counts": counts,
         "check": _check_runnable(export.content) if fmt == "jsonl" else None,
         "omitted": [] if fmt == "sqlite" else _omitted(available, project, selection),
-        "notes": _notes(fmt, selection),
+        "notes": _notes(fmt, selection, candidate_ids, question_ids),
         "available": available,
         "presets": PRESETS,
     }

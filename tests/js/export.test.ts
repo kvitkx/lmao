@@ -26,7 +26,17 @@ const available: lib.Available = {
 };
 
 const presets: Record<lib.PresetKey, lib.PresetSpec> = {
-    run_file: { format: "jsonl", include: { answers: false, grades: false, summary: false } },
+    run_file: {
+        format: "jsonl",
+        include: {
+            run_meta: false,
+            timings: false,
+            answers: false,
+            grades: false,
+            summary: false,
+            judge_summary: false,
+        },
+    },
     full: { format: "sqlite", include: {} },
     results: {
         format: "csv",
@@ -55,7 +65,10 @@ test("a preset changes the switches and the parameters, nothing else", () => {
     const run = lib.applyPreset(presets.run_file, available);
     const results = lib.applyPreset(presets.results, available);
 
-    assert.deepEqual([run.judge, run.answers, run.grades, run.summary], [true, false, false, false]);
+    assert.deepEqual(
+        [run.judge, run.run_meta, run.timings, run.answers, run.grades, run.summary, run.judge_summary],
+        [true, false, false, false, false, false, false],
+    );
     assert.deepEqual(run.parameters, ["temperature", "seed"]);
     assert.deepEqual([results.judge, results.scoring, results.answers], [false, false, true]);
     assert.deepEqual(results.parameters, []);

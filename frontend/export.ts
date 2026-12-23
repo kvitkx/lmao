@@ -10,9 +10,12 @@ export type Flag =
     | "references"
     | "scoring"
     | "execution"
+    | "run_meta"
+    | "timings"
     | "answers"
     | "grades"
-    | "summary";
+    | "summary"
+    | "judge_summary";
 export type ListKey = "candidates" | "questions" | "parameters" | "extraModels";
 
 const FLAGS: Flag[] = [
@@ -21,9 +24,12 @@ const FLAGS: Flag[] = [
     "references",
     "scoring",
     "execution",
+    "run_meta",
+    "timings",
     "answers",
     "grades",
     "summary",
+    "judge_summary",
 ];
 const LISTS: ListKey[] = ["candidates", "questions", "parameters", "extraModels"];
 
@@ -131,9 +137,12 @@ export function allIncluded(available: Available): Include {
         references: true,
         scoring: true,
         execution: true,
+        run_meta: true,
+        timings: true,
         answers: true,
         grades: true,
         summary: true,
+        judge_summary: true,
         candidates: available.candidates.map((c) => c.id),
         questions: available.questions.map((q) => q.id),
         parameters: setParameters(available),
@@ -266,9 +275,12 @@ export function requestBody(
             references: include.references,
             scoring: include.scoring,
             execution: include.execution,
+            run_meta: include.run_meta,
+            timings: include.timings,
             answers: include.answers,
             grades: include.grades,
             summary: include.summary,
+            judge_summary: include.judge_summary,
             candidates: only(
                 include.candidates,
                 available.candidates.map((c) => c.id),
