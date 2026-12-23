@@ -260,7 +260,7 @@ def _parse(raw: dict) -> ProviderRecord | None:
     try:
         url = locate(raw.get("base_url"), SOURCE_USER).url
         label = _label(raw.get("label"), provider_id)
-    except fields.InvalidField, InvalidProvider:
+    except (fields.InvalidField, InvalidProvider):
         return None
     try:
         prices = _prices(raw.get("price_in"), raw.get("price_out"))

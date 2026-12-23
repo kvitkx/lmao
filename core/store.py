@@ -26,10 +26,12 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Self
 
 from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
 from .edits import GRADE_MODES, REGRADE_ALL
@@ -309,9 +311,38 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+_uuid7_lock = threading.Lock()
+_uuid7_last_ms = -1
+_uuid7_last_seq = 0
+
+
 def _new_id() -> str:
     """A time-ordered id that stays unique when runs from several machines merge."""
-    return str(uuid.uuid7())
+    if hasattr(uuid, "uuid7"):
+        return str(uuid.uuid7())
+    # Strictly monotonic RFC 9562 UUIDv7 fallback for Python 3.12-3.13:
+    # latest_* SQL views compare `x.id > r.id` across rows created in the same ms.
+    global _uuid7_last_ms, _uuid7_last_seq
+    with _uuid7_lock:
+        timestamp_ms = time.time_ns() // 1_000_000
+        if timestamp_ms <= _uuid7_last_ms:
+            timestamp_ms = _uuid7_last_ms
+            seq = _uuid7_last_seq + 1
+            if seq > 0x0FFF:
+                timestamp_ms += 1
+                seq = 0
+        else:
+            seq = int.from_bytes(os.urandom(2), "big") & 0x07FF
+        _uuid7_last_ms = timestamp_ms
+        _uuid7_last_seq = seq
+    rand = os.urandom(8)
+    raw = bytearray(16)
+    raw[0:6] = timestamp_ms.to_bytes(6, "big")
+    raw[6] = 0x70 | (seq >> 8)
+    raw[7] = seq & 0xFF
+    raw[8] = (rand[0] & 0x3F) | 0x80
+    raw[9:16] = rand[1:8]
+    return str(uuid.UUID(bytes=bytes(raw)))
 
 
 def total_steps(project: Project) -> int:
@@ -401,7 +432,7 @@ class CallRecord:
         params: dict | None = None,
         runtime_version: str | None = None,
         concurrency: int | None = None,
-    ) -> CallRecord:
+    ) -> Self:
         """Builds the record from the result of `Provider.generate`."""
         common = {
             "attempt": attempt,
@@ -473,7 +504,7 @@ class Store:
         lmao_version: str | None = None,
         exposures: Mapping[str, str] | None = None,
         durable: bool = True,
-    ) -> Store:
+    ) -> Self:
         """Starts a run: one database that holds the project and no results yet.
 
         Args:
@@ -571,7 +602,7 @@ class Store:
         return cls(path, project, connection)
 
     @classmethod
-    def open(cls, path: str, *, readonly: bool = False, durable: bool = True) -> Store:
+    def open(cls, path: str, *, readonly: bool = False, durable: bool = True) -> Self:
         """Opens the run of a file.
 
         Args:
