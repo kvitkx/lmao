@@ -3,6 +3,7 @@
 // each other. A member defined by two slices is a type error here and a throw in mix().
 
 import type { EditsSlice } from "./edits.ts";
+import type { ExportSlice } from "./export.ts";
 import type { ProvidersSlice } from "./providers.ts";
 import type { RemoteSlice } from "./remote.ts";
 import type { ResultsSlice } from "./results.ts";
@@ -19,4 +20,5 @@ export interface Lmao
         RemoteSlice,
         RunSlice,
         ResultsSlice,
-        EditsSlice {}
+        EditsSlice,
+        ExportSlice {}

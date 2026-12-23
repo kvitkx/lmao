@@ -3,6 +3,7 @@
 
 import { registerMd } from "./directives.ts";
 import { editsSlice } from "./slices/edits.ts";
+import { exportSlice } from "./slices/export.ts";
 import { providersSlice } from "./slices/providers.ts";
 import { remoteSlice } from "./slices/remote.ts";
 import { resultsSlice } from "./slices/results.ts";
@@ -24,6 +25,7 @@ document.addEventListener("alpine:init", () => {
             runSlice(),
             resultsSlice(),
             editsSlice(),
+            exportSlice(),
         ),
     );
 });

@@ -30,6 +30,18 @@ export function mix(...parts: object[]): Lmao {
     return page as Lmao;
 }
 
+// Saves data as a file through a temporary link.
+export function download(data: BlobPart, name: string, type: string): void {
+    const url = URL.createObjectURL(new Blob([data], { type }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export interface JsonReply {
     ok: boolean;
     status: number;

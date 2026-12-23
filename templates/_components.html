@@ -405,3 +405,36 @@
     </span>
 </button>
 {%- endmacro %}
+
+{# chip (export tab): a toggle, filled while `on` (an Alpine expression), or, without
+   `on`, an action such as `all` / `none`. `text` is static, `text_expr` and
+   `title_expr` are Alpine expressions. #}
+{% macro chip(text="", text_expr="", click="", on="", title_expr="") -%}
+<button type="button" @click="{{ click }}"{% if on %} :aria-pressed="{{ on }}"{% endif %}{% if title_expr %} :title="{{ title_expr }}"{% endif %}
+        class="shrink-0 border px-12 py-4 max-w-320 truncate"
+        {%- if on %} :class="{{ on }} ? 'bg-fg text-surface border-fg' : 'border-line text-fg-muted hover:text-fg'"
+        {%- else %} :class="'border-line text-fg hover:border-fg-muted'"{% endif %}
+        {%- if text_expr %} x-text="{{ text_expr }}"{% endif %}>{{ text }}</button>
+{%- endmacro %}
+
+{# export-item (export tab): one checkbox row of a list. `row` is a PickRow
+   (frontend/export.ts) in scope, `toggle` the action. The hairline under it
+   starts under the label, not at the checkbox. #}
+{% macro export_item(toggle) -%}
+<div>
+    <label class="group relative flex items-center gap-12 h-41 pl-26 cursor-pointer text-fg-muted has-checked:text-fg">
+        <input type="checkbox" :checked="r.checked" @change="{{ toggle }}" class="sr-only top-0 left-0">
+        <span aria-hidden="true"
+              class="size-14 shrink-0 flex items-center justify-center border border-fg-muted group-has-checked:bg-fg group-has-checked:border-fg group-has-focus-visible:outline-1 group-has-focus-visible:outline-offset-2 group-has-focus-visible:outline-fg">
+            <svg class="hidden group-has-checked:block text-bg" width="10" height="10" viewBox="0 0 10 10"
+                 fill="none" stroke="currentColor">
+                <path d="M1.5 5.5l2.5 2.5 4.5-5.5"/>
+            </svg>
+        </span>
+        <span class="w-90 shrink-0 truncate font-mono text-fg" x-text="r.id"></span>
+        <span class="w-180 shrink-0 truncate" x-text="r.tag" :title="r.tag"></span>
+        <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="r.text" :title="r.text"></span>
+    </label>
+    <div class="ml-54 h-px bg-line"></div>
+</div>
+{%- endmacro %}

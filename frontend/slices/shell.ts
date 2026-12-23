@@ -21,6 +21,7 @@ export function shellSlice() {
             // The choices follow what is connected: providers first, then their models.
             Alpine.effect(() => this.syncChoices());
             Alpine.effect(() => this.syncEdit());
+            this.watchExport();
             this.watchEstimate();
             // The tab shows the state of the run: its title and its icon.
             let icon = "";

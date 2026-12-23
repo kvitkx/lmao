@@ -303,7 +303,23 @@ def test_a_complete_recipe_is_runnable_and_leaves_nothing_out(store):
         "answers": 4,
         "grades": 3,
     }
-    assert preview["available"]["references"] == {"provided": 0, "generated": 1}
+    available = preview["available"]
+    assert available["references"] == {"provided": 0, "generated": 1}
+    assert available["results"] == {"answers": 4, "grades": 3}
+    assert available["scoring"]["pass_min_score"] == 70
+    assert [p["name"] for p in available["parameters"]] == [
+        "max_output_tokens",
+        "context_length",
+        "temperature",
+        "top_p",
+        "top_k",
+        "seed",
+        "think",
+    ]
+    seed = next(p for p in available["parameters"] if p["name"] == "seed")
+    assert (seed["value"], seed["used_by"]) == (42, ["judge"])
+    top_p = next(p for p in available["parameters"] if p["name"] == "top_p")
+    assert (top_p["value"], top_p["used_by"]) == (None, [])
 
 
 @pytest.mark.parametrize(

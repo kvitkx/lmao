@@ -31,6 +31,7 @@ from .project import (
     form_of,
     parse_project,
     portable,
+    resolved_params,
     to_records,
 )
 from .scoring import BYTES_PER_GB, recommend, summarize_questions
@@ -665,12 +666,28 @@ def build_export(store: Store, fmt: str, selection: Selection) -> Export:
 # --- the preview ------------------------------------------------------------
 
 
+def _parameters(project: Project) -> list[dict]:
+    """Every generation parameter with the value the run used (None: the model's
+    own default) and who used it."""
+    judge = resolved_params(project, project.judge)
+    candidates = [resolved_params(project, c) for c in project.candidates]
+    rows = []
+    for name in PARAMETERS:
+        used_by = []
+        if name in judge:
+            used_by.append("judge")
+        if any(name in c for c in candidates):
+            used_by.append("candidates")
+        value = judge.get(name, next((c[name] for c in candidates if name in c), None))
+        rows.append({"name": name, "value": value, "used_by": used_by})
+    return rows
+
+
 def _available(project: Project, snapshot: dict) -> dict:
     """What a run has to offer: the choices of a selection."""
-    sources = [q["reference"]["source"] for q in snapshot["questions_results"]]
-    set_parameters = set(project.params) | set(project.judge.params)
-    for candidate in project.candidates:
-        set_parameters |= set(candidate.params)
+    questions = snapshot["questions_results"]
+    sources = [q["reference"]["source"] for q in questions]
+    entries = [entry for q in questions for entry in q["results"]]
     return {
         "judge": {"provider": project.judge.provider, "model": project.judge.model},
         "candidates": [
@@ -682,7 +699,12 @@ def _available(project: Project, snapshot: dict) -> dict:
             "provided": sources.count("provided"),
             "generated": sources.count("generated"),
         },
-        "parameters": [name for name in PARAMETERS if name in set_parameters],
+        "parameters": _parameters(project),
+        "scoring": project.scoring.as_dict(),
+        "results": {
+            "answers": len(entries),
+            "grades": sum(e["judge_model"] is not None for e in entries),
+        },
         "criteria": bool(project.criteria),
         "execution": project.execution != Execution(),
     }
@@ -701,7 +723,10 @@ def _omitted(available: dict, project: Project, selection: Selection) -> list[st
         "questions": fewer(selection.questions, [q.id for q in project.questions]),
         "criteria": available["criteria"] and not selection.criteria,
         "references": any(references.values()) and not selection.references,
-        "parameters": fewer(selection.parameters, available["parameters"]),
+        "parameters": fewer(
+            selection.parameters,
+            [p["name"] for p in available["parameters"] if p["used_by"]],
+        ),
         "scoring": project.scoring != Scoring.default() and not selection.scoring,
         "execution": available["execution"] and not selection.execution,
     }

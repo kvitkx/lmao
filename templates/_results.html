@@ -43,11 +43,6 @@
                 <div class="shrink-0 flex items-center gap-15 text-fg-muted print:hidden">
                     <button type="button" x-show="resumable" x-cloak @click="resumeRun(activeRunId)"
                             class="text-fg hover:text-fg-muted">resume</button>
-                    <span>export</span>
-                    {%- for fmt in ("jsonl", "csv", "md", "sqlite") %}
-                    <a :href="'/api/results/' + encodeURIComponent(activeRunId) + '/export?format={{ fmt }}'"
-                       download class="hover:text-fg">{{ fmt }}</a>
-                    {%- endfor %}
                     <button type="button" @click="window.print()" class="hover:text-fg">print</button>
                 </div>
             </div>
@@ -56,7 +51,7 @@
 
             {# tabs and the section nav of the open tab #}
             <div class="flex justify-between items-center gap-22">
-                {{ ui.tabs("resultsTab", [("overview", "overview"), ("answers", "answers"), ("edit", "edit")], "results tab") }}
+                {{ ui.tabs("resultsTab", [("overview", "overview"), ("answers", "answers"), ("edit", "edit"), ("export", "export")], "results tab") }}
                 <div x-show="resultsTab === 'overview'">
                     {{ ui.section_nav([("summary", "summary"), ("models", "models"), ("chart", "speed vs quality"), ("details", "details"), ("questions", "questions"), ("run", "run")]) }}
                 </div>
@@ -65,6 +60,9 @@
                 </div>
                 <div x-show="resultsTab === 'edit'" x-cloak>
                     {{ ui.section_nav([("judge", "judge"), ("candidates", "candidates")]) }}
+                </div>
+                <div x-show="resultsTab === 'export'" x-cloak>
+                    {{ ui.section_nav([("presets", "presets"), ("granular", "granular"), ("format", "format"), ("preview", "preview"), ("export", "export")]) }}
                 </div>
             </div>
 
@@ -515,6 +513,9 @@
 
                 {# ============ edit ============ #}
                 {% include "_edit.html" %}
+
+                {# ============ export ============ #}
+                {% include "_export.html" %}
 
                 {# ============ answers ============ #}
                 <div x-show="resultsTab === 'answers'" x-cloak class="flex flex-col gap-33">

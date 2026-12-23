@@ -65,11 +65,12 @@ def test_index_html_tags_are_balanced(client):
     assert parser.stack == []
 
 
-def test_index_html_has_export_links_and_print_button(client):
+def test_index_html_has_the_export_tab_and_print_button(client):
     html = client.get("/").get_data(as_text=True)
 
-    for fmt in ("jsonl", "csv", "md", "sqlite"):
-        assert f"/export?format={fmt}" in html
+    assert "tab-resultsTab-export" in html
+    for name in ("presets", "granular", "format", "preview", "export"):
+        assert f'id="sec-{name}"' in html
     assert "window.print()" in html
 
 
