@@ -16,5 +16,5 @@ def lmao_version() -> str | None:
     try:
         with open(PYPROJECT, "rb") as f:
             return tomllib.load(f)["project"]["version"]
-    except OSError, ValueError, KeyError:
+    except (OSError, ValueError, KeyError):
         return None

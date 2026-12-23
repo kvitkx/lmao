@@ -26,6 +26,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
+from typing import Self
 
 from .fields import InvalidField, normalize_url
 from .kinds import PROVIDER_KINDS
@@ -135,7 +136,7 @@ class Scoring:
     min_questions: int
 
     @classmethod
-    def default(cls) -> Scoring:
+    def default(cls) -> Self:
         return cls(**thresholds())
 
     def as_dict(self) -> dict:

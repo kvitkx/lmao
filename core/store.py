@@ -26,10 +26,12 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Self
 
 from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
 from .edits import GRADE_MODES, REGRADE_ALL
@@ -311,7 +313,18 @@ def _now() -> str:
 
 def _new_id() -> str:
     """A time-ordered id that stays unique when runs from several machines merge."""
-    return str(uuid.uuid7())
+    if hasattr(uuid, "uuid7"):
+        return str(uuid.uuid7())
+    # RFC 9562 UUIDv7 fallback for Python 3.12-3.13 (uuid.uuid7 arrived in 3.14).
+    timestamp_ms = time.time_ns() // 1_000_000
+    rand = os.urandom(10)
+    raw = bytearray(16)
+    raw[0:6] = timestamp_ms.to_bytes(6, "big")
+    raw[6] = (rand[0] & 0x0F) | 0x70
+    raw[7] = rand[1]
+    raw[8] = (rand[2] & 0x3F) | 0x80
+    raw[9:16] = rand[3:10]
+    return str(uuid.UUID(bytes=bytes(raw)))
 
 
 def total_steps(project: Project) -> int:
@@ -401,7 +414,7 @@ class CallRecord:
         params: dict | None = None,
         runtime_version: str | None = None,
         concurrency: int | None = None,
-    ) -> CallRecord:
+    ) -> Self:
         """Builds the record from the result of `Provider.generate`."""
         common = {
             "attempt": attempt,
@@ -473,7 +486,7 @@ class Store:
         lmao_version: str | None = None,
         exposures: Mapping[str, str] | None = None,
         durable: bool = True,
-    ) -> Store:
+    ) -> Self:
         """Starts a run: one database that holds the project and no results yet.
 
         Args:
@@ -571,7 +584,7 @@ class Store:
         return cls(path, project, connection)
 
     @classmethod
-    def open(cls, path: str, *, readonly: bool = False, durable: bool = True) -> Store:
+    def open(cls, path: str, *, readonly: bool = False, durable: bool = True) -> Self:
         """Opens the run of a file.
 
         Args:

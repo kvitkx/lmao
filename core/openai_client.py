@@ -43,7 +43,7 @@ def _error_message(response) -> str:
     """The message of an error reply: the API's own text, or the raw body."""
     try:
         message = response.json()["error"]["message"]
-    except ValueError, KeyError, TypeError:
+    except (ValueError, KeyError, TypeError):
         message = response.text
     return str(message)[:ERROR_TEXT_LIMIT]
 
@@ -65,7 +65,7 @@ def rejection(response) -> RejectedRequest:
     message = _error_message(response)
     try:
         body = response.json()["error"]
-    except ValueError, KeyError, TypeError:
+    except (ValueError, KeyError, TypeError):
         body = None
     status = response.status_code
     response.close()
