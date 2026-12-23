@@ -1,32 +1,46 @@
 #!/usr/bin/env bash
-# Copy the verified image to the release tags
-# and check that every tag resolves to the digest that was tested.
-# IMAGE_SOURCE: image@digest to copy (the staging registry).
+# Combine verified per-architecture image digests into a single OCI multi-arch
+# index, publish it to every release tag, and verify all tags share the index digest.
+# IMAGE_SOURCES: newline-separated image@digest references (one per platform).
 # IMAGE_TAGS: newline-separated list from docker/metadata-action.
+# INDEX_DIGEST_FILE (optional): file to write the resulting index digest to.
 set -Eeuo pipefail
 # shellcheck source=../lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
-require_env IMAGE_SOURCE IMAGE_DIGEST IMAGE_TAGS
+require_env IMAGE_SOURCES IMAGE_TAGS
 
-args=()
+sources=()
+while IFS= read -r src; do
+    if [[ -n "$src" ]]; then
+        sources+=("$src")
+    fi
+done <<< "$IMAGE_SOURCES"
+[[ ${#sources[@]} -gt 0 ]] || die "No source images provided."
+
+tag_args=()
+tags=()
 while IFS= read -r tag; do
     if [[ -n "$tag" ]]; then
-        args+=(--tag "$tag")
+        tag_args+=(--tag "$tag")
+        tags+=("$tag")
     fi
 done <<< "$IMAGE_TAGS"
+[[ ${#tags[@]} -gt 0 ]] || die "No release tags provided."
 
-[[ ${#args[@]} -gt 0 ]] || die "No release tags provided."
+docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
 
-# --prefer-index=false: with a single non-index source, create would wrap
-# the manifest in a manifest list and change the digest; this keeps the
-# copy byte-identical so the digest check below holds.
-docker buildx imagetools create --prefer-index=false "${args[@]}" "$IMAGE_SOURCE"
+index_digest="$(docker buildx imagetools inspect "${tags[0]}" | awk '/^Digest:/{print $2; exit}')"
+[[ "$index_digest" =~ ^sha256:[0-9a-f]{64}$ ]] \
+    || die "${tags[0]} resolved to invalid digest '${index_digest:-nothing}'."
 
-while IFS= read -r tag; do
-    [[ -n "$tag" ]] || continue
+for tag in "${tags[@]}"; do
     got="$(docker buildx imagetools inspect "$tag" | awk '/^Digest:/{print $2; exit}')"
-    [[ "$got" == "$IMAGE_DIGEST" ]] \
-        || die "$tag resolves to ${got:-nothing}, expected $IMAGE_DIGEST."
+    [[ "$got" == "$index_digest" ]] \
+        || die "$tag resolves to ${got:-nothing}, expected $index_digest."
     log "$tag -> $got"
-done <<< "$IMAGE_TAGS"
+done
+
+if [[ -n "${INDEX_DIGEST_FILE:-}" ]]; then
+    printf '%s\n' "$index_digest" > "$INDEX_DIGEST_FILE"
+fi
