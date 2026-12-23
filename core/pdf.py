@@ -10,6 +10,7 @@ import math
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -107,6 +108,35 @@ def _fmt(value: Any, digits: int | None = None, suffix: str = "") -> str:
     else:
         text = _one_line(value)
     return f"{text}{suffix}" if text else _MISSING
+
+
+def _fmt_ts(value: Any, *, time_only: bool = False) -> str:
+    if not value:
+        return ""
+    raw = str(value).strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return raw.replace("T", " ")
+    return dt.strftime("%H:%M") if time_only else dt.strftime("%Y-%m-%d %H:%M")
+
+
+def _took_text(started: Any, finished: Any) -> str:
+    if not started or not finished:
+        return ""
+    try:
+        s = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+        f = datetime.fromisoformat(str(finished).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    secs = max(0, int((f - s).total_seconds()))
+    if secs < 60:
+        return f"{secs} s"
+    mins, rem = divmod(secs, 60)
+    if mins < 60:
+        return f"{mins} min" if rem < 15 else f"{mins} min {rem} s"
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs} h {mins} min"
 
 
 def _short_model(name: str, limit: int = 24) -> str:
@@ -339,9 +369,7 @@ def _section_titles(selection: Any, groups: dict[str, list[dict]]) -> list[str]:
         for k in ("judge", "candidate", "params", "scoring", "execution", "criteria")
     ):
         sections.append("setup")
-    if groups["question"] and (
-        selection.answers or selection.grades or selection.references
-    ):
+    if groups["question"] and (selection.answers or selection.references):
         sections.append("questions & answers")
     return sections
 
@@ -433,6 +461,12 @@ def _draw_summary(
 
     n_models = len(ranked)
     pass_rate = rec_stats.get("pass_rate") if rec_stats else None
+    pass_min = (summary_record.get("thresholds") or {}).get("pass_min_score")
+    pass_note = (
+        (f"pass ≥ {pass_min}" if pass_min is not None else "pass ≥ threshold")
+        if rec_stats
+        else ""
+    )
     kpis = [
         (
             "mean score",
@@ -444,7 +478,7 @@ def _draw_summary(
             "pass rate",
             _MISSING if pass_rate is None else f"{round(pass_rate * 100)}",
             "%",
-            "pass ≥ threshold" if rec_stats else "",
+            pass_note,
         ),
         (
             "speed",
@@ -665,7 +699,7 @@ def _draw_speed_vs_quality(
         yy = sy(y_tick)
         pdf.set_xy(_MARGIN, yy - 1.5)
         pdf.cell(pad_l - 1.5, 3.0, str(y_tick), align="R")
-    for frac in (0.0, 0.33, 0.66, 1.0):
+    for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
         xv = max_x * frac
         xx = sx(xv)
         pdf.set_xy(xx - 6.0, y0 + ph + 1.2)
@@ -811,14 +845,17 @@ def _draw_details(
     if not ranked and not slots:
         return
     p = pdf.palette
+    if ranked:
+        panel_h = 8.0 + len(ranked) * 5.0
+        pdf.ensure_space(12.0 + panel_h * 2 + 8.0)
+    else:
+        pdf.ensure_space(44.0)
     pdf.section_head("04 details", "same markers and numbers as above")
 
     col_gap = 6.0
     col_w = (_CONTENT_W - col_gap) / 2.0
 
     if ranked:
-        panel_h = 8.0 + len(ranked) * 5.0
-        pdf.ensure_space(panel_h * 2 + 8.0)
         y1 = pdf.get_y()
         h1 = _draw_hbar_panel(
             pdf,
@@ -948,6 +985,19 @@ def _draw_details(
                         ay + ah - (ey / my) * ah,
                         dash=0.8,
                     )
+            pdf.set_font("Mono", "", 5.6)
+            pdf._ink(p.muted)
+            pdf.set_xy(_MARGIN, ay - 1.4)
+            pdf.cell(7.0, 2.8, f"{round(my)}", align="R")
+            pdf.set_xy(_MARGIN, ay + ah - 1.4)
+            pdf.cell(7.0, 2.8, "0", align="R")
+            pdf.set_xy(ax, ay + ah + 1.0)
+            pdf.cell(16.0, 2.8, "0 t/s", align="L")
+            pdf.set_xy(ax + aw - 18.0, ay + ah + 1.0)
+            pdf.cell(18.0, 2.8, f"{round(mx)} t/s", align="R")
+            pdf.set_font("Sans", "", 5.8)
+            pdf.set_xy(ax + aw - 22.0, ry + 0.1)
+            pdf.cell(22.0, 3.2, "c/s vs t/s", align="R")
             for m, tps, cps in pts:
                 px = ax + (tps / mx) * aw
                 py = ay + ah - (cps / my) * ah
@@ -1122,13 +1172,13 @@ def _draw_hardest_questions(
         pdf.set_font("Sans", "", 7.0)
         pdf._ink(p.fg)
         pdf.set_xy(_MARGIN, ry + 0.5)
-        pdf.cell(48.0, 4.2, _short_model(label, 30))
+        pdf.cell(58.0, 4.2, _short_model(label, 36))
 
         pdf.set_font("Mono", "", 6.8)
-        pdf.set_xy(_MARGIN + 49.0, ry + 0.5)
+        pdf.set_xy(_MARGIN + 59.0, ry + 0.5)
         pdf.cell(10.0, 4.2, f"{round(mean)}")
 
-        tx, tw = _MARGIN + 61.0, 74.0
+        tx, tw = _MARGIN + 71.0, 64.0
         pdf._draw(p.line_strong)
         pdf.set_line_width(0.25)
         x_lo = tx + (max(0.0, min(100.0, lo)) / 100.0) * tw
@@ -1165,28 +1215,62 @@ def _draw_run_meta(pdf: _ReportPDF, groups: dict[str, list[dict]]) -> None:
         return
     p = pdf.palette
     run = groups["run"][0]
-    pdf.ensure_space(16.0)
+    pdf.ensure_space(18.0)
     pdf.section_head("06 run", "how this run was made")
     parts = []
     if run.get("status") and run["status"] != RUN_COMPLETED:
         parts.append(f"status {run['status']}")
-    if run.get("mode"):
-        parts.append(f"mode {run['mode']}")
-    if run.get("finished_at"):
-        parts.append(f"finished {run['finished_at']}")
+    started = run.get("started_at")
+    finished = run.get("finished_at")
+    if started:
+        parts.append(f"started {_fmt_ts(started)}")
+    if finished:
+        parts.append(f"finished {_fmt_ts(finished, time_only=bool(started))}")
+    took = _took_text(started, finished)
+    if took:
+        parts.append(f"took {took}")
+    for prov in run.get("providers") or ():
+        rt = prov.get("runtime") or {}
+        rt_name = rt.get("name") or prov.get("kind") or ""
+        rt_ver = rt.get("version") or ""
+        backend = " ".join(x for x in (rt_name, rt_ver) if x)
+        if backend:
+            parts.append(f"backend {backend}")
     if run.get("lmao_version"):
-        parts.append(f"lmao {run['lmao_version']}")
+        ver = str(run["lmao_version"])
+        parts.append(f"lmao {ver if ver.startswith('v') else 'v' + ver}")
+    mode = run.get("mode")
     for j in groups["judge"]:
-        parts.append(f"judge {j['model']} ({j['provider']})")
+        where = mode or j["provider"]
+        parts.append(f"judge {j['model']} ({where})")
     if groups["candidate"]:
         parts.append(f"{len(groups['candidate'])} candidates")
     if groups["question"]:
         parts.append(f"{len(groups['question'])} questions")
 
-    pdf.set_font("Sans", "", 7.2)
+    pdf.set_font("Sans", "", 7.1)
     pdf._ink(p.muted)
     pdf.set_x(_MARGIN)
-    pdf.multi_cell(_CONTENT_W, 3.8, " · ".join(parts), new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(_CONTENT_W, 3.7, " · ".join(parts), new_x="LMARGIN", new_y="NEXT")
+
+    param_segments = []
+    cand_params = next(
+        (c["params"] for c in groups["candidate"] if c.get("params")), None
+    )
+    if cand_params:
+        param_segments.append(
+            "candidates: " + " · ".join(f"{k} {v}" for k, v in cand_params.items())
+        )
+    judge_params = next((j["params"] for j in groups["judge"] if j.get("params")), None)
+    if judge_params:
+        param_segments.append(
+            "judge: " + " · ".join(f"{k} {v}" for k, v in judge_params.items())
+        )
+    if param_segments:
+        pdf.set_x(_MARGIN)
+        pdf.multi_cell(
+            _CONTENT_W, 3.6, " | ".join(param_segments), new_x="LMARGIN", new_y="NEXT"
+        )
     pdf.ln(3.0)
 
 
@@ -1254,7 +1338,7 @@ def _draw_questions(
 ) -> None:
     if not groups["question"]:
         return
-    if not (selection.answers or selection.grades or selection.references):
+    if not (selection.answers or selection.references):
         return
     answers_by_q: dict[str, list[dict]] = defaultdict(list)
     for (qid, _), slot in slots.items():
@@ -1364,7 +1448,7 @@ def render_pdf(
     meta_parts = [f"judge: {j['model']}" for j in groups["judge"]]
     for run in groups["run"]:
         if run.get("finished_at"):
-            meta_parts.append(str(run["finished_at"]))
+            meta_parts.append(_fmt_ts(run["finished_at"]))
     if meta_parts:
         pdf.set_font("Sans", "", 7.5)
         pdf._ink(palette.muted)

@@ -53,6 +53,16 @@ const presets: Record<lib.PresetKey, lib.PresetSpec> = {
             parameters: [],
         },
     },
+    report: {
+        format: "pdf",
+        include: {
+            criteria: false,
+            references: false,
+            execution: false,
+            answers: false,
+            parameters: [],
+        },
+    },
 };
 
 test("allIncluded keeps every id and the parameters the run set, and no extra model", () => {
@@ -232,4 +242,16 @@ test("pdf is an enabled export format with hints and selection support", () => {
     assert.equal(body.format, "pdf");
     assert.deepEqual(body.include?.candidates, ["c1", "c2"]);
     assert.deepEqual(body.include?.questions, ["q1", "q2"]);
+});
+
+test("report preset selects pdf report sections without raw answers", () => {
+    const report = lib.applyPreset(presets.report, available);
+
+    assert.equal(lib.activePreset(presets, report, available), "report");
+    assert.deepEqual(
+        [report.judge, report.scoring, report.run_meta, report.timings, report.grades, report.summary, report.judge_summary],
+        [true, true, true, true, true, true, true],
+    );
+    assert.deepEqual([report.criteria, report.references, report.execution, report.answers], [false, false, false, false]);
+    assert.deepEqual(report.parameters, []);
 });

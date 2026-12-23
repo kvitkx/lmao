@@ -640,3 +640,20 @@ def test_pdf_dark_theme_and_invalid_theme():
     assert dark.startswith(b"%PDF-")
     with pytest.raises(ValueError, match="Unknown PDF theme"):
         render_pdf([], Selection(), "Bad Theme", theme="neon")  # type: ignore[arg-type]
+
+
+def test_report_preset_builds_compact_pdf_without_raw_answers(store):
+    preset = PRESETS["report"]
+    selection = parse_selection(preset["include"])
+
+    export = build_export(store, preset["format"], selection)
+    preview = preview_export(store, preset["format"], selection)
+
+    assert preset["format"] == "pdf"
+    assert export.content.startswith(b"%PDF-")
+    assert "01 summary" in preview["preview"]
+    assert "02 models" in preview["preview"]
+    assert "04 details" in preview["preview"]
+    assert "05 hardest questions" in preview["preview"]
+    assert "06 run" in preview["preview"]
+    assert "questions & answers" not in preview["preview"]

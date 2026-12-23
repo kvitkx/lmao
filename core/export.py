@@ -76,6 +76,16 @@ PRESETS = {
             "parameters": [],
         },
     },
+    "report": {
+        "format": "pdf",
+        "include": {
+            "criteria": False,
+            "references": False,
+            "execution": False,
+            "answers": False,
+            "parameters": [],
+        },
+    },
 }
 
 PREVIEW_LINES = 40

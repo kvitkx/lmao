@@ -68,7 +68,7 @@ export interface Available {
     execution: boolean;
 }
 
-export type PresetKey = "run_file" | "full" | "results";
+export type PresetKey = "run_file" | "full" | "results" | "report";
 
 export interface PresetSpec {
     format: ExportFormat;
@@ -112,6 +112,7 @@ export const PRESETS: { key: PresetKey; label: string; hint: string }[] = [
     { key: "run_file", label: "run file", hint: "the setup of the run, as jsonl: it can be run again" },
     { key: "full", label: "full", hint: "everything, as the sqlite file of the run" },
     { key: "results", label: "results", hint: "answers, grades and summary, as csv" },
+    { key: "report", label: "report", hint: "visual pdf report: summary, charts, models and run info" },
 ];
 
 export const FORMAT_HINTS: Record<ExportFormat, string> = {
