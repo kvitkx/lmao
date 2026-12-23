@@ -7,8 +7,8 @@
 Benchmark local and API LLMs: a judge model grades answers blind against a reference, measures speed, and recommends the best fit.
 
 [![Release](https://img.shields.io/github/v/release/kvitkx/lmao?style=flat-square&logo=github&logoColor=f6f8f7&labelColor=000000&color=2a292e)](https://github.com/kvitkx/lmao/releases)
-![Python](https://img.shields.io/badge/python-3.15-2a292e?style=flat-square&logo=python&logoColor=f6f8f7&labelColor=000000)
-![License: MIT](https://img.shields.io/github/license/kvitkx/lmao?style=flat-square&logo=opensourceinitiative&logoColor=f6f8f7&labelColor=000000&color=2a292e)
+[![Python](https://img.shields.io/badge/python-3.12%E2%80%933.15-2a292e?style=flat-square&logo=python&logoColor=f6f8f7&labelColor=000000)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/github/license/kvitkx/lmao?style=flat-square&logo=opensourceinitiative&logoColor=f6f8f7&labelColor=000000&color=2a292e)](https://raw.githubusercontent.com/kvitkx/lmao/refs/heads/main/LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/kvitkx/lmao/ci.yml?branch=main&style=flat-square&label=ci&logo=githubactions&logoColor=f6f8f7&labelColor=000000)](.github/workflows/ci.yml)
 [![Security](https://img.shields.io/github/actions/workflow/status/kvitkx/lmao/security.yml?branch=main&style=flat-square&label=security&logo=githubactions&logoColor=f6f8f7&labelColor=000000)](https://github.com/kvitkx/lmao/actions/workflows/security.yml)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json&style=flat-square&logo=ruff&logoColor=f6f8f7&labelColor=000000&color=2a292e)](https://docs.astral.sh/ruff/)
@@ -36,7 +36,7 @@ Select a judge model, candidate models, and your questions. `lmao` runs each can
 
 ## Quick start
 
-You need Docker with Compose v2, GNU Make, and Bash. Install the NVIDIA Container Toolkit only for `GPU=1`.
+Docker with Compose v2, GNU Make, and Bash are required only for the container path. The host run without Docker supports Python 3.12 to 3.15. Install the NVIDIA Container Toolkit only for `GPU=1`.
 Clone the repository and pick one production launch option:
 
 ```bash
@@ -53,7 +53,7 @@ Open **http://localhost:2866**. Stop with `make down`. Run `make help` for all c
 
 - **Host runtime:** connect a runtime on your host in Settings at `http://host.docker.internal:11434` ([Ollama](https://ollama.com/)) or `http://host.docker.internal:8080` ([llama.cpp](https://llama.app/)). On Linux, start Ollama with `OLLAMA_HOST=0.0.0.0`.
 - **Download Ollama models:** run `make pull MODEL=MODEL_NAME`.
-- **Docker image without cloning:** see [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) or pull `ghcr.io/kvitkx/lmao`.
+- **Docker image without cloning:** see [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) or pull `ghcr.io/kvitkx/lmao`. Images support `linux/amd64` and `linux/arm64`.
 - **Development or host `uv` run:** see [CONTRIBUTING](CONTRIBUTING.md).
 - **Data storage:** production stores history, providers, and keys in the `app_data` Docker volume (`/app/data`).
 

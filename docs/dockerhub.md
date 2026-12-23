@@ -21,6 +21,7 @@ Open **http://localhost:5000**. Stop with `docker stop lmao`.
 - **Host runtime:** connect a runtime on your host in Settings at `http://host.docker.internal:11434` (Ollama) or `http://host.docker.internal:8080` (llama.cpp). On Linux, start Ollama with `OLLAMA_HOST=0.0.0.0`.
 - `--add-host` is required on Linux (Docker Desktop on macOS and Windows resolves `host.docker.internal` automatically).
 - Run history, providers, and keys live in the `lmao_data` volume (`/app/data`).
+- The image supports `linux/amd64` and `linux/arm64`.
 
 ## Docker Compose
 
@@ -65,7 +66,7 @@ See [Releases](https://github.com/kvitkx/lmao/releases). The same image digest i
 
 ## Verify the image
 
-Every release is built once in GitHub Actions, scanned with Trivy, and attested:
+GitHub Actions builds each release for `linux/amd64` and `linux/arm64`. Trivy scans the image. GitHub attests the build. The publish step combines both platforms into one multi-arch index:
 
 ```bash
 gh attestation verify oci://docker.io/kvitkx/lmao:latest --repo kvitkx/lmao

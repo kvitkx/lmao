@@ -82,7 +82,7 @@ check-workflows: check-parity # Lint GitHub workflows (parity, actionlint, zizmo
 
 check-code: check-python check-playwright lint-shell lint-python audit audit-npm typecheck-js test-py test-js # Check Python and Playwright versions, lint, audit, type-check the front end, run Python and JS tests.
 
-check-python: # Dockerfile and requires-python agree on Python version.
+check-python: # The Dockerfile Python version must satisfy requires-python.
 	scripts/ci/check-python.sh
 
 check-playwright: # package.json and the Dockerfile use the same Playwright version.

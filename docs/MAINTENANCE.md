@@ -32,7 +32,8 @@ A failed run of `security.yml` (daily, 01:34 UTC), `release.yml`, or `auto-bump.
 | `scan-published` (*waiting*) | Wait for an upstream base image rebuild. Fails only after `BASE_MAX_AGE_DAYS` (30). |
 | `zizmor` | Fix the workflow using the Code scanning alert. |
 | `ci` (release) | Fix the broken `main` branch. |
-| `publish` (release) | Check why the image failed to build, verify, or push. |
+| `build-test` (release) | Check why the platform build or verification failed. |
+| `publish` (release) | Check why the multi-arch index failed to assemble or push. |
 | `github-release` (release) | Tagging failed after push; check release logs. |
 | `bump` (auto-bump) | Renew `MAINTENANCE_TOKEN` in Actions and Dependabot secrets. Test with `dry-run`. |
 
@@ -40,7 +41,7 @@ For forks, run `make PUBLISHED_IMAGE=<image> scan-published`.
 
 ## Releases
 
-Every push to `main` builds and verifies the image, but publishes only when `pyproject.toml` has an untagged version. Dependabot merges do not publish.
+Every push to `main` checks `pyproject.toml` for an untagged version. The workflow builds and verifies the image only when it publishes a release. Each platform (`linux/amd64` and `linux/arm64`) builds and tests on its own runner. Dependabot merges do not publish.
 
 `auto-bump.yml` runs Mondays at 05:46 UTC and opens a patch release PR (`make bump PART=patch`) when every commit since the newest tag is `fix`, `ci`, `docs`, `chore(deps)`, or `chore(ci)`. Any `feat`, `!`, `refactor`, `test`, `perf`, or other `chore` requires a manual release.
 
