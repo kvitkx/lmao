@@ -5,7 +5,7 @@
 Requires Docker with Compose v2, GNU Make, and Bash. Host Node is not needed. Run `make help` to see all commands.
 
 - Docker dev mode with hot reload: run `make up ENV=dev` and open **http://localhost:5000**. Add `RUNTIME=ollama` or `RUNTIME=llamacpp MODELS_DIR=/path/to/gguf` to start a runtime beside the app.
-- Host run without Docker: install [uv](https://docs.astral.sh/uv/) and run `make run` (Python 3.15). This builds front-end assets in Docker when missing (`make -B css` forces a rebuild). Connect a provider in Settings or set `OLLAMA_BASE_URL` / `LLAMACPP_BASE_URL`.
+- Host run without Docker: install [uv](https://docs.astral.sh/uv/) and run `make run` (Python 3.12 to 3.15). This builds front-end assets in Docker when missing (`make -B css` forces a rebuild). Connect a provider in Settings or set `OLLAMA_BASE_URL` / `LLAMACPP_BASE_URL`.
 
 ## Checks
 
@@ -37,7 +37,7 @@ Run `make bump PART=patch|minor|major` from a clean `main` that matches `origin/
 ## Repository rules
 
 - Keep coverage at or above `fail_under` in `pyproject.toml`.
-- Update the `Dockerfile` `FROM python:` tag and `requires-python` together (`make check-python`).
+- The `Dockerfile` `FROM python:` tag must fall within the `requires-python` range. `make check-python` checks this rule.
 - Update `@playwright/test` in `package.json` and the `dom-test` tag in `Dockerfile` together (`make check-playwright`).
 - Keep `compose.`-prefixed filenames for Compose overlays so Dependabot tracks image digests (`scripts/compose-files.sh`). Pin images by digest and bind only the app port on `127.0.0.1`.
 - Never edit `uv.lock` or `package-lock.json` by hand. Regenerate `package-lock.json` in Docker:
