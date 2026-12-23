@@ -144,8 +144,6 @@
                             <pre class="font-mono text-caption font-light whitespace-pre overflow-auto max-h-320 text-fg-muted"
                                  x-text="exportFull ?? exportPreview.preview"></pre>
                         </template>
-                        <div x-show="exportApplies && exportPreview.truncated && exportFull === null" class="text-fg-muted">… more · show all</div>
-                        <div x-show="exportFullCut && exportFull !== null" class="text-fg-muted">showing the start of the file: export it to get the rest.</div>
                         <template x-if="exportPreview.tables">
                             <div class="flex flex-col">
                                 <template x-for="t in exportTables" :key="t.name">
