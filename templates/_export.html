@@ -114,8 +114,6 @@
                                 :class="exportFormat === f ? 'bg-fg text-bg border-fg' : 'border-fg-muted text-fg hover:border-fg'"
                                 x-text="f"></button>
                     </template>
-                    <button type="button" disabled aria-disabled="true"
-                            class="px-12 py-4 border border-line text-fg-muted cursor-not-allowed">pdf · soon</button>
                 </div>
             </section>
 
@@ -134,7 +132,7 @@
                                         class="enabled:hover:text-fg disabled:cursor-not-allowed">show all</button>
                                 <button type="button" x-show="exportFull !== null" @click="exportFull = null"
                                         class="hover:text-fg">show less</button>
-                                <button type="button" x-show="canCopy && exportApplies" :disabled="exportBusy"
+                                <button type="button" x-show="canCopy && exportApplies && exportFormat !== 'pdf'" :disabled="exportBusy"
                                         @click="copyExport()"
                                         class="enabled:hover:text-fg disabled:cursor-not-allowed"
                                         x-text="exportCopied ? 'copied' : 'copy'"></button>

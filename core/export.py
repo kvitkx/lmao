@@ -1,4 +1,4 @@
-"""Export of a saved run: a selection of its data as JSONL, CSV, Markdown or SQLite.
+"""Export of a saved run: a selection of its data as JSONL, CSV, Markdown, SQLite or PDF.
 
 No HTTP and no network: a caller gives a `Store` and a `Selection`. The text
 formats render one list of records, so they cannot disagree about what was
@@ -21,6 +21,7 @@ from dataclasses import dataclass, fields, replace
 
 from .checkpoint import RUN_COMPLETED, RUN_RUNNING, RUN_STOPPED
 from .edits import with_candidates
+from .pdf import pdf_manifest, render_pdf
 from .project import (
     MAX_PROJECT_BYTES,
     MAX_PROJECT_CHARS,
@@ -46,6 +47,7 @@ FORMATS = {
     "csv": "text/csv",
     "md": "text/markdown",
     "sqlite": "application/vnd.sqlite3",
+    "pdf": "application/pdf",
 }
 PARAMETERS = tuple(param_specs())
 
@@ -700,12 +702,15 @@ def _render(store: Store, snapshot: dict, fmt: str, selection: Selection) -> Exp
         project, references, selection, title, candidate_ids, question_ids
     ) + _result_records(project, snapshot, selection, candidate_ids, question_ids)
 
+    report_title = title or snapshot["task_id"]
+    if fmt == "pdf":
+        return Export(render_pdf(records, selection, report_title), records)
     if fmt == "jsonl":
         text = _to_jsonl(records)
     elif fmt == "csv":
         text = _to_csv(records, selection)
     else:
-        text = _to_markdown(records, selection, title or snapshot["task_id"])
+        text = _to_markdown(records, selection, report_title)
     return Export(text.encode("utf-8"), records)
 
 
@@ -878,6 +883,16 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
         counts = {
             "questions": len(project.questions),
             "candidates": len(project.candidates),
+        }
+    elif fmt == "pdf":
+        report_title = store.status()["title"] or project.title or snapshot["task_id"]
+        head = pdf_manifest(export.records, selection, report_title)
+        truncated = False
+        tables = None
+        groups = _group(export.records)
+        counts = {
+            f"{kind}s": len(groups[kind])
+            for kind in ("question", "candidate", "answer", "grade")
         }
     else:
         head, truncated = _head(export.content.decode("utf-8"))

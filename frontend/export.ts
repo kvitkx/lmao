@@ -1,7 +1,7 @@
 // The export tab: what is included, the format, the request and the preview.
 // Pure; tested in tests/js/export.test.ts. The files are built by core/export.py.
 
-export const FORMATS = ["jsonl", "csv", "md", "sqlite"] as const;
+export const FORMATS = ["jsonl", "csv", "md", "sqlite", "pdf"] as const;
 export type ExportFormat = (typeof FORMATS)[number];
 
 export type Flag =
@@ -119,6 +119,7 @@ export const FORMAT_HINTS: Record<ExportFormat, string> = {
     csv: "one row per answer; without answers, the summary or the setup",
     md: "a report to read: the setup, the summary and every answer",
     sqlite: "the whole run file, as the app keeps it",
+    pdf: "a printable vector report: summary, charts, models and selected details",
 };
 
 export const PREVIEW_HINTS: Record<ExportFormat, string> = {
@@ -126,6 +127,7 @@ export const PREVIEW_HINTS: Record<ExportFormat, string> = {
     csv: "the first rows of the file",
     md: "the first lines of the file",
     sqlite: "the tables of the run file",
+    pdf: "the sections of the PDF report",
 };
 
 // How many characters `show all` puts on the page.

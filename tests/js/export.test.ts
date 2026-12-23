@@ -222,3 +222,14 @@ test("verdictOf: runnable and complete, runnable with parts left out, too large,
     );
     assert.equal(lib.verdictOf(preview({ check: null })), null);
 });
+
+test("pdf is an enabled export format with hints and selection support", () => {
+    assert.ok(lib.FORMATS.includes("pdf"));
+    assert.ok(lib.FORMAT_HINTS.pdf.length > 0);
+    assert.ok(lib.PREVIEW_HINTS.pdf.length > 0);
+
+    const body = lib.requestBody("pdf", lib.allIncluded(available), available, []);
+    assert.equal(body.format, "pdf");
+    assert.deepEqual(body.include?.candidates, ["c1", "c2"]);
+    assert.deepEqual(body.include?.questions, ["q1", "q2"]);
+});
