@@ -27,16 +27,18 @@ export type ProviderIssue = "bound" | "conflict" | "missing";
 // Reply of POST /api/project/import: the setup form, in the shape of the
 // /api/evaluate payload, and how the providers of the file stand.
 export interface ImportedProject {
-    judge_provider: string;
-    judge: string;
-    candidate_provider: string;
-    candidates: string[];
-    base_rationale: string;
-    test_cases: ImportedCase[];
-    candidate_params: Record<string, ParamValue>;
-    judge_params: Record<string, ParamValue>;
-    scoring: Record<string, ParamValue>;
-    execution: Record<string, ParamValue>;
+    judge_provider?: string;
+    judge?: string;
+    candidate_provider?: string;
+    candidates?: string[];
+    base_rationale?: string;
+    test_cases?: ImportedCase[];
+    candidate_params?: Record<string, ParamValue>;
+    judge_params?: Record<string, ParamValue>;
+    scoring?: Record<string, ParamValue>;
+    execution?: Record<string, ParamValue>;
+    present?: string[];
+    complete?: boolean;
     provider_issues: Record<string, ProviderIssue>;
     notes: string[];
 }
@@ -80,33 +82,38 @@ export function planImport(
     let judgeProvider: string | null = null;
     let judge: string | null = null;
     const judgeId = project.judge_provider;
-    if (usable(judgeId)) {
-        judgeProvider = judgeId;
-        const list = lists[judgeId];
-        const host = byId.get(judgeId) as Provider;
-        if (namesByHand(host) || list === undefined || list.some((m) => m.name === project.judge)) {
-            judge = project.judge;
+    if (judgeId !== undefined && project.judge !== undefined) {
+        if (usable(judgeId)) {
+            judgeProvider = judgeId;
+            const list = lists[judgeId];
+            const host = byId.get(judgeId) as Provider;
+            if (namesByHand(host) || list === undefined || list.some((m) => m.name === project.judge)) {
+                judge = project.judge;
+            } else {
+                notes.push(`judge ${project.judge} is not installed`);
+            }
         } else {
-            notes.push(`judge ${project.judge} is not installed`);
+            notes.push(unusable(judgeId, project.provider_issues[judgeId]));
         }
-    } else {
-        notes.push(unusable(judgeId, project.provider_issues[judgeId]));
     }
 
     let candidateProvider: string | null = null;
     let selected: string[] = [];
     const candidateId = project.candidate_provider;
-    if (usable(candidateId)) {
-        candidateProvider = candidateId;
-        const list = lists[candidateId];
-        selected =
-            list === undefined
-                ? [...project.candidates]
-                : project.candidates.filter((name) => list.some((m) => m.name === name));
-        const missing = project.candidates.filter((name) => !selected.includes(name));
-        if (missing.length) notes.push(`not installed: ${missing.join(", ")}`);
-    } else if (candidateId !== judgeId) {
-        notes.push(unusable(candidateId, project.provider_issues[candidateId]));
+    const candidates = project.candidates ?? [];
+    if (candidateId !== undefined && candidates.length > 0) {
+        if (usable(candidateId)) {
+            candidateProvider = candidateId;
+            const list = lists[candidateId];
+            selected =
+                list === undefined
+                    ? [...candidates]
+                    : candidates.filter((name) => list.some((m) => m.name === name));
+            const missing = candidates.filter((name) => !selected.includes(name));
+            if (missing.length) notes.push(`not installed: ${missing.join(", ")}`);
+        } else if (candidateId !== judgeId) {
+            notes.push(unusable(candidateId, project.provider_issues[candidateId]));
+        }
     }
 
     return { judgeProvider, judge, candidateProvider, selected, notes };

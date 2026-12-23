@@ -365,10 +365,13 @@ def test_a_complete_recipe_is_runnable_and_leaves_nothing_out(store):
         ({"questions": ()}, "the file has no question record."),
     ],
 )
-def test_a_recipe_without_a_required_part_is_not_runnable(store, include, reason):
+def test_a_recipe_without_a_required_part_is_not_runnable_but_importable(
+    store, include, reason
+):
     preview = _preview(store, **include)
 
     assert preview["check"]["runnable"] is False
+    assert preview["check"]["importable"] is True
     assert preview["check"]["reason"] == reason
 
 

@@ -30,6 +30,8 @@ from .project import (
     Scoring,
     form_of,
     parse_project,
+    parse_project_partial,
+    partial_form_of,
     portable,
     resolved_params,
     to_records,
@@ -790,14 +792,26 @@ def _omitted(available: dict, project: Project, selection: Selection) -> list[st
 
 
 def _check_runnable(content: bytes) -> dict:
-    """Reads the file the way the setup import does: one rule for both."""
+    """Checks both whether the file imports into Setup and whether it is a full
+    runnable project."""
     text = content.decode("utf-8")
     try:
-        # No providers: only whether the file can be read and shown in the form.
-        form_of(parse_project(text), {})
+        partial = parse_project_partial(text)
+        partial_form_of(partial, {})
     except ProjectError as e:
         return {"runnable": False, "importable": False, "reason": e.message}
+    if not partial.has_content:
+        return {
+            "runnable": False,
+            "importable": False,
+            "reason": "the file has no project records.",
+        }
     fits = len(text) <= MAX_PROJECT_CHARS and len(content) <= MAX_PROJECT_BYTES
+    try:
+        form_of(parse_project(text), {})
+    except ProjectError as e:
+        reason = e.message if fits else "the file is too large for the setup import."
+        return {"runnable": False, "importable": fits, "reason": reason}
     reason = None if fits else "the file is too large for the setup import."
     return {"runnable": True, "importable": fits, "reason": reason}
 

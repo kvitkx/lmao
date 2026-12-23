@@ -6,9 +6,9 @@ from core.project import (
     MAX_PROJECT_CHARS,
     ProjectError,
     build_project,
-    form_of,
     has_results,
-    parse_project,
+    parse_project_partial,
+    partial_form_of,
     portable,
     to_text,
 )
@@ -63,7 +63,9 @@ def import_project():
     if len(text) > MAX_PROJECT_CHARS:
         raise ApiError("The project file is too large.")
     try:
-        form = form_of(parse_project(text), known_providers(svc.providers))
+        form = partial_form_of(
+            parse_project_partial(text), known_providers(svc.providers)
+        )
         if has_results(text):
             form["notes"].append("the results in the file are not imported")
     except ProjectError as e:

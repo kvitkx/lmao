@@ -661,6 +661,18 @@ def test_export_preview_describes_the_file(client, make_run):
     assert preview["check"] == {"runnable": True, "importable": True, "reason": None}
 
 
+def test_a_partial_project_file_is_imported(client, local):
+    text = '{"type": "lmao", "format": 1}\n{"type": "params", "seed": 42}\n'
+
+    response = client.post("/api/project/import", json={"text": text})
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["complete"] is False
+    assert body["present"] == ["params"]
+    assert body["candidate_params"]["seed"] == 42
+
+
 def test_an_exported_file_with_results_is_imported_as_a_setup(client, make_run, local):
     task_id = _save_run(make_run)
     text = client.get(f"/api/results/{task_id}/export?format=jsonl").get_data(

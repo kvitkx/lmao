@@ -337,7 +337,14 @@ export function verdictOf(preview: Preview): Verdict | null {
     const check = preview.check;
     if (!check) return null;
     if (!check.runnable) {
-        return { text: "not runnable", ok: false, detail: check.reason ?? "" };
+        if (check.importable) {
+            return {
+                text: "partial config",
+                ok: true,
+                detail: check.reason ? `imports into setup · ${check.reason}` : "imports into setup",
+            };
+        }
+        return { text: "not importable", ok: false, detail: check.reason ?? "" };
     }
     const left = preview.omitted.length
         ? `left out of the setup: ${preview.omitted.join(" · ")}`
