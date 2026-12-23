@@ -4,6 +4,7 @@ import type { ApiResults } from "../../types/results.js";
 import {
     ANSWERS_SHOWN,
     buildScoreRows,
+    type ColumnWindow,
     type Folds,
     hiddenCount,
     initialFolds,
@@ -14,6 +15,7 @@ import {
     type ScoreSort,
     sortScoreRows,
     visible,
+    visibleWindow,
     withRevealed,
 } from "../answers.ts";
 import {
@@ -41,6 +43,7 @@ import { freshRun } from "./run.ts";
 import { errorText, magic, slice } from "./shared.ts";
 
 let openToken = 0; // ignores a late response of a superseded results request
+let scoresObserver: ResizeObserver | null = null;
 
 const SCORES_NAME = 254;
 const SCORES_CELL = 48;
@@ -70,6 +73,7 @@ export function resultsSlice() {
         modelColumns: COLUMNS,
         scores: [] as ScoreRow[],
         scoreSort: { key: null, dir: "asc" } as ScoreSort,
+        scoreWindow: { start: 0, end: 0, leftPad: 0, rightPad: 0 } as ColumnWindow,
 
         // The opened run can be continued: it was stopped or failed.
         get resumable(): boolean {
@@ -146,6 +150,7 @@ export function resultsSlice() {
             this.overview = null;
             this.scores = [];
             this.scoreSort = { key: null, dir: "asc" };
+            this.scoreWindow = { start: 0, end: 0, leftPad: 0, rightPad: 0 };
             this.resultsTab = "overview";
             this.sections = { overview: "summary", answers: "scores", edit: "judge", export: "presets" };
             this.openAnswers = {};
@@ -178,6 +183,7 @@ export function resultsSlice() {
                 this.overview = buildOverview(data as ApiResults);
                 this.scores = buildScoreRows(report.models, this.overview.models);
                 this.report = report;
+                this.scoreWindow = visibleWindow(report.questionHeads.length, SCORES_CELL, 0, 0);
                 this.folds = initialFolds(report.models, report.questionCards);
                 this.results = data as ApiResults;
             } catch (e) {
@@ -224,11 +230,50 @@ export function resultsSlice() {
             return sortScoreRows(this.scores, this.scoreSort.key, this.scoreSort.dir);
         },
 
-        // model | one fixed column per question: the matrix scrolls sideways.
+        get visibleQuestionHeads(): { head: Report["questionHeads"][number]; index: number }[] {
+            const heads = this.report?.questionHeads ?? [];
+            const { start, end } = this.scoreWindow;
+            const items: { head: Report["questionHeads"][number]; index: number }[] = [];
+            for (let i = start; i < end && i < heads.length; i += 1) {
+                items.push({ head: heads[i], index: i });
+            }
+            return items;
+        },
+
+        // model | optional left spacer | visible question columns | optional right spacer.
         get scoresGrid(): string {
-            const count = this.report?.questionHeads.length ?? 0;
-            const cells = count ? ` repeat(${count},${SCORES_CELL}px)` : "";
-            return `grid-template-columns:${SCORES_NAME}px${cells}`;
+            const { start, end, leftPad, rightPad } = this.scoreWindow;
+            const total = this.report?.questionHeads.length ?? 0;
+            const visibleCount = Math.max(0, Math.min(end, total) - start);
+            const parts = [`${SCORES_NAME}px`];
+            if (leftPad > 0) parts.push(`${leftPad}px`);
+            if (visibleCount > 0) parts.push(`repeat(${visibleCount},${SCORES_CELL}px)`);
+            if (rightPad > 0) parts.push(`${rightPad}px`);
+            return `grid-template-columns:${parts.join(" ")}`;
+        },
+
+        updateScoresWindow(el: HTMLElement | null): void {
+            if (!el) return;
+            const total = this.report?.questionHeads.length ?? 0;
+            const viewport = Math.max(0, el.clientWidth - SCORES_NAME);
+            const next = visibleWindow(total, SCORES_CELL, el.scrollLeft, viewport);
+            const cur = this.scoreWindow;
+            if (
+                next.start !== cur.start ||
+                next.end !== cur.end ||
+                next.leftPad !== cur.leftPad ||
+                next.rightPad !== cur.rightPad
+            ) {
+                this.scoreWindow = next;
+            }
+        },
+
+        watchScores(el: HTMLElement): void {
+            scoresObserver?.disconnect();
+            this.updateScoresWindow(el);
+            if (typeof ResizeObserver === "undefined") return;
+            scoresObserver = new ResizeObserver(() => this.updateScoresWindow(el));
+            scoresObserver.observe(el);
         },
 
         sortScores(key: number | null): void {

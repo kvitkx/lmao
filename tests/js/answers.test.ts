@@ -156,3 +156,50 @@ test("withRevealed opens only the view that is shown", () => {
     assert.deepEqual(inQuestions.questions, { q8: true });
     assert.equal(inQuestions.allQuestions, true);
 });
+
+// --- horizontal column windowing --------------------------------------------
+
+test("visibleWindow handles empty and zero-width containers safely", () => {
+    assert.deepEqual(answers.visibleWindow(0, 48, 0, 500, 4), {
+        start: 0,
+        end: 0,
+        leftPad: 0,
+        rightPad: 0,
+    });
+    assert.deepEqual(answers.visibleWindow(100, 48, 0, 0, 4), {
+        start: 0,
+        end: 24,
+        leftPad: 0,
+        rightPad: 76 * 48,
+    });
+});
+
+test("visibleWindow returns the full range with zero pads when everything fits", () => {
+    assert.deepEqual(answers.visibleWindow(6, 48, 0, 600, 4), {
+        start: 0,
+        end: 6,
+        leftPad: 0,
+        rightPad: 0,
+    });
+});
+
+test("visibleWindow slices columns and computes left/right spacers across scroll positions", () => {
+    assert.deepEqual(answers.visibleWindow(100, 48, 0, 480, 2), {
+        start: 0,
+        end: 12,
+        leftPad: 0,
+        rightPad: 88 * 48,
+    });
+    assert.deepEqual(answers.visibleWindow(100, 48, 480, 480, 2), {
+        start: 8,
+        end: 22,
+        leftPad: 8 * 48,
+        rightPad: 78 * 48,
+    });
+    assert.deepEqual(answers.visibleWindow(100, 48, 10_000, 480, 2), {
+        start: 88,
+        end: 100,
+        leftPad: 88 * 48,
+        rightPad: 0,
+    });
+});
