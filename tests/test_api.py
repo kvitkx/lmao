@@ -615,9 +615,10 @@ def _save_run(make_run, task_id="run_x_20260101_000000"):
 @pytest.mark.parametrize(
     "fmt, mimetype",
     [
-        ("json", "application/json"),
+        ("jsonl", "application/x-ndjson"),
         ("csv", "text/csv"),
         ("md", "text/markdown"),
+        ("sqlite", "application/vnd.sqlite3"),
     ],
 )
 def test_export_sends_an_attachment(client, make_run, fmt, mimetype):
@@ -633,47 +634,89 @@ def test_export_sends_an_attachment(client, make_run, fmt, mimetype):
     assert response.headers["X-Content-Type-Options"] == "nosniff"
 
 
-def test_export_json_matches_the_results_endpoint(client, make_run):
+def test_export_takes_a_selection_by_post(client, make_run):
     task_id = _save_run(make_run)
+    body = {
+        "format": "jsonl",
+        "include": {"answers": False, "timings": False, "grades": False},
+    }
 
-    exported = client.get(f"/api/results/{task_id}/export?format=json")
-    results = client.get(f"/api/results/{task_id}")
+    response = client.post(f"/api/results/{task_id}/export", json=body)
 
-    assert exported.get_json() == results.get_json()
+    types = [json.loads(line)["type"] for line in response.data.splitlines()]
+    assert response.status_code == 200
+    assert "question" in types
+    assert not {"answer", "grade"} & set(types)
 
 
-def test_export_csv_has_one_row_per_answer_and_defuses_formulas(client, make_run):
+def test_export_preview_describes_the_file(client, make_run):
     task_id = _save_run(make_run)
+    path = f"/api/results/{task_id}/export"
 
-    body = client.get(f"/api/results/{task_id}/export?format=csv").get_data(
+    preview = client.post(f"{path}/preview", json={"format": "jsonl"}).get_json()
+    download = client.post(path, json={"format": "jsonl"})
+
+    assert preview["filename"] == f"{task_id}.jsonl"
+    assert preview["bytes"] == len(download.data)
+    assert preview["check"] == {"runnable": True, "importable": True, "reason": None}
+
+
+def test_an_exported_file_with_results_is_imported_as_a_setup(client, make_run, local):
+    task_id = _save_run(make_run)
+    text = client.get(f"/api/results/{task_id}/export?format=jsonl").get_data(
         as_text=True
     )
 
-    lines = body.splitlines()
-    assert lines[0] == (
-        "question,tag,model,score,category,status,tps,cps,time_sec,tokens,chars"
-    )
-    assert lines[1] == "q1,'=SUM(1+1),m1,95,perfect,ok,10.0,50.0,1.0,20,1"
-    assert len(lines) == 2
+    response = client.post("/api/project/import", json={"text": text})
+
+    assert response.status_code == 200
+    assert response.get_json()["candidates"] == ["m1"]
+    assert response.get_json()["notes"] == ["the results in the file are not imported"]
 
 
-def test_export_markdown_contains_the_report(client, make_run):
-    task_id = _save_run(make_run)
-
-    body = client.get(f"/api/results/{task_id}/export?format=md").get_data(as_text=True)
-
-    assert body.startswith(f"# {task_id}\n")
-    assert "#### m1" in body
-
-
-@pytest.mark.parametrize("query", ["", "?format=", "?format=xml", "?format=CSV"])
+@pytest.mark.parametrize("query", ["", "?format=", "?format=json", "?format=pdf"])
 def test_export_rejects_a_missing_or_unknown_format(client, make_run, query):
     task_id = _save_run(make_run)
 
     response = client.get(f"/api/results/{task_id}/export{query}")
 
     assert response.status_code == 400
-    assert response.get_json() == {"error": "Unknown format. Use json, csv or md."}
+    assert response.get_json() == {
+        "error": "Unknown format. Use jsonl, csv, md, sqlite."
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [1],
+        {"format": 5},
+        {"format": "csv", "include": []},
+        {"format": "csv", "include": {"secrets": True}},
+        {"format": "csv", "include": {"judge": 1}},
+        {"format": "csv", "include": {"questions": ["q9"]}},
+        {"format": "sqlite", "include": {"candidates": ["c9"]}},
+    ],
+)
+@pytest.mark.parametrize("suffix", ["", "/preview"])
+def test_export_rejects_a_bad_selection(client, make_run, body, suffix):
+    task_id = _save_run(make_run)
+
+    response = client.post(f"/api/results/{task_id}/export{suffix}", json=body)
+
+    assert response.status_code == 400
+    assert response.get_json()["error"]
+
+
+def test_a_run_in_progress_is_not_exported(client, registry, make_run):
+    task_id = _save_run(make_run)
+    registry.add(task_id)
+    path = f"/api/results/{task_id}/export"
+
+    download = client.get(f"{path}?format=sqlite")
+    preview = client.post(f"{path}/preview", json={"format": "csv"})
+
+    assert download.status_code == preview.status_code == 409
 
 
 def test_export_rejects_unsafe_task_id(client):

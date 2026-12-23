@@ -48,8 +48,13 @@ const SCORES_CELL = 48;
 export function resultsSlice() {
     return slice({
         resultsView: "model", // model | question
-        resultsTab: "overview", // overview | answers
-        sections: { overview: "summary", answers: "scores", edit: "judge" } as Record<string, string>, // the section nav, per tab
+        resultsTab: "overview", // overview | answers | edit | export
+        sections: {
+            overview: "summary",
+            answers: "scores",
+            edit: "judge",
+            export: "presets",
+        } as Record<string, string>, // the section nav, per tab
 
         history: [] as HistoryRun[],
         historyLoaded: false,
@@ -142,10 +147,11 @@ export function resultsSlice() {
             this.scores = [];
             this.scoreSort = { key: null, dir: "asc" };
             this.resultsTab = "overview";
-            this.sections = { overview: "summary", answers: "scores", edit: "judge" };
+            this.sections = { overview: "summary", answers: "scores", edit: "judge", export: "presets" };
             this.openAnswers = {};
             this.folds = initialFolds([], []);
             this.resetEdit();
+            this.resetExport();
             this.resultsError = "";
             try {
                 const response = await fetch(`/api/results/${encodeURIComponent(id)}`);

@@ -24,6 +24,7 @@ Pure module apart from the database: no model calls.
 import json
 import os
 import sqlite3
+import tempfile
 import threading
 import uuid
 from collections.abc import Iterator, Mapping
@@ -1139,6 +1140,35 @@ class Store:
             rows = self._conn.execute("SELECT DISTINCT candidate_id FROM answers")
             return {row[0] for row in rows} | self._candidate_ids
 
+    def removed_candidates(self) -> list[dict]:
+        """Candidates that answered in this run but were later removed from its
+        definition, using their latest recorded call for provider and model."""
+        with self._lock:
+            active = set(self._candidate_ids)
+            rows = self._conn.execute(
+                """
+                SELECT a.candidate_id, c.provider_id, c.model
+                FROM answers a
+                JOIN calls c ON c.id = a.call_id
+                ORDER BY a.seq DESC
+                """
+            ).fetchall()
+        seen: set[str] = set()
+        removed = []
+        for candidate_id, provider, model in rows:
+            if candidate_id in active or candidate_id in seen:
+                continue
+            seen.add(candidate_id)
+            removed.append(
+                {
+                    "id": candidate_id,
+                    "label": model,
+                    "provider": provider,
+                    "model": model,
+                }
+            )
+        return sorted(removed, key=lambda item: item["id"])
+
     def _reopen(self) -> None:
         """A finished run, or one that died while running, can be resumed."""
         self._conn.execute(
@@ -1353,6 +1383,34 @@ class Store:
             )
             self._reopen()
         self._use(project)
+
+    # --- the file as a whole -------------------------------------------------
+
+    def dump(self) -> bytes:
+        """A consistent copy of the run as one file, without a WAL beside it."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, f"copy{DB_SUFFIX}")
+            copy = sqlite3.connect(path)
+            try:
+                with self._lock:
+                    self._conn.backup(copy)
+                copy.execute("PRAGMA journal_mode = DELETE")
+            finally:
+                copy.close()
+            with open(path, "rb") as f:
+                return f.read()
+
+    def table_counts(self) -> dict[str, int]:
+        """The number of rows of every table of the run file."""
+        with self._lock:
+            names = self._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            ).fetchall()
+            # The names come from the schema of this module's files.
+            return {
+                name: self._conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
+                for (name,) in names
+            }
 
     # --- everything the UI and the exports show -----------------------------
 

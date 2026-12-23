@@ -1,0 +1,187 @@
+{% import "_components.html" as ui %}
+
+{# A section heading: the caption and a hint that follows the state. #}
+{% macro head(text, hint_expr) -%}
+<div class="flex justify-between items-center gap-15 pb-8 border-b border-line text-fg-muted">
+    <span>{{ text }}</span>
+    <span class="min-w-0 text-right" x-text="{{ hint_expr }}"></span>
+</div>
+{%- endmacro %}
+
+{# A row of one switch: the name, what it is, and a chip that is filled while it is included. #}
+{% macro flag_row(flag, title, text_expr, chip_expr, show="") -%}
+<div{% if show %} x-show="{{ show }}" x-cloak{% endif %} class="flex items-center gap-12 py-12 border-b border-line">
+    <span class="w-12 shrink-0"></span>
+    <span class="w-180 shrink-0 text-fg">{{ title }}</span>
+    <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="{{ text_expr }}"></span>
+    {{ ui.chip(text_expr=chip_expr, click="setFlag('" ~ flag ~ "', !exportInclude." ~ flag ~ ")", on="exportInclude." ~ flag) }}
+</div>
+{%- endmacro %}
+
+{# A list with `all` and `none`: candidates, questions or parameters, folded by `+` / `–`. #}
+{% macro pick_group(kind, title, rows, count_expr) -%}
+<div class="flex flex-col">
+    <div class="flex items-center gap-12 py-12 border-b border-line">
+        <button type="button" @click="toggleExportFold('{{ kind }}')"
+                :aria-expanded="!exportFolds.{{ kind }}"
+                :aria-label="(exportFolds.{{ kind }} ? 'show ' : 'hide ') + '{{ title }}'"
+                class="w-12 shrink-0 text-center text-fg-muted hover:text-fg"
+                x-text="exportFolds.{{ kind }} ? '+' : '–'"></button>
+        <span class="w-180 shrink-0 text-fg">{{ title }}</span>
+        <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="{{ count_expr }}"></span>
+        {{ ui.chip("all", click="setAll('" ~ kind ~ "', true)") }}
+        {{ ui.chip("none", click="setAll('" ~ kind ~ "', false)") }}
+    </div>
+    <div x-show="!exportFolds.{{ kind }}">
+        <template x-for="r in {{ rows }}" :key="(r.extra ? 'x:' : 'i:') + r.value">
+            {{ ui.export_item("toggleRow('" ~ kind ~ "', r)") }}
+        </template>
+    </div>
+</div>
+{%- endmacro %}
+
+<div x-show="resultsTab === 'export'" x-cloak class="flex flex-col gap-33 print:hidden">
+    {{ ui.warn_notice("exportError", "exportError") }}
+    <p x-show="!canEdit" x-cloak class="text-fg-muted">a run in progress cannot be exported.</p>
+    <p x-show="canEdit && !exportInclude && !exportError" x-cloak class="text-fg-muted">loading…</p>
+
+    <template x-if="canEdit && exportInclude && exportMeta">
+        <div class="flex flex-col gap-33">
+
+            {# 01 presets #}
+            <section id="sec-presets" class="flex flex-col gap-15 scroll-mt-33">
+                {{ head("01 presets", "'sets what is included and the format'") }}
+                <div class="flex flex-wrap gap-8">
+                    <template x-for="p in exportPresets" :key="p.key">
+                        {{ ui.chip(text_expr="p.label", click="pickPreset(p.key)", on="exportActive === p.key", title_expr="p.hint") }}
+                    </template>
+                </div>
+            </section>
+
+            {# 02 granular: the sections of the setup and of the results #}
+            <section id="sec-granular" class="flex flex-col scroll-mt-33"
+                     :class="!exportApplies && 'opacity-40'" :inert="!exportApplies">
+                {{ head("02 granular", "exportApplies ? 'tap to include or leave out' : 'sqlite is always the whole run file'") }}
+
+                <div class="flex justify-between items-center gap-15 pt-15 pb-8 text-fg-muted">
+                    <span>scope</span>
+                    <span>filters recipe, metrics and outputs</span>
+                </div>
+                {{ pick_group("candidates", "candidates", "exportCandidateRows", "exportCount(exportCandidateRows)") }}
+                {{ pick_group("questions", "questions", "exportQuestionRows", "exportCount(exportQuestionRows)") }}
+
+                <div class="flex justify-between items-center gap-15 pt-22 pb-8 text-fg-muted">
+                    <span>recipe</span>
+                    <span>what is needed to re-run</span>
+                </div>
+                {{ flag_row("judge", "judge", "'grades the answers'", "exportMeta.available.judge.model") }}
+                {{ flag_row("criteria", "criteria", "'applied to every question'", "'general criteria'", show="exportMeta.available.criteria") }}
+                <div class="flex items-center gap-12 py-12 border-b border-line">
+                    <span class="w-12 shrink-0"></span>
+                    <span class="w-180 shrink-0 text-fg">references</span>
+                    <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="exportReferences"></span>
+                    {{ ui.chip("all", click="setFlag('references', true)") }}
+                    {{ ui.chip("none", click="setFlag('references', false)") }}
+                </div>
+                {{ pick_group("parameters", "parameters", "exportParameterRows", "exportCount(exportParameterRows)") }}
+                {{ flag_row("scoring", "scoring", "'verdict thresholds'", "'pass ≥ ' + exportMeta.available.scoring.pass_min_score") }}
+                {{ flag_row("execution", "execution", "'retries of the judge'", "'limits'", show="exportMeta.available.execution") }}
+
+                <div class="flex justify-between items-center gap-15 pt-22 pb-8 text-fg-muted">
+                    <span>metrics</span>
+                    <span>exact numbers and run metadata</span>
+                </div>
+                {{ flag_row("run_meta", "run & models", "'status, versions, provider and memory'", "'metadata'") }}
+                {{ flag_row("timings", "timings", "'t/s, c/s, time, tokens and length'", "exportMeta.available.results.answers + ' rows'") }}
+                {{ flag_row("summary", "summary table", "'deterministic stats and recommendation'", "'numbers'") }}
+
+                <div class="flex justify-between items-center gap-15 pt-22 pb-8 text-fg-muted">
+                    <span>outputs</span>
+                    <span>generated text and judge evaluations</span>
+                </div>
+                {{ flag_row("answers", "answers", "'what each candidate wrote'", "exportMeta.available.results.answers + ' answers'") }}
+                {{ flag_row("grades", "grades", "'score, category and comment'", "exportMeta.available.results.grades + ' grades'") }}
+                {{ flag_row("judge_summary", "judge summary", "'written verdict text from the judge'", "'text'") }}
+            </section>
+
+            {# 03 format #}
+            <section id="sec-format" class="flex flex-col gap-15 scroll-mt-33">
+                {{ head("03 format", "exportFormatHint") }}
+                <div class="flex flex-wrap items-center gap-8">
+                    <template x-for="f in exportFormats" :key="f">
+                        <button type="button" @click="pickFormat(f)" :aria-pressed="exportFormat === f"
+                                class="px-12 py-4 border"
+                                :class="exportFormat === f ? 'bg-fg text-bg border-fg' : 'border-fg-muted text-fg hover:border-fg'"
+                                x-text="f"></button>
+                    </template>
+                    <button type="button" disabled aria-disabled="true"
+                            class="px-12 py-4 border border-line text-fg-muted cursor-not-allowed">pdf · soon</button>
+                </div>
+            </section>
+
+            {# 04 preview #}
+            <section id="sec-preview" class="flex flex-col gap-15 scroll-mt-33">
+                {{ head("04 preview", "exportPreviewHint") }}
+                <p x-show="!exportPreview && !exportError" x-cloak class="text-fg-muted">loading…</p>
+                <template x-if="exportPreview">
+                    <div class="bg-surface border border-line p-15 flex flex-col gap-12"
+                         :class="exportLoading && 'opacity-60'">
+                        <div class="flex justify-between items-center gap-15 text-fg-muted">
+                            <span class="min-w-0 truncate text-fg" x-text="exportPreview.filename"></span>
+                            <span class="flex items-center gap-15">
+                                <button type="button" x-show="exportApplies && exportPreview.truncated && exportFull === null"
+                                        :disabled="exportBusy" @click="showFullExport()"
+                                        class="enabled:hover:text-fg disabled:cursor-not-allowed">show all</button>
+                                <button type="button" x-show="exportFull !== null" @click="exportFull = null"
+                                        class="hover:text-fg">show less</button>
+                                <button type="button" x-show="canCopy && exportApplies" :disabled="exportBusy"
+                                        @click="copyExport()"
+                                        class="enabled:hover:text-fg disabled:cursor-not-allowed"
+                                        x-text="exportCopied ? 'copied' : 'copy'"></button>
+                            </span>
+                        </div>
+                        <template x-if="exportPreview.preview !== null">
+                            <pre class="font-mono text-caption font-light whitespace-pre overflow-auto max-h-320 text-fg-muted"
+                                 x-text="exportFull ?? exportPreview.preview"></pre>
+                        </template>
+                        <template x-if="exportPreview.tables">
+                            <div class="flex flex-col">
+                                <template x-for="t in exportTables" :key="t.name">
+                                    <div class="flex justify-between gap-15 py-4 font-mono">
+                                        <span class="text-fg" x-text="t.name"></span>
+                                        <span class="text-fg-muted tabular-nums" x-text="t.rows + ' rows'"></span>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+                </template>
+                <template x-for="(n, ni) in (exportPreview?.notes ?? [])" :key="ni">
+                    <div class="text-fg-muted break-words" x-text="n"></div>
+                </template>
+            </section>
+
+            {# 05 export #}
+            <section id="sec-export" class="flex flex-col gap-15 scroll-mt-33">
+                {{ head("05 export", "exportPreview ? exportPreview.filename : ''") }}
+                <div class="flex flex-wrap items-center justify-between gap-22">
+                    <div class="min-w-0 flex flex-col gap-8">
+                        <div class="flex flex-wrap items-center gap-12">
+                            <span x-show="exportVerdict" x-cloak class="px-9 py-3 border"
+                                  :class="exportVerdict?.ok ? 'border-fg-muted text-fg' : 'border-warn text-warn'"
+                                  x-text="exportVerdict?.text"></span>
+                            <span class="text-fg-muted tabular-nums" x-text="exportSummary"></span>
+                            <span class="px-8 border border-line text-fg-muted"
+                                  title="no api key, secret or authorization header is ever in an export">no secrets</span>
+                        </div>
+                        <div x-show="exportVerdict?.detail" x-cloak class="break-words"
+                             :class="exportVerdict?.ok ? 'text-fg-muted' : 'text-warn'"
+                             x-text="exportVerdict?.detail"></div>
+                    </div>
+                    <button type="button" @click="downloadExport()" :disabled="exportBusy || exportLoading || !exportPreview"
+                            class="bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">export</button>
+                </div>
+            </section>
+        </div>
+    </template>
+</div>

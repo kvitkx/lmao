@@ -3,9 +3,11 @@
 from flask import Blueprint, jsonify
 
 from core.project import (
+    MAX_PROJECT_CHARS,
     ProjectError,
     build_project,
     form_of,
+    has_results,
     parse_project,
     portable,
     to_text,
@@ -18,7 +20,6 @@ from .validation import evaluation_payload, json_object
 
 bp = Blueprint("project_file", __name__)
 
-MAX_PROJECT_CHARS = 2_000_000
 FILE_NAME = "lmao-project.jsonl"
 
 
@@ -63,6 +64,8 @@ def import_project():
         raise ApiError("The project file is too large.")
     try:
         form = form_of(parse_project(text), known_providers(svc.providers))
+        if has_results(text):
+            form["notes"].append("the results in the file are not imported")
     except ProjectError as e:
         raise ApiError(str(e)) from e
     return jsonify(form), 200

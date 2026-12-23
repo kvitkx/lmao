@@ -29,7 +29,7 @@ import {
     providerBadges,
 } from "../providers.ts";
 import { hostOf, judgeLatency } from "../remote.ts";
-import { errorText, slice } from "./shared.ts";
+import { download, errorText, slice } from "./shared.ts";
 
 // A case of the setup form: every field is there.
 interface TestCase extends FormCase {
@@ -76,18 +76,6 @@ const newCase = (fields: Partial<TestCase> = {}): TestCase => ({
     open: true,
     ...fields,
 });
-
-// Saves text as a file through a temporary link.
-function download(text: string, name: string): void {
-    const url = URL.createObjectURL(new Blob([text], { type: "application/x-ndjson" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = name;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 export function setupSlice() {
     return slice({
@@ -433,7 +421,7 @@ export function setupSlice() {
                 if (!response.ok) {
                     throw new Error(data.error || `request failed (${response.status})`);
                 }
-                download(String(data.text), data.filename || PROJECT_FILE_NAME);
+                download(String(data.text), data.filename || PROJECT_FILE_NAME, "application/x-ndjson");
             } catch (e) {
                 this.projectError = errorText(e);
             } finally {

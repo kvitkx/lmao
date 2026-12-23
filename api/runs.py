@@ -1,31 +1,28 @@
 """The saved runs: the archive, the results, export, rename and delete."""
 
-import json
 from datetime import datetime
 
 from flask import Blueprint, Response, jsonify, request
 
 from core.checkpoint import RUN_RUNNING, RUN_STOPPED
-from core.export import to_csv, to_markdown
+from core.export import (
+    FORMATS,
+    ExportError,
+    Selection,
+    build_export,
+    parse_selection,
+    preview_export,
+)
+from core.store import Store
 
 from .errors import ApiError
+from .run_store import NOT_FOUND
 from .services import get_services
+from .validation import json_object
 
 bp = Blueprint("runs", __name__)
 
 MAX_TITLE_LENGTH = 80
-
-
-def _to_json(data: dict) -> str:
-    return json.dumps(data, ensure_ascii=False, indent=2)
-
-
-# format -> (renderer, mimetype) for /api/results/<task_id>/export
-_EXPORTS = {
-    "json": (_to_json, "application/json"),
-    "csv": (to_csv, "text/csv"),
-    "md": (to_markdown, "text/markdown"),
-}
 
 
 def _parse_task_id(task_id: str) -> tuple[str, str]:
@@ -104,33 +101,76 @@ def get_results(task_id: str):
     return jsonify(get_services().runs.load(task_id)), 200
 
 
-@bp.get("/api/results/<task_id>/export")
+def _export_request(data: dict) -> tuple[str, Selection]:
+    fmt = data.get("format")
+    if not isinstance(fmt, str) or fmt not in FORMATS:
+        raise ApiError(f"Unknown format. Use {', '.join(FORMATS)}.")
+    try:
+        return fmt, parse_selection(data.get("include"))
+    except ExportError as e:
+        raise ApiError(str(e)) from e
+
+
+def _open_saved(task_id: str) -> Store:
+    """The read-only store of a run that is not in progress."""
+    svc = get_services()
+    svc.runs.file(task_id)
+    if svc.registry.is_running(task_id):
+        raise ApiError("The run is in progress.", 409)
+    store = svc.runs.open(task_id)
+    if store is None:
+        raise ApiError(NOT_FOUND, 404)
+    return store
+
+
+@bp.route("/api/results/<task_id>/export", methods=["GET", "POST"])
 def export_results(task_id: str):
-    """Downloads a saved run as json, csv or Markdown.
+    """Downloads a saved run as jsonl, csv, Markdown or SQLite. No key, ever.
 
-    The format comes from the `format` query parameter (json, csv or md). The
-    json export has the same body as /api/results/<task_id>. The aggregates are
-    the ones saved in the run; nothing is recomputed.
-
-    Args:
-        task_id (str): The unique identifier of the completed task.
+    GET takes `?format=` and exports everything. POST takes
+    {"format", "include"}: see `core.export.Selection` for the keys of
+    `include`; a key that is missing is included. SQLite is always the whole
+    run file.
 
     Returns:
-        Response: The file as an attachment, or a JSON error (400 for an
-            invalid task_id or an unknown format, 404 for a missing run).
+        Response: The file as an attachment, or a JSON error: 400 for a bad id,
+            format or selection, 404 for a missing run, 409 while it runs.
     """
-    fmt = request.args.get("format", "")
-    if fmt not in _EXPORTS:
-        raise ApiError("Unknown format. Use json, csv or md.")
+    data = request.args if request.method == "GET" else json_object()
+    fmt, selection = _export_request(data)
+    store = _open_saved(task_id)
+    try:
+        export = build_export(store, fmt, selection)
+    except ExportError as e:
+        raise ApiError(str(e)) from e
+    finally:
+        store.close()
 
-    data = get_services().runs.load(task_id)
-
-    render, mimetype = _EXPORTS[fmt]
-    response = Response(render(data), mimetype=mimetype)
+    response = Response(export.content, mimetype=FORMATS[fmt])
     # task_id is a valid run id, so it is safe in a header.
     response.headers["Content-Disposition"] = f'attachment; filename="{task_id}.{fmt}"'
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+@bp.post("/api/results/<task_id>/export/preview")
+def preview_results_export(task_id: str):
+    """Describes an export: its first lines, size, counts and whether a jsonl
+    file can be run. Takes the body of the POST export.
+
+    Returns:
+        Response: `core.export.preview_export` plus `filename`; errors as for
+            the export.
+    """
+    fmt, selection = _export_request(json_object())
+    store = _open_saved(task_id)
+    try:
+        preview = preview_export(store, fmt, selection)
+    except ExportError as e:
+        raise ApiError(str(e)) from e
+    finally:
+        store.close()
+    return jsonify({**preview, "filename": f"{task_id}.{fmt}"}), 200
 
 
 @bp.delete("/api/results/<task_id>")
