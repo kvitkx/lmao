@@ -115,3 +115,55 @@ jobs:
       - name: make report-check-image
         if: steps.changes.outputs.skip != 'true'
         run: make report-check-image
+
+  # 3.15 is tested inside Docker by check-code; this matrix checks compatibility
+  # for non-Docker users running older Python releases.
+  test-python-matrix:
+    name: Test Python ${{ matrix.python-version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check changed files
+        id: changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
+          if [[ -n "$files" ]] && ! grep -vqE '^(docs/|.*\.md$)' <<<"$files"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Docs-only PR: skipping Python ${{ matrix.python-version }} tests."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up uv
+        if: steps.changes.outputs.skip != 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Sync dependencies
+        if: steps.changes.outputs.skip != 'true'
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: uv sync --locked --no-install-project --python "$PYTHON_VERSION"
+
+      - name: Run pytest
+        if: steps.changes.outputs.skip != 'true'
+        env:
+          FLASK_DEBUG: "0"
+          OLLAMA_BASE_URL: http://127.0.0.1:11434
+        run: uv run --no-sync pytest -p no:cacheprovider
