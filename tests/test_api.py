@@ -636,7 +636,10 @@ def test_export_sends_an_attachment(client, make_run, fmt, mimetype):
 
 def test_export_takes_a_selection_by_post(client, make_run):
     task_id = _save_run(make_run)
-    body = {"format": "jsonl", "include": {"answers": False, "grades": False}}
+    body = {
+        "format": "jsonl",
+        "include": {"answers": False, "timings": False, "grades": False},
+    }
 
     response = client.post(f"/api/results/{task_id}/export", json=body)
 

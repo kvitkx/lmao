@@ -9,6 +9,7 @@ import sqlite3
 
 import pytest
 
+from core.edits import without_candidate
 from core.export import (
     PRESETS,
     ExportError,
@@ -19,7 +20,6 @@ from core.export import (
     parse_selection,
     preview_export,
 )
-from core.edits import without_candidate
 from core.project import parse_project, resolved_params
 from core.store import CallRecord, Store
 
@@ -289,7 +289,14 @@ def test_markdown_fences_answers_and_quotes_the_judge_text(store):
 
 
 def test_markdown_leaves_out_what_was_not_selected(store):
-    markdown = _text(store, "md", judge=False, references=False, summary=False)
+    markdown = _text(
+        store,
+        "md",
+        judge=False,
+        references=False,
+        summary=False,
+        judge_summary=False,
+    )
 
     assert "judge: j" not in markdown
     assert "Reference answer" not in markdown

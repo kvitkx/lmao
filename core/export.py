@@ -243,7 +243,11 @@ def _recipe_records(
     # set them locally), keep a standalone params record with resolved values.
     params_extra: dict = {}
     if selection.parameters is None or selection.parameters:
-        wanted = set(PARAMETERS) if selection.parameters is None else set(selection.parameters)
+        wanted = (
+            set(PARAMETERS)
+            if selection.parameters is None
+            else set(selection.parameters)
+        )
         already = set(trimmed.params)
         if selection.judge:
             already |= set(trimmed.judge.params)
@@ -446,7 +450,7 @@ def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
         "status",
         *(_TIMINGS if selection.timings else ()),
         *(("comment",) if selection.grades else ()),
-        *((("error",) if (selection.answers or selection.grades) else ())),
+        *(("error",) if (selection.answers or selection.grades) else ()),
         *(("answer",) if selection.answers else ()),
         *(("reference",) if selection.references else ()),
     ]
