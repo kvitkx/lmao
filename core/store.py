@@ -311,19 +311,37 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+_uuid7_lock = threading.Lock()
+_uuid7_last_ms = -1
+_uuid7_last_seq = 0
+
+
 def _new_id() -> str:
     """A time-ordered id that stays unique when runs from several machines merge."""
     if hasattr(uuid, "uuid7"):
         return str(uuid.uuid7())
-    # RFC 9562 UUIDv7 fallback for Python 3.12-3.13 (uuid.uuid7 arrived in 3.14).
-    timestamp_ms = time.time_ns() // 1_000_000
-    rand = os.urandom(10)
+    # Strictly monotonic RFC 9562 UUIDv7 fallback for Python 3.12-3.13:
+    # latest_* SQL views compare `x.id > r.id` across rows created in the same ms.
+    global _uuid7_last_ms, _uuid7_last_seq
+    with _uuid7_lock:
+        timestamp_ms = time.time_ns() // 1_000_000
+        if timestamp_ms <= _uuid7_last_ms:
+            timestamp_ms = _uuid7_last_ms
+            seq = _uuid7_last_seq + 1
+            if seq > 0x0FFF:
+                timestamp_ms += 1
+                seq = 0
+        else:
+            seq = int.from_bytes(os.urandom(2), "big") & 0x07FF
+        _uuid7_last_ms = timestamp_ms
+        _uuid7_last_seq = seq
+    rand = os.urandom(8)
     raw = bytearray(16)
     raw[0:6] = timestamp_ms.to_bytes(6, "big")
-    raw[6] = (rand[0] & 0x0F) | 0x70
-    raw[7] = rand[1]
-    raw[8] = (rand[2] & 0x3F) | 0x80
-    raw[9:16] = rand[3:10]
+    raw[6] = 0x70 | (seq >> 8)
+    raw[7] = seq & 0xFF
+    raw[8] = (rand[0] & 0x3F) | 0x80
+    raw[9:16] = rand[1:8]
     return str(uuid.UUID(bytes=bytes(raw)))
 
 
