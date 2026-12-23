@@ -462,27 +462,73 @@ export function setupSlice() {
         },
 
         async applyProject(project: ImportedProject): Promise<void> {
-            // What the file names is checked against the models of its providers.
-            for (const id of new Set([project.judge_provider, project.candidate_provider])) {
+            const ids = [project.judge_provider, project.candidate_provider].filter(
+                (id): id is string => typeof id === "string",
+            );
+            for (const id of new Set(ids)) {
                 const host = this.providers.find((p) => p.id === id);
                 if (host?.confirmed && this.modelLists[id] === undefined) await this.loadModelsOf(id);
             }
+            const present = new Set(project.present ?? []);
             const plan = planImport(project, this.providers, this.modelLists);
+            const merged: string[] = [];
+
             if (plan.judgeProvider !== null) {
                 this.judgeProviderId = plan.judgeProvider;
                 this.judge = plan.judge ?? "";
+                merged.push("judge");
             }
             if (plan.candidateProvider !== null) {
-                this.candidateProviderId = plan.candidateProvider;
-                this.selected = plan.selected;
+                if (this.candidateProviderId === plan.candidateProvider) {
+                    this.selected = Array.from(new Set([...this.selected, ...plan.selected]));
+                } else {
+                    this.candidateProviderId = plan.candidateProvider;
+                    this.selected = plan.selected;
+                }
+                merged.push("candidates");
             }
-            this.baseRationale = project.base_rationale;
-            this.cases = project.test_cases.map((c) => newCase({ ...formCase(c), open: false }));
-            this.paramValues = paramsFromForm(this.paramGroups, project);
-            if (this.paramsResult.changed) this.paramsOpen = true;
+            if (project.base_rationale !== undefined && (present.size === 0 || present.has("criteria"))) {
+                this.baseRationale = project.base_rationale;
+                merged.push("criteria");
+            }
+            if (project.test_cases && project.test_cases.length > 0) {
+                const incoming = project.test_cases.map((c) => newCase({ ...formCase(c), open: false }));
+                const onlyBlank =
+                    this.cases.length === 1 && !this.cases[0].question.trim() && !this.cases[0].tag.trim();
+                this.cases = onlyBlank ? incoming : [...this.cases, ...incoming];
+                merged.push(`${incoming.length} question${incoming.length === 1 ? "" : "s"}`);
+            }
+            if (
+                present.has("params") ||
+                present.has("judge") ||
+                present.has("candidates") ||
+                present.has("scoring") ||
+                present.has("execution")
+            ) {
+                const patch = paramsFromForm(this.paramGroups, {
+                    candidate_params: project.candidate_params ?? {},
+                    judge_params: project.judge_params ?? {},
+                    scoring: project.scoring ?? {},
+                    execution: project.execution ?? {},
+                });
+                const next = { ...this.paramValues };
+                for (const key of Object.keys(patch)) {
+                    if (
+                        (project.candidate_params && key in project.candidate_params) ||
+                        (project.judge_params && key in project.judge_params) ||
+                        (project.scoring && key in project.scoring) ||
+                        (project.execution && key in project.execution)
+                    ) {
+                        next[key] = patch[key];
+                    }
+                }
+                this.paramValues = next;
+                if (this.paramsResult.changed) this.paramsOpen = true;
+                merged.push("parameters");
+            }
             this.projectNotice = plan.notes.join(" · ");
-            const n = project.test_cases.length;
-            this.announce(`imported a project with ${n} test case${n === 1 ? "" : "s"}`);
+            const summary = merged.length ? merged.join(", ") : "project";
+            this.announce(`imported ${summary}`);
         },
 
         toggleSetup(section: SetupSection): void {

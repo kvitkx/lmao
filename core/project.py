@@ -152,6 +152,38 @@ class Execution:
 
 
 @dataclass(frozen=True)
+class PartialProject:
+    """A validated subset of a project file. Any section may be omitted."""
+
+    title: str
+    providers: tuple[Provider, ...]
+    params: dict
+    judge: Judge | None
+    candidates: tuple[Candidate, ...]
+    criteria: str | None
+    scoring: Scoring | None
+    questions: tuple[Question, ...]
+    execution: Execution | None
+
+    @property
+    def has_content(self) -> bool:
+        return bool(
+            self.providers
+            or self.params
+            or self.judge is not None
+            or self.candidates
+            or self.criteria is not None
+            or self.scoring is not None
+            or self.questions
+            or self.execution is not None
+        )
+
+    @property
+    def is_complete(self) -> bool:
+        return self.judge is not None and bool(self.candidates) and bool(self.questions)
+
+
+@dataclass(frozen=True)
 class Project:
     """A whole run, as it was defined.
 
@@ -475,14 +507,13 @@ def has_results(text: str) -> bool:
     return any(record["type"] in RESULT_TYPES for _, record in _read_lines(text))
 
 
-def parse_project(text: str) -> Project:
-    """Reads and validates a project file.
+def _parse_partial_with_lines(
+    text: str,
+) -> tuple[PartialProject, list[tuple[int, str]]]:
+    """Reads and validates any project file, including partial snippets.
 
-    Args:
-        text (str): The content of the file.
-
-    Returns:
-        Project: The project. Optional parts take their defaults.
+    The header (`{"type": "lmao", "format": 1}`) is required; all other
+    sections are optional. Result records (`RESULT_TYPES`) are skipped.
 
     Raises:
         ProjectError: On the first problem, with the line it is on.
@@ -549,42 +580,87 @@ def parse_project(text: str) -> Project:
                 raise ProjectError(f"duplicate question id '{question.id}'.", line)
             questions[question.id] = (line, question)
 
-    if "judge" not in single:
-        raise ProjectError("the file has no judge record.")
-    if not candidates:
-        raise ProjectError("the file has no candidate record.")
-    if not questions:
-        raise ProjectError("the file has no question record.")
     if len(candidates) > MAX_CANDIDATES:
         raise ProjectError(f"too many candidates (max {MAX_CANDIDATES}).")
     if len(questions) > MAX_QUESTIONS:
         raise ProjectError(f"too many questions (max {MAX_QUESTIONS}).")
 
-    judge_line, judge_record = single["judge"]
-    judge = _judge(judge_record, judge_line)
-    for owner_line, provider_id in [
-        (judge_line, judge.provider),
-        *((line, c.provider) for line, c in candidates.values()),
-    ]:
-        if provider_id not in providers:
-            raise ProjectError(f"unknown provider '{provider_id}'.", owner_line)
-
-    def one(kind, build, default):
+    def one(kind, build):
         if kind not in single:
-            return default
+            return None
         owner_line, record = single[kind]
         return build(record, owner_line)
 
+    judge = one("judge", _judge)
+    owner_refs: list[tuple[int, str]] = []
+    if judge is not None:
+        owner_refs.append((single["judge"][0], judge.provider))
+    owner_refs.extend((owner_line, c.provider) for owner_line, c in candidates.values())
+
+    return (
+        PartialProject(
+            title=title,
+            providers=tuple(providers.values()),
+            params=one("params", _defaults) or {},
+            judge=judge,
+            candidates=tuple(c for _, c in candidates.values()),
+            criteria=one("criteria", _criteria),
+            scoring=one("scoring", _scoring),
+            questions=tuple(q for _, q in questions.values()),
+            execution=one("execution", _execution),
+        ),
+        owner_refs,
+    )
+
+
+def parse_project_partial(text: str) -> PartialProject:
+    """Reads and validates any project file, including partial snippets.
+
+    The header (`{"type": "lmao", "format": 1}`) is required; all other
+    sections are optional. Result records (`RESULT_TYPES`) are skipped.
+
+    Raises:
+        ProjectError: On the first problem, with the line it is on.
+    """
+    partial, _ = _parse_partial_with_lines(text)
+    return partial
+
+
+def parse_project(text: str) -> Project:
+    """Reads and validates a complete, runnable project file.
+
+    Args:
+        text (str): The content of the file.
+
+    Returns:
+        Project: The project. Optional parts take their defaults.
+
+    Raises:
+        ProjectError: On the first problem, with the line it is on.
+    """
+    partial, owner_refs = _parse_partial_with_lines(text)
+    if partial.judge is None:
+        raise ProjectError("the file has no judge record.")
+    if not partial.candidates:
+        raise ProjectError("the file has no candidate record.")
+    if not partial.questions:
+        raise ProjectError("the file has no question record.")
+
+    provider_ids = {p.id for p in partial.providers}
+    for owner_line, provider_id in owner_refs:
+        if provider_id not in provider_ids:
+            raise ProjectError(f"unknown provider '{provider_id}'.", owner_line)
+
     return Project(
-        title=title,
-        providers=tuple(providers.values()),
-        params=one("params", _defaults, {}),
-        judge=judge,
-        candidates=tuple(c for _, c in candidates.values()),
-        criteria=one("criteria", _criteria, ""),
-        scoring=one("scoring", _scoring, Scoring.default()),
-        questions=tuple(q for _, q in questions.values()),
-        execution=one("execution", _execution, Execution()),
+        title=partial.title,
+        providers=partial.providers,
+        params=partial.params,
+        judge=partial.judge,
+        candidates=partial.candidates,
+        criteria=partial.criteria or "",
+        scoring=partial.scoring or Scoring.default(),
+        questions=partial.questions,
+        execution=partial.execution or Execution(),
     )
 
 
@@ -983,6 +1059,134 @@ def _issue(provider: Provider, known: Mapping[str, Provider]) -> str:
     if connected.kind == provider.kind and same_address:
         return ISSUE_BOUND
     return ISSUE_CONFLICT
+
+
+def _partial_resolved_params(partial: PartialProject, owner) -> dict:
+    return {**partial.params, **owner.params}
+
+
+def _partial_provider_issue(
+    provider_id: str,
+    providers_by_id: dict[str, Provider],
+    known: Mapping[str, Provider],
+) -> str:
+    provider = providers_by_id.get(provider_id)
+    if provider is not None:
+        return _issue(provider, known)
+    return ISSUE_BOUND if provider_id in known else ISSUE_MISSING
+
+
+def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> dict:
+    """Converts a `PartialProject` into a partial setup form payload.
+
+    Only sections present in the file are populated and listed in `present`.
+    """
+    providers_by_id = {p.id: p for p in partial.providers}
+    present: list[str] = []
+    notes: list[str] = []
+    issues: dict[str, str] = {}
+    form: dict = {}
+
+    if partial.judge is not None:
+        present.append("judge")
+        form["judge_provider"] = partial.judge.provider
+        form["judge"] = partial.judge.model
+        issues[partial.judge.provider] = _partial_provider_issue(
+            partial.judge.provider, providers_by_id, known
+        )
+        form["judge_params"] = _changed(
+            _partial_resolved_params(partial, partial.judge),
+            scope_defaults(SCOPE_JUDGE),
+        )
+    elif partial.params:
+        form["judge_params"] = _changed(partial.params, scope_defaults(SCOPE_JUDGE))
+
+    if partial.candidates:
+        runtimes = {candidate.provider for candidate in partial.candidates}
+        if len(runtimes) > 1:
+            raise ProjectError(
+                "the candidates run on more than one provider: "
+                "the form supports one runtime."
+            )
+        [candidate_provider] = runtimes
+        models: list[str] = []
+        shared: dict | None = None
+        for candidate in partial.candidates:
+            if candidate.backend_options:
+                raise ProjectError(
+                    f"candidate '{candidate.label}' has backend_options: "
+                    "the form cannot show them."
+                )
+            if candidate.model in models:
+                raise ProjectError(
+                    f"the model '{candidate.model}' is used by two candidates: "
+                    "the form supports one candidate per model."
+                )
+            params = _partial_resolved_params(partial, candidate)
+            if shared is not None and params != shared:
+                raise ProjectError(
+                    "the candidates have different parameters: "
+                    "the form supports one set for all of them."
+                )
+            shared = params
+            models.append(candidate.model)
+        present.append("candidates")
+        form["candidate_provider"] = candidate_provider
+        form["candidates"] = models
+        issues[candidate_provider] = _partial_provider_issue(
+            candidate_provider, providers_by_id, known
+        )
+        form["candidate_params"] = _changed(
+            shared or {}, scope_defaults(SCOPE_CANDIDATE)
+        )
+    elif partial.params:
+        form["candidate_params"] = _changed(
+            partial.params, scope_defaults(SCOPE_CANDIDATE)
+        )
+
+    if partial.params:
+        present.append("params")
+
+    if partial.criteria is not None:
+        present.append("criteria")
+        form["base_rationale"] = partial.criteria
+
+    if partial.questions:
+        present.append("questions")
+        form["test_cases"] = [
+            {
+                "id": question.id,
+                "tag": "" if question.tag == f"Q{index}" else question.tag,
+                "question": question.question,
+                "specific_rationale": question.specific_rationale,
+                "reference": question.reference or "",
+            }
+            for index, question in enumerate(partial.questions, 1)
+        ]
+
+    if partial.scoring is not None:
+        present.append("scoring")
+        form["scoring"] = _changed(partial.scoring.as_dict(), thresholds())
+
+    if partial.execution is not None:
+        execution = partial.execution
+        if execution.workers is not None or execution.timeout_s is not None:
+            notes.append(
+                "workers and call timeout of the file are not used: "
+                "they come from the settings screen"
+            )
+        present.append("execution")
+        form["execution"] = (
+            {"retries": execution.retries} if execution.retries is not None else {}
+        )
+
+    return {
+        **form,
+        "present": present,
+        "complete": partial.is_complete,
+        "provider_issues": issues,
+        "notes": notes,
+    }
 
 
 def form_of(project: Project, known: Mapping[str, Provider]) -> dict:

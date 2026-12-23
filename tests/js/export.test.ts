@@ -213,8 +213,12 @@ test("verdictOf: runnable and complete, runnable with parts left out, too large,
     assert.equal(large?.ok, false);
     assert.ok(large?.detail.endsWith("too large for the setup import."));
     assert.deepEqual(
-        lib.verdictOf(preview({ check: { runnable: false, importable: false, reason: "the file has no judge record." } })),
-        { text: "not runnable", ok: false, detail: "the file has no judge record." },
+        lib.verdictOf(preview({ check: { runnable: false, importable: true, reason: "the file has no judge record." } })),
+        { text: "partial config", ok: true, detail: "imports into setup · the file has no judge record." },
+    );
+    assert.deepEqual(
+        lib.verdictOf(preview({ check: { runnable: false, importable: false, reason: "the file is empty." } })),
+        { text: "not importable", ok: false, detail: "the file is empty." },
     );
     assert.equal(lib.verdictOf(preview({ check: null })), null);
 });
