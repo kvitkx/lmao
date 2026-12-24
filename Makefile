@@ -15,7 +15,7 @@ GPU     ?= 0
 
 COMPOSE := scripts/dev/compose.sh
 
-.PHONY: help up web cli cli-docker pull logs shell down format test css clean reset bump release-plan capture-llamacpp
+.PHONY: help up up-cli run-gui run-cli pull logs shell down format test css clean reset bump release-plan capture-llamacpp
 
 
 help:
@@ -36,27 +36,31 @@ help:
 		'GPU' '0 | 1 — NVIDIA GPU (default: 0; needs Container Toolkit)' \
 		'MODELS_DIR' 'Folder with .gguf files for RUNTIME=llamacpp (read-only)' \
 		'MODEL' 'Model name to download (required for pull)' \
-		'ARGS' 'Extra pytest arguments (e.g. ARGS="-k export -x")' \
+		'ARGS' 'Arguments for run-cli, up-cli, or pytest (e.g. ARGS="validate p.jsonl")' \
 		'PART' 'patch | minor | major (+ alpha | beta | rc | stable)'
 	@printf '\nTip: pass the same ENV, RUNTIME, and GPU to logs and shell as you used for up.\n'
 
 
-##@ Environment
+##@ Docker
 
 up: ##> Start the app and optional runtime [ENV RUNTIME GPU MODELS_DIR]
 	scripts/dev/up.sh $(ENV) $(RUNTIME) $(GPU)
 
-web: static/css/app.css ##> Run the web UI on host with uv (builds CSS in Docker if missing)
-	uv run --locked flask --app app run
-
-cli: ##> Run the headless CLI on host with uv [ARGS]
-	uv run --locked python cli.py $(ARGS)
-
-cli-docker: ##> Run the headless CLI in Docker [ENV RUNTIME GPU MODELS_DIR ARGS]
+up-cli: ##> Run the headless CLI in Docker [ENV RUNTIME GPU MODELS_DIR ARGS]
 	$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) run --rm $(if $(shell [ -t 0 ] && echo y),,-T) \
 		-v "$(CURDIR):/work" -w /work -u "$$(id -u):$$(id -g)" \
 		-e LMAO_DATA_DIR=/work/data \
 		app python cli.py $(ARGS)
+
+# A runtime that is not in the files is an orphan and --remove-orphans stops it,
+# so `make down` ends whatever `make up` started.
+down: ##> Stop containers (ENV=all stops dev and prod) [ENV]
+ifeq ($(ENV),all)
+	$(COMPOSE) dev none 0 down --remove-orphans
+	$(COMPOSE) prod none 0 down --remove-orphans
+else
+	$(COMPOSE) $(ENV) none 0 down --remove-orphans
+endif
 
 pull: ##> Download a model into Ollama runtime: MODEL=<name> [ENV]
 	@test -n "$(MODEL)" || { echo "Usage: make pull MODEL=name" >&2; exit 1; }
@@ -68,15 +72,14 @@ logs: ##> Follow container logs [ENV RUNTIME GPU]
 shell: ##> Open bash in the app container [ENV RUNTIME GPU]
 	$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) exec app /bin/bash
 
-# A runtime that is not in the files is an orphan and --remove-orphans stops it,
-# so `make down` ends whatever `make up` started.
-down: ##> Stop containers (ENV=all stops dev and prod) [ENV]
-ifeq ($(ENV),all)
-	$(COMPOSE) dev none 0 down --remove-orphans
-	$(COMPOSE) prod none 0 down --remove-orphans
-else
-	$(COMPOSE) $(ENV) none 0 down --remove-orphans
-endif
+
+##@ Local (uv)
+
+run-gui: static/css/app.css ##> Run the web UI on host with uv (builds CSS in Docker if missing)
+	uv run --locked flask --app app run
+
+run-cli: ##> Run the headless CLI on host with uv [ARGS]
+	uv run --locked python cli.py $(ARGS)
 
 
 ##@ Code
@@ -99,7 +102,7 @@ static/css/app.css: $(CSS_SOURCES)
 	docker buildx build --target assets-out --output type=local,dest=static .
 	@touch $@
 
-# Hidden from help: `make up ENV=dev` and `make web` build the css themselves.
+# Hidden from help: `make up ENV=dev` and `make run-gui` build the css themselves.
 # `make -B css` forces a rebuild (for example after deleting static/fonts).
 css: static/css/app.css
 

@@ -75,9 +75,9 @@ Persistent events (stored in the SQLite `events` table): `run_started`, `cell`,
 
 ## Docker Note
 
-`make cli-docker` mounts `$(CURDIR)` at `/work`, runs as your host `uid:gid`,
+`make up-cli` mounts `$(CURDIR)` at `/work`, runs as your host `uid:gid`,
 and sets `LMAO_DATA_DIR=/work/data`. The web container (`make up`) uses its own
-named volume, so its `runner.lock` is not shared with `cli-docker` unless both
+named volume, so its `runner.lock` is not shared with `up-cli` unless both
 point to the same data directory.
 
 On Windows, `TerminateProcess` cannot be intercepted; only Ctrl+C and
@@ -85,7 +85,7 @@ Ctrl+Break trigger graceful cancellation (`exit 3`).
 
 ## Breaking Changes in `3.4.0`
 
-- `make run` renamed to `make web`.
+- `make run` renamed to `make run-gui`.
 - `HISTORY_DIR` removed from `core/checkpoint.py` and `core/evaluator.py`.
 - `resolve_clients` moved from `api/clients.py` to `core/registry.py` with `ResolvePolicy`.
 - Export format renamed from `md` to `markdown`, and `json` (`lmao.report/1`) added.

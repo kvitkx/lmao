@@ -759,7 +759,7 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
         )
         errors = 0
         if stats is not None:
-            errors = int(stats.get("gen_errors", 0)) + int(stats.get("judge_errors", 0))
+            errors = int(stats.get("errors", 0)) + int(stats.get("judge_errors", 0))
         models.append(
             {
                 "label": candidate.label,
@@ -768,7 +768,7 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
                 "summary": {
                     "median": stats.get("median") if stats else None,
                     "mean": stats.get("mean") if stats else None,
-                    "n": stats.get("graded", 0) if stats else 0,
+                    "n": stats.get("n", 0) if stats else 0,
                     "errors": errors,
                 },
             }
