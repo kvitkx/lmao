@@ -1,6 +1,6 @@
 [project]
 name = "lmao"
-version = "3.3.1"
+version = "3.4.0rc1"
 requires-python = ">=3.12,<3.16"
 dependencies = [
     "Flask==3.1.3",
