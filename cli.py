@@ -97,9 +97,12 @@ def _resolve_progress_mode(requested: str, quiet: bool) -> str:
         return "none"
     if requested in ("jsonl", "text", "live"):
         return requested
+    from cli_render import can_live
+
+    if can_live():
+        return "live"
     if sys.stderr.isatty():
-        if os.environ.get("TERM") != "dumb":
-            return "text"
+        return "text"
     return "jsonl"
 
 
@@ -282,8 +285,23 @@ def _run_with_progress(
             cancel_emitted = True
             events.put(make_event("", "cancel_requested"))
 
-    renderer = _make_progress(progress_mode)
-    _install_cancel_handlers(cancel, _on_first_cancel)
+    from cli_render import (
+        RESTORE,
+        LiveScreen,
+        LiveState,
+        format_final_summary,
+        render,
+        term_size,
+    )
+
+    is_live = progress_mode == "live"
+    renderer = _make_progress("none" if is_live else progress_mode)
+    live_state = LiveState() if is_live else None
+    _install_cancel_handlers(
+        cancel,
+        _on_first_cancel,
+        restore=RESTORE if is_live else None,
+    )
 
     def _worker() -> None:
         try:
@@ -294,22 +312,41 @@ def _run_with_progress(
     worker = threading.Thread(target=_worker, daemon=True)
     worker.start()
 
-    try:
-        while worker.is_alive():
-            worker.join(0.1)
-            while True:
-                try:
-                    renderer.handle(events.get_nowait())
-                except queue.Empty:
-                    break
-            renderer.maybe_heartbeat()
+    def _drain() -> None:
         while True:
             try:
-                renderer.handle(events.get_nowait())
+                ev = events.get_nowait()
             except queue.Empty:
                 break
-    finally:
-        renderer.finish()
+            if live_state is not None:
+                live_state.apply(ev)
+            else:
+                renderer.handle(ev)
+
+    if is_live and live_state is not None:
+        with LiveScreen() as screen:
+            while worker.is_alive():
+                worker.join(0.1)
+                _drain()
+                cols, rows = term_size()
+                frame = render(
+                    live_state,
+                    cols,
+                    rows,
+                    ascii_mode=screen.ascii_mode,
+                    color=screen.color,
+                )
+                screen.draw(frame, state=live_state)
+            _drain()
+    else:
+        try:
+            while worker.is_alive():
+                worker.join(0.1)
+                _drain()
+                renderer.maybe_heartbeat()
+            _drain()
+        finally:
+            renderer.finish()
 
     if error_box:
         exc = error_box[0]
@@ -318,6 +355,9 @@ def _run_with_progress(
         return _emit_error("runtime", str(exc), EXIT_RUNTIME)
 
     result = result_box[0]
+    if is_live and live_state is not None:
+        sys.stderr.write(format_final_summary(live_state, result.artifacts))
+        sys.stderr.flush()
     _write_stdout_json({**asdict(result), "error": None})
     if result.status == "stopped":
         return EXIT_CANCELLED
