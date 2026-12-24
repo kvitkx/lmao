@@ -74,6 +74,7 @@ class Run:
             before its step is reported. None in tests of the bare state.
         project (Project): The definition of the run.
         versions (dict): Server version by provider id, written on every call.
+        candidate_labels (dict[str, str]): Maps candidate id to label.
     """
 
     def __init__(
@@ -99,6 +100,9 @@ class Run:
         self.on_step = on_step
         self.store = store
         self.project = project
+        self.candidate_labels: dict[str, str] = (
+            {c.id: c.label for c in project.candidates} if project is not None else {}
+        )
         self.versions = versions or {}
         self.execution = execution or resolve_execution(
             project.execution if project is not None else None

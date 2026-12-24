@@ -147,7 +147,7 @@ def grade_answer(run: Run, answer_id: str) -> None:
     if inp["status"] == STATUS_GENERATION_ERROR:
         return
 
-    model = next(c.label for c in run.project.candidates if c.id == inp["candidate_id"])
+    model = run.candidate_labels[inp["candidate_id"]]
     run.emit("grading_start", PHASE_GRADING, model, inp["question_id"])
     grade_result, error, call_id = grade(run, inp)
     if grade_result:
