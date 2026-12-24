@@ -5,8 +5,6 @@ a fresh event stream: `replay_events` puts the UI in the state the run was
 left in.
 """
 
-import os
-
 from .run import (
     PHASE_ANSWER,
     PHASE_GRADING,
@@ -17,7 +15,6 @@ from .scoring import STATUS_GENERATION_ERROR, STATUS_JUDGE_ERROR
 
 # Everything the server stores lives under one directory: one Docker volume.
 DATA_DIR = "data"
-HISTORY_DIR = os.path.join(DATA_DIR, "history")
 
 # State of a whole run.
 RUN_RUNNING = "running"

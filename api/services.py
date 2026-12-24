@@ -50,7 +50,7 @@ class Services:
 def build_services() -> Services:
     """The real objects: everything the server stores lives under DATA_DIR."""
     providers = Registry(DATA_DIR)
-    pipeline = EvaluationPipeline()
+    pipeline = EvaluationPipeline(data_dir=DATA_DIR)
     return Services(
         pipeline=pipeline,
         settings_store=SettingsStore(os.path.join(DATA_DIR, "settings.json")),
