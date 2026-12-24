@@ -47,7 +47,7 @@ up: ##> Start the app and optional runtime [ENV RUNTIME GPU MODELS_DIR]
 	scripts/dev/up.sh $(ENV) $(RUNTIME) $(GPU)
 
 up-cli: ##> Run the headless CLI in Docker [ENV RUNTIME GPU MODELS_DIR ARGS]
-	$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) run --rm $(if $(shell [ -t 0 ] && echo y),,-T) \
+	@$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) run --rm $(if $(shell [ -t 0 ] && echo y),,-T) \
 		-v "$(CURDIR):/work" -w /work -u "$$(id -u):$$(id -g)" \
 		-e LMAO_DATA_DIR=/work/data \
 		app python cli.py $(ARGS)
@@ -79,7 +79,7 @@ run-gui: static/css/app.css ##> Run the web UI on host with uv (builds CSS in Do
 	uv run --locked flask --app app run
 
 run-cli: ##> Run the headless CLI on host with uv [ARGS]
-	uv run --locked python cli.py $(ARGS)
+	@uv run --locked python cli.py $(ARGS)
 
 
 ##@ Code

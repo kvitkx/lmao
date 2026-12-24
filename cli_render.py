@@ -404,7 +404,6 @@ def render(
 
     lines.append("")
 
-    # Table geometry
     name_w = min(28, max(12, max_w // 3))
     time_w = 8
     cells_area = max(8, max_w - name_w - time_w - 4)
@@ -420,7 +419,6 @@ def render(
     active_models = {m for (m, _q) in state.active}
     present_states: set[str] = set()
 
-    # Reserve bottom space for footer (+ optional legend/now)
     footer_text = (
         " stopping... (Ctrl+C again to abort)"
         if state.cancelling
@@ -476,7 +474,6 @@ def render(
     if hidden_count > 0:
         lines.append(truncate(f" … +{hidden_count} more", max_w))
 
-    # Optional `now` active tasks section
     remaining = rows - len(lines) - 2
     if state.active and remaining >= 2:
         lines.append("")
@@ -490,7 +487,6 @@ def render(
             gap = max(1, max_w - display_width(left) - len(note))
             lines.append(truncate(left + " " * gap + note, max_w))
 
-    # Optional legend (only present states)
     if present_states and len(lines) + 2 <= rows:
         legend_line = " "
         legend_w = 1

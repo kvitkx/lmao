@@ -273,7 +273,7 @@ class LlamaCppProvider(OpenAIClient):
             self._command("/models/unload", model)
             return self._await_state(model, STATE_UNLOADED, UNLOAD_WAIT_SEC)
         except Exception as e:
-            print(f"Error unloading {model}: {self._redact(str(e))}")
+            print(f"Error unloading {model}: {self._redact(str(e))}", file=sys.stderr)
             return False
 
     def get_model_sizes(self) -> dict:

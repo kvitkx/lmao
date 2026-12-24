@@ -125,35 +125,29 @@ def _run_mode_for_project(registry: Registry, project: Project) -> tuple[str, di
     return MODE_LOCAL, exposures
 
 
-def _parse_file(project_path: str) -> tuple[str, Project]:
-    if not os.path.isfile(project_path):
-        raise ValidationError(f"Project file not found: {project_path}")
-    with open(project_path, encoding="utf-8") as handle:
-        text = handle.read()
-    try:
-        return text, parse_project(text)
-    except ProjectError as exc:
-        prefix = f"line {exc.line}: " if exc.line is not None else ""
-        raise ValidationError(f"{prefix}{exc.message}") from None
-
-
-def validate(
+def _validate_project(
     project_path: str,
     *,
     data_dir: str,
     policy: ResolvePolicy,
-) -> ValidationReport:
-    """Validates a project `.jsonl` file without locking or network calls."""
+) -> tuple[ValidationReport, str | None, Project | None]:
     if not os.path.isfile(project_path):
-        return ValidationReport(
-            status="invalid",
-            providers=0,
-            candidates=0,
-            questions=0,
-            requires_cloud=False,
-            errors=[
-                {"line": None, "message": f"Project file not found: {project_path}"}
-            ],
+        return (
+            ValidationReport(
+                status="invalid",
+                providers=0,
+                candidates=0,
+                questions=0,
+                requires_cloud=False,
+                errors=[
+                    {
+                        "line": None,
+                        "message": f"Project file not found: {project_path}",
+                    }
+                ],
+            ),
+            None,
+            None,
         )
 
     with open(project_path, encoding="utf-8") as handle:
@@ -162,13 +156,17 @@ def validate(
     try:
         project = parse_project(text)
     except ProjectError as exc:
-        return ValidationReport(
-            status="invalid",
-            providers=0,
-            candidates=0,
-            questions=0,
-            requires_cloud=False,
-            errors=[{"line": exc.line, "message": exc.message}],
+        return (
+            ValidationReport(
+                status="invalid",
+                providers=0,
+                candidates=0,
+                questions=0,
+                requires_cloud=False,
+                errors=[{"line": exc.line, "message": exc.message}],
+            ),
+            None,
+            None,
         )
 
     errors: list[dict] = []
@@ -202,14 +200,31 @@ def validate(
             }
         )
 
-    return ValidationReport(
-        status="valid" if not errors else "invalid",
-        providers=len(project.providers),
-        candidates=len(project.candidates),
-        questions=len(project.questions),
-        requires_cloud=requires_cloud,
-        errors=errors,
+    return (
+        ValidationReport(
+            status="valid" if not errors else "invalid",
+            providers=len(project.providers),
+            candidates=len(project.candidates),
+            questions=len(project.questions),
+            requires_cloud=requires_cloud,
+            errors=errors,
+        ),
+        text,
+        project,
     )
+
+
+def validate(
+    project_path: str,
+    *,
+    data_dir: str,
+    policy: ResolvePolicy,
+) -> ValidationReport:
+    """Validates a project `.jsonl` file without locking or network calls."""
+    report, _text, _project = _validate_project(
+        project_path, data_dir=data_dir, policy=policy
+    )
+    return report
 
 
 def _export_from_store(
@@ -409,13 +424,13 @@ def run(
     theme: str = "light",
 ) -> RunResult:
     """Validates and executes a new evaluation run under `RunnerLock`."""
-    report = validate(project_path, data_dir=data_dir, policy=policy)
-    if report.status != "valid":
+    report, text, project = _validate_project(
+        project_path, data_dir=data_dir, policy=policy
+    )
+    if report.status != "valid" or text is None or project is None:
         first = report.errors[0]
         prefix = f"line {first['line']}: " if first["line"] is not None else ""
         raise ValidationError(f"{prefix}{first['message']}")
-
-    text, project = _parse_file(project_path)
     registry = Registry(data_dir)
     if resolver is None:
         resolver = resolve_clients(registry, project, policy=policy)
