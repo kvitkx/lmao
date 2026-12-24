@@ -5,7 +5,7 @@
 Requires Docker with Compose v2, GNU Make, and Bash. Host Node is not needed. Run `make help` to see all commands.
 
 - Docker dev mode with hot reload: run `make up ENV=dev` and open **http://localhost:5000**. Add `RUNTIME=ollama` or `RUNTIME=llamacpp MODELS_DIR=/path/to/gguf` to start a runtime beside the app.
-- Host run without Docker: install [uv](https://docs.astral.sh/uv/) and run `make run` (Python 3.12 to 3.15). This builds front-end assets in Docker when missing (`make -B css` forces a rebuild). Connect a provider in Settings or set `OLLAMA_BASE_URL` / `LLAMACPP_BASE_URL`.
+- Host run without Docker: install [uv](https://docs.astral.sh/uv/) and run `make run-gui` for the web UI or `make run-cli ARGS="..."` for the CLI (Python 3.12 to 3.15). This builds front-end assets in Docker when missing (`make -B css` forces a rebuild). Connect a provider in Settings or set `OLLAMA_BASE_URL` / `LLAMACPP_BASE_URL`.
 
 ## Checks
 
@@ -27,7 +27,7 @@ make ci
 
 - Branch format: `<type>/<short-kebab-description>`.
 - Commit format: `<type>(<scope>): <summary>` ([Conventional Commits](https://www.conventionalcommits.org)), imperative, lowercase, no trailing period, max 64 characters. Use `!` for breaking changes.
-- Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`. Scopes: `core`, `api`, `ui`, `deps`, `ci`, `docker`.
+- Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`. Scopes: `core`, `api`, `ui`, `cli`, `deps`, `ci`, `docker`.
 - PR titles follow the commit format and 64-character limit so the full title shows on GitHub.
 
 ## Releases
@@ -49,7 +49,7 @@ docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
   npm install --package-lock-only --ignore-scripts --no-audit --no-fund
 ```
 
-- `app.py` is the entry point; `api/` holds HTTP blueprints; `core/` never imports `api/` (tested).
+- `app.py` (web) and `cli.py` (headless CLI) are the entry points; `cli_render.py` handles terminal rendering only; `api/` holds HTTP blueprints; `core/` never imports `api/` (tested).
 - Provider kinds live in `PROVIDER_KINDS` (`core/kinds.py`) and resolve via `ProviderResolver` (`core/provider.py`).
 - Runs use `Project` (`core/project.py`) and append-only `Store` (`core/store.py`). Update `FORMAT` / `FORMAT_VERSION` together with `types/results.d.ts` on schema changes.
 - TypeScript in `frontend/` compiles to `static/js/`. Register new slices from `frontend/slices/` in `frontend/lmao.ts` and `frontend/slices/self.ts`. Do not use `enum` or `namespace`.

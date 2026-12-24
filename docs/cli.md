@@ -1,10 +1,8 @@
 # LMAO Headless CLI (`cli.py`)
 
-Run evaluations, resume stopped runs, validate projects, and export reports
-without starting the Flask web server.
+Use `cli.py` to run evaluations, resume stopped runs, validate projects, and export reports without the web server.
 
-For scripts, CI, Ansible, and automation, invoke `cli.py` directly so exit
-codes are preserved verbatim (`make` converts non-zero exit codes to `2`):
+In scripts and CI, call `cli.py` directly. `make` changes non-zero exit codes to `2`.
 
 ```bash
 uv run --locked python cli.py run --input bench.jsonl -f json,pdf,sqlite --out-dir out/
@@ -13,41 +11,67 @@ uv run --locked python cli.py export <run_id> -f markdown --out-dir - >> "$GITHU
 uv run --locked python cli.py validate bench.jsonl
 ```
 
-## Subcommands & Flags
+## Subcommands
 
-- `run --input <project.jsonl>`: start a new evaluation run.
-- `resume <run_id|path.sqlite> [--retry-errors]`: continue a stopped/crashed
-  run from its stored SQLite project snapshot. Re-applies `--allow-cloud`.
-- `export <run_id|path.sqlite> -f <formats> [--out-dir DIR|-] [--theme light|dark]`:
-  render reports without taking `runner.lock` or calling models.
-- `validate <project.jsonl> [--allow-cloud]`: check schema, registry/env keys,
-  and cloud policy without taking a lock or touching the network.
+### `run`
+Start a new evaluation run.
 
-Formats (`-f` / `--format`): `json`, `jsonl`, `csv`, `markdown`, `pdf`, `sqlite`.
-Use `markdown` everywhere (file extension is `.md`).
+```text
+run --input <project.jsonl> [options]
+```
 
-Data directory precedence: `--data-dir` > `LMAO_DATA_DIR` > `data`.
+### `resume`
+Continue a stopped or crashed run from its SQLite project snapshot.
 
-Progress modes (`--progress`): `auto` (default), `live`, `text`, `jsonl`, `none`
-(`-q` is an alias for `--progress none`).
+```text
+resume <run_id|path.sqlite> [--retry-errors] [options]
+```
+
+- `--retry-errors`: reset `generation_error` and `judge_error` cells before the run continues.
+- Pass `--allow-cloud` again if the run uses cloud providers.
+
+### `export`
+Create reports from a saved run. This command does not acquire `runner.lock` and does not call models.
+
+```text
+export <run_id|path.sqlite> -f <formats> [--out-dir DIR|-] [--data-dir DIR] [--theme light|dark]
+```
+
+- `--out-dir -` accepts only one text format: `json`, `jsonl`, `csv`, or `markdown`.
+- `pdf` and `sqlite` cannot write to `stdout`. They return exit code `2`.
+
+### `validate`
+Check project syntax, provider definitions, environment variables, and cloud policy. This command does not acquire `runner.lock` and does not access the network.
+
+```text
+validate <project.jsonl> [--data-dir DIR] [--allow-cloud]
+```
+
+## Common Options
+
+- `-f`, `--format`: comma-separated list of formats: `json`, `jsonl`, `csv`, `markdown`, `pdf`, `sqlite`. Default for `run` and `resume`: `json,sqlite`. Default for `export`: `json`. The `markdown` format writes a `.md` file.
+- `--out-dir`: output directory for generated files. Default: `.`.
+- `--data-dir`: directory for run history and `runner.lock`. Precedence: `--data-dir` > `LMAO_DATA_DIR` > `data`.
+- `--theme`: PDF theme (`light` or `dark`). Default: `light`.
+- `--progress`: progress mode on `stderr`: `auto` (default), `live`, `text`, `jsonl`, or `none`.
+- `-q`: alias for `--progress none`. Errors still print to `stderr`.
+- `--allow-cloud`: allow cloud or remote API providers without a prompt.
 
 ## Exit Codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Completed (partial item errors are recorded in the report) |
-| `1` | Runtime or export error |
-| `2` | Usage, validation, or missing `--allow-cloud` error |
-| `3` | Cancelled by `SIGINT` / `SIGTERM` / `SIGBREAK` (saved as `stopped`) |
-| `4` | Lock busy (`<data-dir>/runner.lock` held by another runner) |
-| `5` | Reserved for future `diff` gate |
+| `0` | Success (item errors, if any, are saved in the report). |
+| `1` | Runtime or export error. |
+| `2` | Usage, validation, or missing `--allow-cloud` error. |
+| `3` | Stopped by `SIGINT`, `SIGTERM`, or `SIGBREAK`. Run state is `stopped`. |
+| `4` | Lock busy. Another runner holds `<data-dir>/runner.lock`. |
+| `5` | Reserved for future `diff` gate. |
 
 ## Output Contract
 
-- **stdout:** always exactly one JSON line (except `--help` and
-  `export --out-dir -` with a single text format).
-- **stderr:** progress (`live` ANSI matrix, single-line `text`, or versioned
-  `v:1` JSONL with 15 s heartbeats) and human-readable errors.
+- **`stdout`**: prints one JSON line, except for `--help` and `export --out-dir -` with one text format.
+- **`stderr`**: prints progress (`live`, `text`, or `v:1` JSONL with 15 s heartbeats) and human-readable errors.
 
 ## Event Schema (`v:1`)
 
@@ -55,12 +79,9 @@ Progress modes (`--progress`): `auto` (default), `live`, `text`, `jsonl`, `none`
 {"v":1,"seq":42,"ts":"2026-12-24T01:25:19.123Z","run_id":"...","type":"cell","model":"m","question":"q1","state":"graded"}
 ```
 
-Cell states: `planned`, `answering`, `answer_ready`, `grading`, `graded`,
-`gen_error`, `judge_error`, `stopped`.
-
-Persistent events (stored in the SQLite `events` table): `run_started`, `cell`,
-`model_load`, `model_unload`, `warning`, `cancel_requested`, `run_completed`,
-`run_stopped`, `run_failed`. Ephemeral: `task_progress`, `heartbeat`.
+- Cell states: `planned`, `answering`, `answer_ready`, `grading`, `graded`, `gen_error`, `judge_error`, `stopped`.
+- Saved in SQLite `events` table: `run_started`, `cell`, `model_load`, `model_unload`, `warning`, `cancel_requested`, `run_completed`, `run_stopped`, `run_failed`.
+- Not saved in SQLite: `task_progress`, `heartbeat`.
 
 ## Report Schema (`lmao.report/1`)
 
@@ -73,19 +94,17 @@ Persistent events (stored in the SQLite `events` table): `run_started`, `cell`,
 }
 ```
 
-## Docker Note
+## Platform Notes
 
-`make up-cli` mounts `$(CURDIR)` at `/work`, runs as your host `uid:gid`,
-and sets `LMAO_DATA_DIR=/work/data`. The web container (`make up`) uses its own
-named volume, so its `runner.lock` is not shared with `up-cli` unless both
-point to the same data directory.
+### Docker
+`make up-cli` mounts `$(CURDIR)` at `/work`, runs as your host `uid:gid`, and sets `LMAO_DATA_DIR=/work/data`.
+`make up` uses a named Docker volume. The two commands do not share `runner.lock` unless they use the same data directory.
 
-On Windows, `TerminateProcess` cannot be intercepted; only Ctrl+C and
-Ctrl+Break trigger graceful cancellation (`exit 3`).
+### Windows
+`TerminateProcess` cannot be caught. Only `Ctrl+C` and `Ctrl+Break` trigger a graceful stop (exit code `3`).
 
-## Breaking Changes in `3.4.0`
+## Changes from Previous CLI / Make Targets
 
-- `make run` renamed to `make run-gui`.
-- `HISTORY_DIR` removed from `core/checkpoint.py` and `core/evaluator.py`.
-- `resolve_clients` moved from `api/clients.py` to `core/registry.py` with `ResolvePolicy`.
-- Export format renamed from `md` to `markdown`, and `json` (`lmao.report/1`) added.
+- `make run` is now `make run-gui`.
+- Export format `md` is now `markdown`.
+- Export format `json` (`lmao.report/1`) is new.
