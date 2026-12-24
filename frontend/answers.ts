@@ -59,7 +59,7 @@ export function nextScoreSort(current: ScoreSort, key: number | null): ScoreSort
 
 // --- horizontal column windowing --------------------------------------------
 
-export const SCORES_OVERSCAN = 4;
+const SCORES_OVERSCAN = 4;
 
 export interface ColumnWindow {
     start: number; // inclusive, 0-based
@@ -102,7 +102,7 @@ export function visibleWindow(
 
 export const ANSWERS_SHOWN = 4; // answers of an opened model shown before `show all`
 export const QUESTIONS_SHOWN = 7; // question cards shown before `show all`
-export const QUESTIONS_OPEN = 2; // of them, opened from the start
+const QUESTIONS_OPEN = 2; // of them, opened from the start
 export const REFERENCES_SHOWN = 3; // reference rows shown before `show all`
 
 export function visible<T>(items: readonly T[], limit: number, all: boolean): T[] {
@@ -135,7 +135,7 @@ export function initialFolds(
     };
 }
 
-export type AnswersView = "model" | "question";
+type AnswersView = "model" | "question";
 
 // Opens whatever holds the block with this id, so that it is rendered before a
 // jump. The id of a model, a question or an answer; any other id changes nothing.

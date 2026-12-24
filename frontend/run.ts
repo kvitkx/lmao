@@ -2,7 +2,7 @@
 
 import { shortName } from "./names.ts";
 
-export type StepState = "queued" | "running" | "done" | "error" | "skipped";
+type StepState = "queued" | "running" | "done" | "error" | "skipped";
 
 export interface Step {
     key: string;
@@ -99,7 +99,7 @@ export function loadGroup(phase: string, model: string, cloud: boolean): string 
     return phase === "reference" ? "judge-1" : "judge-2";
 }
 
-export type GroupState = "queued" | "running" | "done";
+type GroupState = "queued" | "running" | "done";
 
 export interface PhaseGroup {
     phase: string;

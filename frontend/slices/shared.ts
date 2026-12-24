@@ -2,7 +2,7 @@
 
 import type { Lmao } from "./self.ts";
 
-export interface Magics {
+interface Magics {
     $nextTick(callback?: () => void): Promise<void>;
     $refs: Record<string, HTMLElement>;
 }
@@ -42,7 +42,7 @@ export function download(data: BlobPart, name: string, type: string): void {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export interface JsonReply {
+interface JsonReply {
     ok: boolean;
     status: number;
     data: Record<string, unknown>;

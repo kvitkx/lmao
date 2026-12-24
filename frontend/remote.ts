@@ -23,7 +23,7 @@ export function fmtCount(n: number): string {
     return `${(n / 1e6).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
-export interface Range {
+interface Range {
     low: number;
     high: number;
 }
@@ -106,7 +106,7 @@ export interface Route {
 }
 
 // What the route of a judge needs to know about it.
-export interface RouteInput {
+interface RouteInput {
     leaves: boolean; // its prompts reach another machine
     cloud: boolean; // a cloud model of an ollama: the prompts go to ollama.com
     private: boolean; // the address is on this machine or on a private network
@@ -140,7 +140,7 @@ export interface PreflightCheck {
     ms: number | null;
 }
 
-export interface PreflightReport {
+interface PreflightReport {
     ok: boolean;
     checks: PreflightCheck[];
 }

@@ -3,7 +3,7 @@
 
 import type { ProviderKind } from "../types/results.js";
 
-export type ParamType = "int" | "float" | "bool";
+type ParamType = "int" | "float" | "bool";
 export type ParamValue = number | boolean;
 
 // One entry of core/settings.py, as the API sends it.

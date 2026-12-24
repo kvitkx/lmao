@@ -16,7 +16,7 @@ export type Flag =
     | "grades"
     | "summary"
     | "judge_summary";
-export type ListKey = "candidates" | "questions" | "parameters" | "extraModels";
+type ListKey = "candidates" | "questions" | "parameters" | "extraModels";
 
 const FLAGS: Flag[] = [
     "judge",
@@ -42,13 +42,13 @@ export interface Include extends Record<Flag, boolean> {
 }
 
 // What the run has to offer (`available` of the preview reply).
-export interface ParamInfo {
+interface ParamInfo {
     name: string;
     value: number | boolean | null; // null: the model's own default
     used_by: string[];
 }
 
-export interface RemovedCandidate {
+interface RemovedCandidate {
     id: string;
     label: string;
     provider: string;
@@ -75,7 +75,7 @@ export interface PresetSpec {
     include: Partial<Record<Flag, boolean>> & { parameters?: string[] };
 }
 
-export interface Check {
+interface Check {
     runnable: boolean;
     importable: boolean;
     reason: string | null;
@@ -173,7 +173,7 @@ function sameSet(a: string[], b: string[]): boolean {
     return a.length === known.size && a.every((item) => known.has(item));
 }
 
-export function sameInclude(a: Include, b: Include): boolean {
+function sameInclude(a: Include, b: Include): boolean {
     return FLAGS.every((flag) => a[flag] === b[flag]) && LISTS.every((key) => sameSet(a[key], b[key]));
 }
 

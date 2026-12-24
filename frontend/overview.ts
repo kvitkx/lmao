@@ -16,7 +16,7 @@ import { domId, pad2, shortName, shortNames } from "./names.ts";
 import { buildChart, numeric, type Chart, type ChartPoint } from "./report.ts";
 
 // recommended: filled badge; best: thick border (best score or fastest); plain: thin.
-export type BadgeKind = "recommended" | "best" | "plain";
+type BadgeKind = "recommended" | "best" | "plain";
 
 export interface Rank {
     rank: number;
@@ -82,7 +82,7 @@ export type SortKey =
     | "memory";
 export type SortDirection = "asc" | "desc";
 
-export interface Column {
+interface Column {
     key: SortKey;
     label: string;
     best: "high" | "low" | null; // which end is the best value; null: there is none
@@ -107,7 +107,7 @@ export function defaultDirection(key: SortKey): SortDirection {
     return COLUMNS.find((c) => c.key === key)?.best === "low" ? "asc" : "desc";
 }
 
-export interface Cell {
+interface Cell {
     text: string;
     bar: number | null; // % of the column maximum
     fill: number; // memory: % of the bar that is in VRAM, the rest is CPU RAM
@@ -227,10 +227,10 @@ export function sortRows(rows: TableRow[], key: SortKey, dir: SortDirection): Ta
 
 // --- chart ------------------------------------------------------------------
 
-export type OverviewPoint = ChartPoint & { rank: Rank };
-export type OverviewChart = Omit<Chart, "points"> & { points: OverviewPoint[] };
+type OverviewPoint = ChartPoint & { rank: Rank };
+type OverviewChart = Omit<Chart, "points"> & { points: OverviewPoint[] };
 
-export function buildOverviewChart(
+function buildOverviewChart(
     models: Pick<ModelStats, "model" | "mean" | "median_cps">[],
     display: (model: string) => string,
     recommended: string | null | undefined,

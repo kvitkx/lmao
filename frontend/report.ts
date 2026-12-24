@@ -55,7 +55,7 @@ export function questionLabel(question: { id: string; tag?: string }): string {
     return `${question.id}${tag}`;
 }
 
-export interface MatrixCell {
+interface MatrixCell {
     text: string;
     warn: boolean;
     muted: boolean;
@@ -153,7 +153,7 @@ function pad2digits(number: number): string {
     return String(number).padStart(2, "0");
 }
 
-export type QuestionEntry = EvalEntry & {
+type QuestionEntry = EvalEntry & {
     model: string;
     short: string;
     rank: number | null;
@@ -286,7 +286,7 @@ export const CATEGORY_ORDER: string[] = [
     "garbage",
 ];
 
-export interface Distribution {
+interface Distribution {
     n: number;
     rows: { label: string; count: number; warn: boolean; pct: number; text: string }[];
 }
@@ -466,7 +466,7 @@ export function buildChart(
     };
 }
 
-export interface RankInfo {
+interface RankInfo {
     rank: number;
     n: number;
     best: number;

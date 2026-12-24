@@ -21,7 +21,7 @@ import {
 } from "../providers.ts";
 import { errorText, sendJson, slice } from "./shared.ts";
 
-export type ResetKind = "answer" | "grade" | "reference";
+type ResetKind = "answer" | "grade" | "reference";
 
 export function editsSlice() {
     return slice({

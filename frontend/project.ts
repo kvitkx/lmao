@@ -13,7 +13,7 @@ export const PROJECT_FILE_NAME = "lmao-project.jsonl";
 // A file the UI cannot import: the message is shown to the user as is.
 export class ProjectFileError extends Error {}
 
-export interface ImportedCase {
+interface ImportedCase {
     id: string;
     tag: string;
     question: string;
@@ -22,7 +22,7 @@ export interface ImportedCase {
 }
 
 // How a provider of the file stands against the connected ones.
-export type ProviderIssue = "bound" | "conflict" | "missing";
+type ProviderIssue = "bound" | "conflict" | "missing";
 
 // Reply of POST /api/project/import: the setup form, in the shape of the
 // /api/evaluate payload, and how the providers of the file stand.
@@ -53,7 +53,7 @@ export function formCase(c: ImportedCase): Required<Omit<FormCase, "id" | "open"
     };
 }
 
-export interface ImportPlan {
+interface ImportPlan {
     judgeProvider: string | null; // the provider to select, or null to leave it
     judge: string | null; // the judge model to set; null: none of the file fits
     candidateProvider: string | null;
