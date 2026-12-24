@@ -35,7 +35,7 @@ A failed run of `security.yml` (daily, 01:34 UTC), `release.yml`, or `auto-bump.
 | `build-test` (release) | Check why the platform build or verification failed. |
 | `publish` (release) | Check why the multi-arch index failed to assemble or push. |
 | `github-release` (release) | Tagging failed after push; check release logs. |
-| `bump` (auto-bump) | Renew `MAINTENANCE_TOKEN` in Actions and Dependabot secrets. Test with `dry-run`. |
+| `bump` (auto-bump) | Check `MAINTENANCE_APP_ID` and `MAINTENANCE_APP_PRIVATE_KEY` in Actions and Dependabot secrets and verify the App installation. Test with `dry-run`. |
 
 For forks, run `make PUBLISHED_IMAGE=<image> scan-published`.
 
@@ -54,10 +54,10 @@ The workflow skips without error if the last release run is red, a bump PR is op
 | Ruleset `Protect main` | Squash only, linear history, dismiss stale reviews, resolve threads, 0 approvals; required checks: `Check workflows`, `Check code`, `Check image` |
 | Ruleset `Protect v* tags` | Block deletion, update, and force push |
 | Repository | `allow_auto_merge=true`, `delete_branch_on_merge=true` |
-| Secret `MAINTENANCE_TOKEN` | Fine-grained PAT (Contents, Issues, Pull requests read/write; Actions read) |
+| Secrets `MAINTENANCE_APP_ID`, `MAINTENANCE_APP_PRIVATE_KEY` | GitHub App (`Contents` and `Pull requests` read/write), installed on `kvitkx/lmao` |
 | Secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | Docker Hub push credentials |
 | Variable `DOCKERHUB_REPOSITORY` | `namespace/name` of the Docker Hub image |
 | Label `maintenance` | Created by the alert script if missing |
 
-- Store `MAINTENANCE_TOKEN` in both **Actions secrets** (`auto-bump.yml`) and **Dependabot secrets** (`gh secret set MAINTENANCE_TOKEN --app dependabot`). Without it, PRs created by `GITHUB_TOKEN` will not trigger required workflows.
+- Store `MAINTENANCE_APP_ID` and `MAINTENANCE_APP_PRIVATE_KEY` in both **Actions secrets** (`auto-bump.yml`) and **Dependabot secrets** (`dependabot-automerge.yml`). Without them, PRs created by `GITHUB_TOKEN` will not trigger required workflows.
 - GitHub disables scheduled workflows after 60 days without repository activity (Dependabot merges do not count). Re-enable them in the **Actions** tab.
