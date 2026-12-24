@@ -407,20 +407,21 @@ def _result_records(
     return records
 
 
-def _group(records: list[dict]) -> dict[str, list[dict]]:
-    groups = defaultdict(list)
+def group_records(records: list[dict]) -> dict[str, list[dict]]:
+    """Groups export records by their `type` field."""
+    groups: dict[str, list[dict]] = defaultdict(list)
     for record in records:
         groups[record["type"]].append(record)
     return groups
 
 
-def _slots(groups: dict) -> dict[tuple[str, str], dict]:
+def merge_slots(groups: dict[str, list[dict]]) -> dict[tuple[str, str], dict]:
     """The answer and the grade of each (question, candidate), merged."""
     slots: dict[tuple[str, str], dict] = {}
     for kind in ("answer", "grade"):
         for record in groups[kind]:
             row = slots.setdefault((record["question"], record["candidate"]), {})
-            failed = record["status"] == "judge_error"
+            failed = record.get("status") == "judge_error"
             for key, value in record.items():
                 if key == "status" and kind == "grade" and "status" in row:
                     if not failed:
@@ -468,7 +469,7 @@ def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
         *(("reference",) if selection.references else ()),
     ]
     rows = []
-    for (question_id, _), slot in _slots(groups).items():
+    for (question_id, _), slot in merge_slots(groups).items():
         question = questions[question_id]
         row = {
             **slot,
@@ -482,7 +483,7 @@ def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
 
 def _to_csv(records: list[dict], selection: Selection) -> str:
     """Result rows; without them the summary rows; without them the recipe."""
-    groups = _group(records)
+    groups = group_records(records)
     if selection.answers or selection.grades or selection.timings:
         columns, rows = _result_table(groups, selection)
     elif selection.summary and groups["summary"]:
@@ -582,15 +583,27 @@ def _recommendation(recommendation: dict) -> str:
     return f"No model was recommended ({details})."
 
 
-def _memory(stats: dict):
-    """GB in VRAM plus GB in RAM (offload), or all GB when it fits in VRAM."""
+def memory_parts(stats: dict) -> tuple[float | None, float | None]:
+    """Returns `(gpu_gb, cpu_gb)` for a model's memory footprint, or `(None, None)`."""
     total = stats.get("memory_bytes")
     if not total:
-        return None
+        return None, None
+    total_gb = total / BYTES_PER_GB
     vram = stats.get("vram_bytes")
     if vram is None or vram >= total:
-        return f"{total / BYTES_PER_GB:.1f}"
-    return f"{vram / BYTES_PER_GB:.1f}+{(total - vram) / BYTES_PER_GB:.1f}"
+        return total_gb, 0.0
+    vram_gb = vram / BYTES_PER_GB
+    return vram_gb, max(0.0, total_gb - vram_gb)
+
+
+def _memory(stats: dict) -> str | None:
+    """GB in VRAM plus GB in RAM (offload), or all GB when it fits in VRAM."""
+    gpu, cpu = memory_parts(stats)
+    if gpu is None:
+        return None
+    if cpu and cpu > 0:
+        return f"{gpu:.1f}+{cpu:.1f}"
+    return f"{gpu:.1f}"
 
 
 def _models_table(models: list) -> str:
@@ -653,7 +666,7 @@ def _answer_block(slot: dict) -> str:
 
 def _question_blocks(groups: dict, selection: Selection) -> list[str]:
     answers = defaultdict(list)
-    for (question_id, _), slot in _slots(groups).items():
+    for (question_id, _), slot in merge_slots(groups).items():
         answers[question_id].append(slot)
 
     blocks = []
@@ -676,7 +689,7 @@ def _question_blocks(groups: dict, selection: Selection) -> list[str]:
 
 
 def _to_markdown(records: list[dict], selection: Selection, title: str) -> str:
-    groups = _group(records)
+    groups = group_records(records)
     blocks = [f"# {_line(title)}", _meta(groups), *_setup(groups)]
     for record in groups["summary"]:
         blocks += _summary_blocks(record)
@@ -902,7 +915,7 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
         head = pdf_manifest(export.records, selection, report_title)
         truncated = False
         tables = None
-        groups = _group(export.records)
+        groups = group_records(export.records)
         counts = {
             f"{kind}s": len(groups[kind])
             for kind in ("question", "candidate", "answer", "grade")
@@ -910,7 +923,7 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
     else:
         head, truncated = _head(export.content.decode("utf-8"))
         tables = None
-        groups = _group(export.records)
+        groups = group_records(export.records)
         counts = {
             f"{kind}s": len(groups[kind])
             for kind in ("question", "candidate", "answer", "grade")
