@@ -15,7 +15,7 @@ GPU     ?= 0
 
 COMPOSE := scripts/dev/compose.sh
 
-.PHONY: help up run pull logs shell down format test css clean reset bump release-plan capture-llamacpp
+.PHONY: help up web cli cli-docker pull logs shell down format test css clean reset bump release-plan capture-llamacpp
 
 
 help:
@@ -46,8 +46,17 @@ help:
 up: ##> Start the app and optional runtime [ENV RUNTIME GPU MODELS_DIR]
 	scripts/dev/up.sh $(ENV) $(RUNTIME) $(GPU)
 
-run: static/css/app.css ##> Run the app on host with uv (builds CSS in Docker if missing)
+web: static/css/app.css ##> Run the web UI on host with uv (builds CSS in Docker if missing)
 	uv run --locked flask --app app run
+
+cli: ##> Run the headless CLI on host with uv [ARGS]
+	uv run --locked python cli.py $(ARGS)
+
+cli-docker: ##> Run the headless CLI in Docker [ENV RUNTIME GPU MODELS_DIR ARGS]
+	$(COMPOSE) $(ENV) $(RUNTIME) $(GPU) run --rm $(if $(shell [ -t 0 ] && echo y),,-T) \
+		-v "$(CURDIR):/work" -w /work -u "$$(id -u):$$(id -g)" \
+		-e LMAO_DATA_DIR=/work/data \
+		app python cli.py $(ARGS)
 
 pull: ##> Download a model into Ollama runtime: MODEL=<name> [ENV]
 	@test -n "$(MODEL)" || { echo "Usage: make pull MODEL=name" >&2; exit 1; }
@@ -90,7 +99,7 @@ static/css/app.css: $(CSS_SOURCES)
 	docker buildx build --target assets-out --output type=local,dest=static .
 	@touch $@
 
-# Hidden from help: `make up ENV=dev` and `make run` build the css themselves.
+# Hidden from help: `make up ENV=dev` and `make web` build the css themselves.
 # `make -B css` forces a rebuild (for example after deleting static/fonts).
 css: static/css/app.css
 

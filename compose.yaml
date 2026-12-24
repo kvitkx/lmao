@@ -2,6 +2,8 @@
 # `make up RUNTIME=...`; see scripts/compose-files.sh.
 services:
   app:
+    init: true
+    stop_grace_period: 30s
     restart: unless-stopped
     extra_hosts:
       # A runtime on the host is reached as host.docker.internal (Linux needs this line).
