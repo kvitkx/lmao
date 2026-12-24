@@ -105,12 +105,20 @@ export function planImport(
         if (usable(candidateId)) {
             candidateProvider = candidateId;
             const list = lists[candidateId];
-            selected =
-                list === undefined
-                    ? [...candidates]
-                    : candidates.filter((name) => list.some((m) => m.name === name));
-            const missing = candidates.filter((name) => !selected.includes(name));
-            if (missing.length) notes.push(`not installed: ${missing.join(", ")}`);
+            if (list === undefined) {
+                selected = [...candidates];
+            } else {
+                const installed = new Set(list.map((m) => m.name));
+                const missing: string[] = [];
+                for (const name of candidates) {
+                    if (installed.has(name)) {
+                        selected.push(name);
+                    } else {
+                        missing.push(name);
+                    }
+                }
+                if (missing.length) notes.push(`not installed: ${missing.join(", ")}`);
+            }
         } else if (candidateId !== judgeId) {
             notes.push(unusable(candidateId, project.provider_issues[candidateId]));
         }
