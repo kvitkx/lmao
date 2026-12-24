@@ -136,8 +136,9 @@ export function setupSlice() {
         },
 
         get selectedCloud(): ModelEntry | null {
+            const byName = new Map(this.candidateModels.map((m) => [m.name, m]));
             for (const name of this.selected) {
-                const entry = this.candidateModels.find((m) => m.name === name);
+                const entry = byName.get(name);
                 if (entry?.cloud) return entry;
             }
             return null;

@@ -1,6 +1,6 @@
 // Markdown of model output: parser, element tree and short names in a text. Pure; tested in tests/js/markdown.test.ts.
 
-export interface Inline {
+interface Inline {
     text: string;
     bold: boolean;
     code: boolean;
@@ -177,7 +177,7 @@ export function parseMarkdown(
 // an object is { tag, cls, attrs, children }. lmao.ts builds the DOM from it
 // with createElement and text nodes only, so nothing from a model is parsed
 // as HTML.
-export interface TreeElement {
+interface TreeElement {
     tag: string;
     cls: string;
     attrs: Record<string, string>;

@@ -13,7 +13,7 @@ export const PROJECT_FILE_NAME = "lmao-project.jsonl";
 // A file the UI cannot import: the message is shown to the user as is.
 export class ProjectFileError extends Error {}
 
-export interface ImportedCase {
+interface ImportedCase {
     id: string;
     tag: string;
     question: string;
@@ -22,7 +22,7 @@ export interface ImportedCase {
 }
 
 // How a provider of the file stands against the connected ones.
-export type ProviderIssue = "bound" | "conflict" | "missing";
+type ProviderIssue = "bound" | "conflict" | "missing";
 
 // Reply of POST /api/project/import: the setup form, in the shape of the
 // /api/evaluate payload, and how the providers of the file stand.
@@ -53,7 +53,7 @@ export function formCase(c: ImportedCase): Required<Omit<FormCase, "id" | "open"
     };
 }
 
-export interface ImportPlan {
+interface ImportPlan {
     judgeProvider: string | null; // the provider to select, or null to leave it
     judge: string | null; // the judge model to set; null: none of the file fits
     candidateProvider: string | null;
@@ -105,12 +105,20 @@ export function planImport(
         if (usable(candidateId)) {
             candidateProvider = candidateId;
             const list = lists[candidateId];
-            selected =
-                list === undefined
-                    ? [...candidates]
-                    : candidates.filter((name) => list.some((m) => m.name === name));
-            const missing = candidates.filter((name) => !selected.includes(name));
-            if (missing.length) notes.push(`not installed: ${missing.join(", ")}`);
+            if (list === undefined) {
+                selected = [...candidates];
+            } else {
+                const installed = new Set(list.map((m) => m.name));
+                const missing: string[] = [];
+                for (const name of candidates) {
+                    if (installed.has(name)) {
+                        selected.push(name);
+                    } else {
+                        missing.push(name);
+                    }
+                }
+                if (missing.length) notes.push(`not installed: ${missing.join(", ")}`);
+            }
         } else if (candidateId !== judgeId) {
             notes.push(unusable(candidateId, project.provider_issues[candidateId]));
         }

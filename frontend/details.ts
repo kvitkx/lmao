@@ -28,7 +28,7 @@ import type { Rank } from "./overview.ts";
 
 const GB = 1e9;
 
-export interface Who {
+interface Who {
     model: string;
     short: string;
     rank: Rank;
@@ -58,7 +58,7 @@ const who = (item: Item): Who => ({ model: item.model, short: item.short, rank: 
 
 // --- bars: score per GB, tokens per correct answer ----------------------------
 
-export interface Bar extends Who {
+interface Bar extends Who {
     width: number; // % of the track
     text: string;
     best: boolean;
@@ -103,7 +103,7 @@ function buildBars(items: Item[], spec: BarSpec): BarChart {
 
 // --- memory -------------------------------------------------------------------
 
-export interface MemoryBar extends Who {
+interface MemoryBar extends Who {
     width: number; // % of the longest bar
     gpu: number; // % of the bar that is in VRAM, the rest is CPU RAM
     text: string;
@@ -132,19 +132,19 @@ function buildMemory(items: Item[]): MemoryBar[] {
 
 // --- tokens against characters ------------------------------------------------
 
-export interface Tick {
+interface Tick {
     text: string;
     pos: number; // % along the axis
 }
 
-export interface ScatterPoint extends Who {
+interface ScatterPoint extends Who {
     left: number;
     bottom: number;
     title: string;
 }
 
 // A line of constant chars per token, from the origin to the edge of the plot.
-export interface Ray {
+interface Ray {
     label: string;
     title: string; // the model on it
     x2: number; // % of the width where it ends
@@ -152,7 +152,7 @@ export interface Ray {
     edge: "right" | "top"; // the edge of the plot it ends on
 }
 
-export interface Scatter {
+interface Scatter {
     points: ScatterPoint[];
     xTicks: Tick[];
     yTicks: Tick[];
@@ -234,19 +234,19 @@ function buildScatter(items: Item[]): Scatter {
 
 // --- answers by category ------------------------------------------------------
 
-export interface Segment {
+interface Segment {
     label: string;
     count: number;
     pct: number;
     cls: string;
 }
 
-export interface CategoryBar extends Who {
+interface CategoryBar extends Who {
     segments: Segment[];
     passText: string;
 }
 
-export interface Categories {
+interface Categories {
     bars: CategoryBar[];
     legend: { label: string; cls: string }[];
     threshold: number; // the pass-rate threshold of the recommendation, in %
@@ -335,7 +335,7 @@ function buildCategories(
 // percentile, not min to max: on a discrete scale almost every model has a 0
 // and a 100 somewhere, so min-max lines would all look the same. The extremes
 // stay in the tooltip.
-export interface SpreadPoint extends Who {
+interface SpreadPoint extends Who {
     left: number; // % of the width: the centre of the model's column
     low: number; // 25th percentile, a score 0..100
     high: number; // 75th percentile
@@ -346,7 +346,7 @@ export interface SpreadPoint extends Who {
     title: string;
 }
 
-export interface Spread {
+interface Spread {
     points: SpreadPoint[];
     yTicks: Tick[]; // fixed 0..100, so runs stay comparable
     missing: string[]; // models without a counted answer

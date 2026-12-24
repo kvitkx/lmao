@@ -4,11 +4,11 @@
 import type { Exposure, ProviderKind } from "../types/results.js";
 import type { PreflightCheck } from "./remote.ts";
 
-export type Lane = "exclusive" | "parallel";
+type Lane = "exclusive" | "parallel";
 export type ConfirmWhat = "url" | "cloud";
 export type Tone = "muted" | "fg" | "warn";
 
-export interface ProviderKey {
+interface ProviderKey {
     source: "env" | "file" | null;
     last4: string;
     env: string; // the variable that can hold the key
@@ -62,11 +62,11 @@ export const KIND_LABELS: Record<ProviderKind, string> = {
     openai_compat: "openai-compatible",
 };
 
-export const CLOUD_URL = "https://ollama.com";
+const CLOUD_URL = "https://ollama.com";
 
 // --- tags --------------------------------------------------------------------
 
-export type Hosting = "local" | "internet";
+type Hosting = "local" | "internet";
 
 // Where the models come from, whatever lane the provider runs in.
 export function hostingOf(provider: Pick<Provider, "private">): Hosting {
@@ -117,7 +117,7 @@ export function modelBadges(provider: Provider, model: ModelEntry): Badge[] {
 
 // --- what is shown -------------------------------------------------------------
 
-export type PickerMode = "none" | "single" | "several";
+type PickerMode = "none" | "single" | "several";
 
 // None: connect a runtime. One: no picker. Several: a picker of those connected.
 export function pickerMode(providers: Provider[]): PickerMode {
@@ -130,14 +130,14 @@ export function addableKinds(kinds: KindInfo[]): ProviderKind[] {
     return kinds.filter((kind) => kind.addable).map((kind) => kind.name);
 }
 
-export function keyText(provider: Provider): string {
+function keyText(provider: Provider): string {
     const { source, last4, env } = provider.key;
     if (source === "env") return `key from ${env}`;
     if (source === "file") return last4 ? `key ••••${last4}` : "key saved";
     return provider.kind === "ollama" ? "" : "no key";
 }
 
-export function priceText(provider: Provider): string {
+function priceText(provider: Provider): string {
     if (provider.price_in === null || provider.price_out === null) return "";
     return `$${provider.price_in} in · $${provider.price_out} out per 1M tokens`;
 }
@@ -180,7 +180,7 @@ export interface ProviderTest {
     warnings: string[];
 }
 
-export interface StatusLine {
+interface StatusLine {
     dot: boolean;
     tone: string;
     text: string;

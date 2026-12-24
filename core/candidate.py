@@ -15,15 +15,6 @@ from .scoring import STATUS_GENERATION_ERROR, STATUS_OK, STATUS_TRUNCATED
 from .store import KIND_ANSWER, CallRecord
 
 
-def answer_candidates(
-    run: Run,
-    on_answer: Callable[[str, str, str], None] | None = None,
-) -> None:
-    """Runs every candidate sequentially over its pending questions."""
-    for candidate in run.project.candidates:
-        answer_candidate(run, candidate, on_answer)
-
-
 def answer_candidate(
     run: Run,
     candidate: Candidate,

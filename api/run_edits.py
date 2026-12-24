@@ -40,7 +40,7 @@ def _check_models(svc: Services, provider_id: str, models: list[str]) -> None:
     record = record_of(svc.providers, provider_id)
     client = svc.providers.client(record.id, models=models)
     if PROVIDER_KINDS[record.kind].verify_models:
-        installed = client.get_models()
+        installed = set(client.get_models())
         missing = [model for model in models if model not in installed]
         if missing:
             raise ApiError(f"Models are not installed: {', '.join(missing)}.")

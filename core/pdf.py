@@ -17,6 +17,7 @@ from typing import Any, Literal
 from fpdf import FPDF
 
 from .checkpoint import RUN_COMPLETED
+from .export import group_records, memory_parts, merge_slots
 from .scoring import BYTES_PER_GB
 
 Theme = Literal["dark", "light"]
@@ -143,30 +144,6 @@ def _short_model(name: str, limit: int = 24) -> str:
     return name if len(name) <= limit else name[: limit - 1] + "…"
 
 
-def _group_records(records: list[dict]) -> dict[str, list[dict]]:
-    groups: dict[str, list[dict]] = defaultdict(list)
-    for record in records:
-        groups[record["type"]].append(record)
-    return groups
-
-
-def _merge_slots(groups: dict[str, list[dict]]) -> dict[tuple[str, str], dict]:
-    slots: dict[tuple[str, str], dict] = {}
-    for kind in ("answer", "grade"):
-        for record in groups[kind]:
-            row = slots.setdefault((record["question"], record["candidate"]), {})
-            failed = record.get("status") == "judge_error"
-            for key, value in record.items():
-                if key == "status" and kind == "grade" and "status" in row:
-                    if not failed:
-                        continue
-                elif key == "error" and value is None:
-                    row.setdefault(key, None)
-                    continue
-                row[key] = value
-    return slots
-
-
 def _pareto_indices(points: list[tuple[float, float]]) -> list[int]:
     """Indices of non-dominated points (higher x and higher y are better), sorted by x."""
     order = sorted(
@@ -194,20 +171,8 @@ def _compute_percentiles(values: list[float]) -> tuple[float, float, float, floa
     return quartiles[0], quartiles[1], quartiles[2], statistics.fmean(ordered)
 
 
-def _memory_parts(stats: dict) -> tuple[float | None, float | None]:
-    total = stats.get("memory_bytes")
-    if not total:
-        return None, None
-    total_gb = total / BYTES_PER_GB
-    vram = stats.get("vram_bytes")
-    if vram is None or vram >= total:
-        return total_gb, 0.0
-    vram_gb = vram / BYTES_PER_GB
-    return vram_gb, max(0.0, total_gb - vram_gb)
-
-
 def _memory_text(stats: dict) -> str:
-    gpu, cpu = _memory_parts(stats)
+    gpu, cpu = memory_parts(stats)
     if gpu is None:
         return _MISSING
     if cpu and cpu > 0.01:
@@ -355,7 +320,7 @@ def _section_titles(selection: Any, groups: dict[str, list[dict]]) -> list[str]:
         sections.extend(["01 summary", "02 models", "03 speed vs quality"])
     elif selection.judge_summary and groups["summary"]:
         sections.append("01 summary (judge text)")
-    slots = _merge_slots(groups)
+    slots = merge_slots(groups)
     has_models = bool(groups["summary"] and groups["summary"][0].get("models"))
     has_slots = bool(slots)
     if has_models or has_slots:
@@ -378,7 +343,7 @@ def pdf_manifest(
     records: list[dict], selection: Any, title: str, theme: Theme = "light"
 ) -> str:
     """Text preview shown in `04 preview` instead of binary PDF bytes."""
-    groups = _group_records(records)
+    groups = group_records(records)
     sections = _section_titles(selection, groups)
     lines = [
         f"PDF report: {_one_line(title)}",
@@ -918,7 +883,7 @@ def _draw_details(
         )
         mem_rows = []
         for m in ranked:
-            gpu, cpu = _memory_parts(m)
+            gpu, cpu = memory_parts(m)
             lbl = _MISSING if gpu is None else f"{gpu + (cpu or 0.0):.1f} GB"
             mem_rows.append((m["_rank"], gpu, cpu, lbl))
         h4 = _draw_hbar_panel(
@@ -1435,8 +1400,8 @@ def render_pdf(
     if theme not in PALETTES:
         raise ValueError(f"Unknown PDF theme '{theme}'. Use 'light' or 'dark'.")
     palette = PALETTES[theme]
-    groups = _group_records(records)
-    slots = _merge_slots(groups)
+    groups = group_records(records)
+    slots = merge_slots(groups)
 
     pdf = _ReportPDF(title, palette)
     pdf.add_page()

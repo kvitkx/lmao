@@ -147,7 +147,7 @@ def resolve_clients(registry: Registry, project: Project) -> ProviderResolver:
         client = registry.client(provider.id, models=used)
         clients[provider.id] = client
         if PROVIDER_KINDS[provider.kind].verify_models:
-            installed = client.get_models()
+            installed = set(client.get_models())
             missing += [model for model in used if model not in installed]
     if missing:
         raise ApiError(f"Models are not installed: {', '.join(missing)}.")

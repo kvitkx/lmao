@@ -5,7 +5,6 @@ They are created once per app by `create_app` and read from
 and gets its own state.
 """
 
-import logging
 import os
 import threading
 from collections.abc import Callable
@@ -15,14 +14,11 @@ from flask import current_app
 
 from core.checkpoint import DATA_DIR
 from core.evaluator import EvaluationPipeline
-from core.legacy import migrate
 from core.registry import Registry
 from core.server_settings import SettingsStore
 
 from .run_store import RunStore
 from .tasks import TaskRegistry
-
-_log = logging.getLogger(__name__)
 
 
 def spawn_thread(target: Callable, *args) -> None:
@@ -54,8 +50,6 @@ class Services:
 def build_services() -> Services:
     """The real objects: everything the server stores lives under DATA_DIR."""
     providers = Registry(DATA_DIR)
-    for note in migrate(providers, DATA_DIR):
-        _log.warning(note)
     pipeline = EvaluationPipeline()
     return Services(
         pipeline=pipeline,

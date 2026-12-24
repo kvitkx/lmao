@@ -6,7 +6,7 @@ import type { ModelEntry } from "./providers.ts";
 
 export type GradeMode = "regrade_all" | "grade_remaining";
 
-export interface GradeModeOption {
+interface GradeModeOption {
     value: GradeMode;
     label: string;
     hint: string;
