@@ -32,7 +32,7 @@ Select a judge model, candidate models, and your questions. `lmao` runs each can
 - **One local model at a time:** fits on a single GPU or CPU.
 - **Deterministic scoring:** Python computes all scores and the recommendation; the judge writes only the summary.
 - **Default rule:** grades run 0–100 (`70+` passes). `lmao` recommends the fastest model with at least a `70%` pass rate, or the highest median score if none reaches `70%`.
-- **Resumable runs and export:** stop and resume any run, even after a restart, and export runs to JSONL, CSV, Markdown, or SQLite.
+- **Resumable runs and export:** stop and resume any run, even after a restart, and export runs to JSON, JSONL, CSV, Markdown, PDF, or SQLite.
 
 ## Quick start
 
@@ -71,6 +71,7 @@ Connect at least one provider for the judge and candidate models:
 - [DESIGN](docs/DESIGN.md): UI specification
 - [CONTRIBUTING](CONTRIBUTING.md): development, tests, commits, and releases
 - [SECURITY](SECURITY.md): security model and vulnerability reporting (`lmao` has no authentication; do not expose its port to a network)
+- [CLI](docs/cli.md): headless runner, resume, validation, and export
 - [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) · [Releases](https://github.com/kvitkx/lmao/releases)
 
 ## License

@@ -1,7 +1,7 @@
 // The export tab: what is included, the format, the request and the preview.
 // Pure; tested in tests/js/export.test.ts. The files are built by core/export.py.
 
-export const FORMATS = ["jsonl", "csv", "md", "sqlite", "pdf"] as const;
+export const FORMATS = ["json", "jsonl", "csv", "markdown", "sqlite", "pdf"] as const;
 export type ExportFormat = (typeof FORMATS)[number];
 
 export type Flag =
@@ -116,17 +116,19 @@ export const PRESETS: { key: PresetKey; label: string; hint: string }[] = [
 ];
 
 export const FORMAT_HINTS: Record<ExportFormat, string> = {
+    json: "versioned lmao.report/1 JSON report for scripts, CI and tools",
     jsonl: "records of a project file: runs again, and the setup import reads it",
     csv: "one row per answer; without answers, the summary or the setup",
-    md: "a report to read: the setup, the summary and every answer",
+    markdown: "a report to read: the setup, the summary and every answer",
     sqlite: "the whole run file, as the app keeps it",
     pdf: "a printable vector report: summary, charts, models and selected details",
 };
 
 export const PREVIEW_HINTS: Record<ExportFormat, string> = {
+    json: "the JSON report document",
     jsonl: "the first records of the file",
     csv: "the first rows of the file",
-    md: "the first lines of the file",
+    markdown: "the first lines of the file",
     sqlite: "the tables of the run file",
     pdf: "the sections of the PDF report",
 };

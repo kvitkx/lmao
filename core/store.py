@@ -35,6 +35,7 @@ from typing import Self
 
 from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
 from .edits import GRADE_MODES, REGRADE_ALL
+from .events import PERSISTENT_EVENT_TYPES
 from .kinds import PROVIDER_KINDS
 from .project import (
     Project,
@@ -238,6 +239,13 @@ CREATE TABLE analyses (
     summary TEXT NOT NULL,
     call_id TEXT REFERENCES calls (id),
     at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL
 );
 
 -- A reset is newer than a row when its id is greater (ids are time-ordered).
@@ -640,7 +648,50 @@ class Store:
         except ProjectError as e:
             connection.close()
             raise StoreError(f"cannot read the project of this run: {e}") from None
+        if not readonly:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS events ("
+                "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "ts TEXT NOT NULL, type TEXT NOT NULL, payload TEXT NOT NULL)"
+            )
+            connection.commit()
         return cls(path, project, connection)
+
+    def append_event(self, event: dict) -> int | None:
+        """Persists a v1 event when its type is persistent; returns its `seq`."""
+        event_type = event.get("type")
+        if event_type not in PERSISTENT_EVENT_TYPES:
+            return None
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO events (ts, type, payload) VALUES (?, ?, ?)",
+                (event["ts"], event_type, json.dumps(event, ensure_ascii=False)),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+
+    def events(self, *, after_seq: int = 0) -> list[dict]:
+        """Returns persisted v1 events ordered by `seq` strictly above `after_seq`."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT seq, payload FROM events WHERE seq > ? ORDER BY seq",
+                (after_seq,),
+            ).fetchall()
+        out: list[dict] = []
+        for seq, payload in rows:
+            item = json.loads(payload)
+            item["seq"] = seq
+            out.append(item)
+        return out
+
+    def mark_stopped_if_running(self) -> bool:
+        """Marks a crashed `running` run as `stopped`; returns True if changed."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE run SET status = 'stopped' WHERE status = 'running'"
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
 
     def close(self) -> None:
         with self._lock:

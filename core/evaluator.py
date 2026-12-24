@@ -27,7 +27,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from .candidate import answer_candidate
-from .checkpoint import HISTORY_DIR, RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
+from .checkpoint import DATA_DIR, RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
 from .judging import (
     grade_answer,
     grade_answers,
@@ -56,9 +56,10 @@ class EvaluationPipeline:
         durable (bool): Whether every step is flushed to disk (see `Store`).
     """
 
-    def __init__(self, durable: bool = True):
+    def __init__(self, durable: bool = True, *, data_dir: str = DATA_DIR):
         """Initializes the EvaluationPipeline and creates the history directory."""
-        self.history_dir = HISTORY_DIR
+        self.data_dir = data_dir
+        self.history_dir = os.path.join(data_dir, "history")
         self.durable = durable
         os.makedirs(self.history_dir, exist_ok=True)
 

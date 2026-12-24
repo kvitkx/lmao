@@ -7,6 +7,7 @@ when the client was allowed to send cloud models.
 """
 
 import json
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -97,7 +98,7 @@ class OllamaClient(Provider):
             models = [model["name"] for model in response.json().get("models", [])]
             return models
         except Exception as e:
-            print(f"Error fetching models: {e}")
+            print(f"Error fetching models: {e}", file=sys.stderr)
             return []
 
     def get_model_sizes(self) -> dict:
@@ -119,7 +120,7 @@ class OllamaClient(Provider):
                 for model in response.json().get("models", [])
             }
         except Exception as e:
-            print(f"Error fetching model sizes: {e}")
+            print(f"Error fetching model sizes: {e}", file=sys.stderr)
             return {}
 
     def get_loaded(self, model: str) -> dict | None:
@@ -150,7 +151,7 @@ class OllamaClient(Provider):
                         "size_vram": item.get("size_vram", 0),
                     }
         except requests.RequestException as e:
-            print(f"Error reading loaded models: {e}")
+            print(f"Error reading loaded models: {e}", file=sys.stderr)
         return None
 
     def generate(
@@ -344,13 +345,16 @@ class OllamaClient(Provider):
             refuse_redirect(response)
             response.raise_for_status()
         except requests.RequestException as e:
-            print(f"Error unloading {model}: {e}")
+            print(f"Error unloading {model}: {e}", file=sys.stderr)
             return False
         for _ in range(UNLOAD_POLLS):
             if self.get_loaded(model) is None:
                 return True
             time.sleep(UNLOAD_POLL_SEC)
-        print(f"{model} is still loaded after {UNLOAD_POLLS * UNLOAD_POLL_SEC:g} s.")
+        print(
+            f"{model} is still loaded after {UNLOAD_POLLS * UNLOAD_POLL_SEC:g} s.",
+            file=sys.stderr,
+        )
         return False
 
     def get_version(self) -> str | None:
@@ -369,6 +373,6 @@ class OllamaClient(Provider):
             response.raise_for_status()
             version = response.json().get("version")
         except requests.RequestException as e:
-            print(f"Error reading the Ollama version: {e}")
+            print(f"Error reading the Ollama version: {e}", file=sys.stderr)
             return None
         return version if isinstance(version, str) else None

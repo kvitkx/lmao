@@ -6,6 +6,8 @@ from datetime import datetime
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from core.checkpoint import RESUMABLE_RUNS, replay_events
+from core.errors import LockBusy
+from core.lock import RunnerLock, lock_path
 from core.project import Execution, Project, ProjectError, build_project
 from core.provider import ProviderResolver
 
@@ -41,25 +43,31 @@ def run_task(
     task = svc.registry.get(task_id)
     cancel = task.cancel if task is not None else None
     try:
-        if project is None:
-            svc.pipeline.resume_evaluation(
-                task_id,
-                svc.registry.publish,
-                providers,
-                cancel=cancel,
-                notes=facts.notes,
-            )
-        else:
-            svc.pipeline.run_evaluation(
-                task_id,
-                project,
-                svc.registry.publish,
-                providers,
-                cancel=cancel,
-                mode=facts.mode,
-                exposures=facts.exposures,
-                notes=facts.notes,
-            )
+        with RunnerLock(lock_path(svc.pipeline.data_dir)):
+            if project is None:
+                svc.pipeline.resume_evaluation(
+                    task_id,
+                    svc.registry.publish,
+                    providers,
+                    cancel=cancel,
+                    notes=facts.notes,
+                )
+            else:
+                svc.pipeline.run_evaluation(
+                    task_id,
+                    project,
+                    svc.registry.publish,
+                    providers,
+                    cancel=cancel,
+                    mode=facts.mode,
+                    exposures=facts.exposures,
+                    notes=facts.notes,
+                )
+    except LockBusy as e:
+        svc.registry.publish(
+            task_id,
+            {"type": "error", "message": f"Runner busy: {e}."},
+        )
     except Exception as e:
         # Only the class of the failure reaches the stream; the traceback is in
         # the server log.
@@ -109,6 +117,11 @@ def start_evaluation():
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     task_id = f"run_{first_tag}_{timestamp}"
 
+    try:
+        with RunnerLock(lock_path(svc.pipeline.data_dir)):
+            pass
+    except LockBusy as exc:
+        raise ApiError(str(exc), 409) from None
     queued = svc.registry.add_if_idle(
         task_id, events=[{"type": "info", "message": "Task queued for execution."}]
     )
@@ -183,6 +196,11 @@ def resume_evaluation(task_id: str):
     providers = resolve_clients(svc.providers, project)
 
     facts = describe_run(svc.providers, project)
+    try:
+        with RunnerLock(lock_path(svc.pipeline.data_dir)):
+            pass
+    except LockBusy as exc:
+        raise ApiError(str(exc), 409) from None
     queued = svc.registry.add_if_idle(
         task_id, events=[{"type": "info", "message": "Run resumed."}, *replayed]
     )

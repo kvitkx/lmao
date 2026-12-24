@@ -7,6 +7,7 @@ confirmed is a 409 at the request and never a failed run.
 
 from typing import NamedTuple
 
+from core.errors import ValidationError
 from core.evaluator import MODE_CLOUD, MODE_LOCAL
 from core.kinds import EXCLUSIVE, PROVIDER_KINDS, is_cloud_model, placement
 from core.locality import NETWORK, locate
@@ -14,6 +15,7 @@ from core.project import Project
 from core.project import Provider as ProjectProvider
 from core.provider import ProviderResolver
 from core.registry import InvalidProvider, ProviderRecord, Registry
+from core.registry import resolve_clients as core_resolve_clients
 
 from .errors import ApiError
 
@@ -135,23 +137,10 @@ def resolve_clients(registry: Registry, project: Project) -> ProviderResolver:
         ConfirmationRequired: A destination or a cloud route was not confirmed.
         ApiError: 400 if a model of a local runtime is not installed.
     """
-    models: dict[str, list[str]] = {provider.id: [] for provider in project.providers}
-    models[project.judge.provider].append(project.judge.model)
-    for candidate in project.candidates:
-        models[candidate.provider].append(candidate.model)
-
-    clients = {}
-    missing: list[str] = []
-    for provider in project.providers:
-        used = list(dict.fromkeys(models[provider.id]))
-        client = registry.client(provider.id, models=used)
-        clients[provider.id] = client
-        if PROVIDER_KINDS[provider.kind].verify_models:
-            installed = set(client.get_models())
-            missing += [model for model in used if model not in installed]
-    if missing:
-        raise ApiError(f"Models are not installed: {', '.join(missing)}.")
-    return ProviderResolver(clients)
+    try:
+        return core_resolve_clients(registry, project)
+    except ValidationError as exc:
+        raise ApiError(str(exc)) from None
 
 
 def check_unchanged(registry: Registry, project: Project) -> None:
