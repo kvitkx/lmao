@@ -779,6 +779,28 @@ class Registry:
         return _CLIENTS[record.kind](location.url, key, cloud_ok)
 
 
+def _inline_client(provider, models: Iterable[str], policy: ResolvePolicy) -> Provider:
+    """Builds a client directly from an inline project provider (CLI mode)."""
+    try:
+        location = locate(provider.base_url, "user")
+    except fields.InvalidField as e:
+        raise InvalidProvider(e.code) from None
+    uses_cloud_model = PROVIDER_KINDS[provider.kind].names_cloud and any(
+        is_cloud_model(model) for model in models
+    )
+    if location.exposure == NETWORK and not policy.allow_cloud:
+        raise ValidationError(
+            f"Provider '{provider.id}' uses a network URL and requires --allow-cloud."
+        )
+    if uses_cloud_model and not policy.allow_cloud:
+        raise ValidationError(f"Cloud provider '{provider.id}' requires --allow-cloud.")
+    cloud_ok = uses_cloud_model and policy.allow_cloud
+    key = ""
+    if provider.auth_env:
+        key = fields.clean_key(os.environ.get(provider.auth_env, ""))
+    return _CLIENTS[provider.kind](location.url, key, cloud_ok)
+
+
 def resolve_clients(
     registry: Registry,
     project,
@@ -805,9 +827,13 @@ def resolve_clients(
 
     clients = {}
     missing: list[str] = []
+    known_ids = {r.id for r in registry.records()} if policy is not None else set()
     for provider in project.providers:
         used = list(dict.fromkeys(models[provider.id]))
-        client = registry.client(provider.id, models=used, policy=policy)
+        if policy is not None and provider.id not in known_ids and provider.base_url:
+            client = _inline_client(provider, used, policy)
+        else:
+            client = registry.client(provider.id, models=used, policy=policy)
         clients[provider.id] = client
         if PROVIDER_KINDS[provider.kind].verify_models:
             installed = set(client.get_models())
