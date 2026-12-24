@@ -966,26 +966,6 @@ class Store:
                     "question_id": row[3],
                 }
 
-    def has_reference(self, question_id: str) -> bool:
-        with self._lock:
-            return (
-                self._conn.execute(
-                    "SELECT 1 FROM reference_answers WHERE question_id = ? LIMIT 1",
-                    (question_id,),
-                ).fetchone()
-                is not None
-            )
-
-    def is_answer_graded(self, answer_id: str) -> bool:
-        with self._lock:
-            return (
-                self._conn.execute(
-                    f"SELECT 1 FROM latest_answers a WHERE a.id = ? AND {_GRADED}",
-                    (answer_id,),
-                ).fetchone()
-                is not None
-            )
-
     def grading_input(self, answer_id: str) -> dict:
         """Returns the minimal input needed to grade one answer."""
         with self._lock:
