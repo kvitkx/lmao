@@ -7,9 +7,9 @@ name: Auto bump
 # in docs/MAINTENANCE.md. Run it by hand with `dry-run` to see the decision
 # without opening a pull request.
 #
-# The PR is created with MAINTENANCE_TOKEN: created with GITHUB_TOKEN, the
+# The PR is created with a GitHub App installation token: created with GITHUB_TOKEN, the
 # pull request would never run its required checks (events from GITHUB_TOKEN
-# start no workflows). Without the secret the run goes red. Merging the PR
+# start no workflows). Without the App secrets the run goes red. Merging the PR
 # stays manual: it is the release button.
 
 on:
@@ -52,9 +52,18 @@ jobs:
         if: ${{ !inputs.dry-run }}
         uses: ./.github/actions/setup-docker # zizmor: ignore[self-repository]
 
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.MAINTENANCE_APP_ID }}
+          private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Open the release PR
         env:
-          GH_TOKEN: ${{ secrets.MAINTENANCE_TOKEN || github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           DRY_RUN: ${{ inputs.dry-run && '1' || '' }}
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
@@ -64,7 +73,7 @@ jobs:
 
   alert:
     name: Maintenance alert
-    # A red run usually means that MAINTENANCE_TOKEN expired. One issue for the
+    # A red run usually means the GitHub App secrets are missing or revoked. One issue for the
     # whole workflow: a failed run opens or updates it, the first green run
     # closes it (scripts/ci/maintenance-alert.sh). Main only.
     needs: bump
