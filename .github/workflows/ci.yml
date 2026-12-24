@@ -66,6 +66,21 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dependency review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
   check-code:
     name: Check code
     needs: changes
@@ -93,7 +108,7 @@ jobs:
           path: |
             coverage.xml
             htmlcov/
-          retention-days: 14
+          retention-days: 30
           if-no-files-found: ignore
 
   check-image:

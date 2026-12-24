@@ -6,6 +6,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: production
+    mem_limit: "${LMAO_APP_MEM_LIMIT:-1g}"
+    cpus: "${LMAO_APP_CPUS:-1.0}"
     ports:
       - "127.0.0.1:2866:5000"
     environment:

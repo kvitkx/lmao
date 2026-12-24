@@ -15,7 +15,7 @@ GPU     ?= 0
 
 COMPOSE := scripts/dev/compose.sh
 
-.PHONY: help up up-cli run-gui run-cli pull logs shell down format test css clean reset bump release-plan capture-llamacpp
+.PHONY: help up up-cli run-gui run-cli pull logs shell down format test css backup restore clean reset bump release-plan capture-llamacpp
 
 
 help:
@@ -37,6 +37,9 @@ help:
 		'MODELS_DIR' 'Folder with .gguf files for RUNTIME=llamacpp (read-only)' \
 		'MODEL' 'Model name to download (required for pull)' \
 		'ARGS' 'Arguments for run-cli, up-cli, or pytest (e.g. ARGS="validate p.jsonl")' \
+		'OUT' 'Output path for backup (default: backups/lmao-<timestamp>.tar.gz)' \
+		'FILE' 'Backup archive path for restore' \
+		'YES' 'Set to 1 to skip confirmation prompts for reset/restore' \
 		'PART' 'patch | minor | major (+ alpha | beta | rc | stable)'
 	@printf '\nTip: pass the same ENV, RUNTIME, and GPU to logs and shell as you used for up.\n'
 
@@ -117,8 +120,15 @@ capture-llamacpp:
 clean: ##> Remove reports and caches
 	scripts/dev/clean.sh
 
-reset: ##> [!] Delete caches, containers, prod history, saved providers, keys (keeps models)
-	scripts/dev/clean.sh --volumes
+backup: ##> Back up prod app_data volume (SQLite history, settings, keys) [OUT]
+	scripts/dev/backup.sh $(OUT)
+
+restore: ##> [!] Restore prod app_data volume from archive: FILE=<path> [YES=1]
+	@test -n "$(FILE)" || { echo "Usage: make restore FILE=backups/archive.tar.gz [YES=1]" >&2; exit 1; }
+	scripts/dev/restore.sh $(if $(filter 1 true yes,$(YES)),--yes,) "$(FILE)"
+
+reset: ##> [!] Delete caches, containers, prod history, saved providers, keys [YES=1]
+	scripts/dev/clean.sh --volumes $(if $(filter 1 true yes,$(YES)),--yes,)
 
 ##@ Release
 

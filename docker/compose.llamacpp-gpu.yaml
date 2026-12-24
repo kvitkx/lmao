@@ -6,5 +6,5 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: all
+              count: "${LMAO_GPU_COUNT:-1}"
               capabilities: [gpu]
