@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 
+from .events import EventType, make_event
 from .provider import Provider, ProviderResolver
 from .settings import ResolvedExecution, resolve_execution
 
@@ -90,6 +91,7 @@ class Run:
         project=None,
         versions: dict | None = None,
         execution: ResolvedExecution | None = None,
+        on_event: Callable[[dict], None] | None = None,
     ):
         self.task_id = task_id
         self.callback = callback
@@ -108,6 +110,7 @@ class Run:
             project.execution if project is not None else None
         )
         self._in_flight: dict[str, int] = {}
+        self.on_event = on_event
         self._lock = threading.Lock()
 
     @contextmanager
@@ -139,6 +142,18 @@ class Run:
         """Marks one step as finished without an event (a skipped step)."""
         with self._lock:
             self._done += 1
+
+    def emit_v1(self, event_type: EventType, **fields) -> dict:
+        """Emits a v1 event, persisting it to `store` when persistent."""
+        with self._lock:
+            event = make_event(self.task_id, event_type, **fields)
+            if self.store is not None:
+                seq = self.store.append_event(event)
+                if seq is not None:
+                    event["seq"] = seq
+            if self.on_event is not None:
+                self.on_event(event)
+            return event
 
     def emit(self, event_type, phase, model=None, question=None, **extra) -> None:
         """Pushes an event carrying the phase, model, question and progress."""
