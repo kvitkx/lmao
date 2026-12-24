@@ -131,3 +131,37 @@ def test_llamacpp_runs_in_router_mode_and_reads_its_models_read_only():
     assert "create_host_path: false" in text
     gpu = (ROOT / "docker" / "compose.llamacpp-gpu.yaml").read_text(encoding="utf-8")
     assert re.search(r"server-cuda-v\d+\.\d+\.\d+@sha256:", gpu)
+
+
+def test_compose_prod_sets_configurable_app_limits_only():
+    prod = (ROOT / "compose.prod.yaml").read_text(encoding="utf-8")
+    assert 'mem_limit: "${LMAO_APP_MEM_LIMIT:-1g}"' in prod
+    assert 'cpus: "${LMAO_APP_CPUS:-1.0}"' in prod
+
+    for runtime in ("ollama", "llamacpp"):
+        base = (ROOT / "docker" / f"compose.{runtime}.yaml").read_text(encoding="utf-8")
+        assert "mem_limit:" not in base
+        assert "cpus:" not in base
+
+
+def test_gpu_overlays_default_to_one_gpu():
+    for runtime in ("ollama", "llamacpp"):
+        gpu = (ROOT / "docker" / f"compose.{runtime}-gpu.yaml").read_text(
+            encoding="utf-8"
+        )
+        assert 'count: "${LMAO_GPU_COUNT:-1}"' in gpu
+        assert "count: all" not in gpu
+
+
+def test_clean_sh_refuses_non_interactive_volume_reset():
+    import subprocess
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "dev" / "clean.sh"), "--volumes"],
+        input="",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "--yes" in (result.stderr + result.stdout)

@@ -56,6 +56,7 @@ Open **http://localhost:2866**. Stop with `make down`. Run `make help` for all c
 - **Docker image without cloning:** see [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) or pull `ghcr.io/kvitkx/lmao`. Images support `linux/amd64` and `linux/arm64`.
 - **Development or host `uv` run:** see [CONTRIBUTING](CONTRIBUTING.md).
 - **Data storage:** production stores history, providers, and keys in the `app_data` Docker volume (`/app/data`).
+- **Backups and reset:** run `make backup` (writes `backups/*.tar.gz`) and `make restore FILE=<path>` to back up or restore `app_data`. `make reset` asks for confirmation (pass `YES=1` to skip).
 
 ## Providers
 
