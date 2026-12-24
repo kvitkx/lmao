@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from . import fields
+from .errors import ValidationError
 from .jsonfile import read_json, write_private_json
 from .kinds import EXCLUSIVE, PARALLEL, PROVIDER_KINDS, is_cloud_model
 from .llamacpp_client import LlamaCppProvider
@@ -38,7 +39,7 @@ from .locality import NETWORK, SOURCE_ENV, SOURCE_USER, locate
 from .ollama_client import OllamaClient
 from .openai_client import OpenAIClient
 from .project import SECRET_PREFIX
-from .provider import Provider
+from .provider import Provider, ProviderResolver
 
 PROVIDERS_FILE = "providers.json"
 SECRETS_FILE = "secrets.json"
@@ -100,6 +101,21 @@ class InvalidProvider(ValueError):
     def __init__(self, code: str):
         super().__init__(ERROR_TEXTS[code])
         self.code = code
+
+
+@dataclass(frozen=True)
+class ResolvePolicy:
+    """Controls whether non-local and cloud providers may be resolved.
+
+    Attributes:
+        allow_cloud (bool): Permit network URLs and cloud models without
+            prior interactive confirmation in the registry.
+        allow_private_urls (bool): Permit private/LAN URLs when resolving
+            without interactive confirmation.
+    """
+
+    allow_cloud: bool = False
+    allow_private_urls: bool = False
 
 
 class ConfirmationRequired(Exception):
@@ -707,7 +723,13 @@ class Registry:
     def confirm(self, provider_id: str, what: str = CONFIRM_URL) -> ProviderRecord:
         return self.providers.confirm(provider_id, what)
 
-    def client(self, provider_id: str, models: Iterable[str] = ()) -> Provider:
+    def client(
+        self,
+        provider_id: str,
+        models: Iterable[str] = (),
+        *,
+        policy: ResolvePolicy | None = None,
+    ) -> Provider:
         """Builds the client of a provider, with its key.
 
         The guard: a `network` URL that the user has not confirmed gets no
@@ -730,13 +752,66 @@ class Registry:
             location = locate(record.base_url, record.url_source)
         except fields.InvalidField as e:
             raise InvalidProvider(e.code) from None
-        if location.exposure == NETWORK and record.confirmed_url != location.url:
-            raise ConfirmationRequired(record.id, location.url)
-        if (
-            PROVIDER_KINDS[record.kind].names_cloud
-            and not record.cloud_confirmed
-            and any(is_cloud_model(model) for model in models)
-        ):
-            raise ConfirmationRequired(record.id, CLOUD_URL, CONFIRM_CLOUD)
+        uses_cloud_model = PROVIDER_KINDS[record.kind].names_cloud and any(
+            is_cloud_model(model) for model in models
+        )
+        cloud_ok = record.cloud_confirmed
+        if policy is None:
+            if location.exposure == NETWORK and record.confirmed_url != location.url:
+                raise ConfirmationRequired(record.id, location.url)
+            if uses_cloud_model and not cloud_ok:
+                raise ConfirmationRequired(record.id, CLOUD_URL, CONFIRM_CLOUD)
+        else:
+            if location.exposure == NETWORK and not (
+                policy.allow_cloud or record.confirmed_url == location.url
+            ):
+                raise ValidationError(
+                    f"Provider '{record.id}' uses a network URL and requires "
+                    "--allow-cloud."
+                )
+            if uses_cloud_model and not (policy.allow_cloud or cloud_ok):
+                raise ValidationError(
+                    f"Cloud provider '{record.id}' requires --allow-cloud."
+                )
+            if uses_cloud_model and policy.allow_cloud:
+                cloud_ok = True
         key = self.secrets.key(record.id) or ""
-        return _CLIENTS[record.kind](location.url, key, record.cloud_confirmed)
+        return _CLIENTS[record.kind](location.url, key, cloud_ok)
+
+
+def resolve_clients(
+    registry: Registry,
+    project,
+    *,
+    policy: ResolvePolicy | None = None,
+) -> ProviderResolver:
+    """Builds clients for every provider referenced by a project.
+
+    Args:
+        registry (Registry): Provider and secret registry.
+        project (Project): Evaluation project definition.
+        policy (ResolvePolicy, optional): When provided, enforces policy flags
+            (raising `ValidationError`); when None, preserves interactive
+            `ConfirmationRequired` behavior for the Web API.
+
+    Raises:
+        ConfirmationRequired: When `policy` is None and a route is unconfirmed.
+        ValidationError: When policy denies a route or a local model is missing.
+    """
+    models: dict[str, list[str]] = {provider.id: [] for provider in project.providers}
+    models[project.judge.provider].append(project.judge.model)
+    for candidate in project.candidates:
+        models[candidate.provider].append(candidate.model)
+
+    clients = {}
+    missing: list[str] = []
+    for provider in project.providers:
+        used = list(dict.fromkeys(models[provider.id]))
+        client = registry.client(provider.id, models=used, policy=policy)
+        clients[provider.id] = client
+        if PROVIDER_KINDS[provider.kind].verify_models:
+            installed = set(client.get_models())
+            missing += [model for model in used if model not in installed]
+    if missing:
+        raise ValidationError(f"Models are not installed: {', '.join(missing)}.")
+    return ProviderResolver(clients)
