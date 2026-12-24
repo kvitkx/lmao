@@ -379,7 +379,12 @@ def render(
 
     elapsed = _fmt_elapsed(ts - state.started_at)
     status_icon = "#" if ascii_mode else "■"
-    title = f" lmao · {clean(state.project or 'run')} · {clean(state.run_id)}"
+    proj = clean(state.project)
+    rid = clean(state.run_id)
+    if proj and proj != rid:
+        title = f" lmao · {proj} · {rid}"
+    else:
+        title = f" lmao · {rid or proj or 'run'}"
     right = f"{status_icon} {state.status} · {elapsed}"
     gap = max(1, max_w - display_width(title) - display_width(right))
     lines.append(truncate(title + " " * gap + right, max_w))
@@ -487,13 +492,21 @@ def render(
 
     # Optional legend (only present states)
     if present_states and len(lines) + 2 <= rows:
-        legend_parts = []
+        legend_line = " "
+        legend_w = 1
         for st in _STATE_ORDER:
             if st in present_states:
                 g = _glyph_for(st, ascii_mode=ascii_mode, color=color)
-                legend_parts.append(f"{g} {_LEGEND_LABELS[st]}")
+                part = f"{g} {_LEGEND_LABELS[st]}"
+                part_w = display_width(part)
+                sep = "  " if legend_w > 1 else ""
+                sep_w = len(sep)
+                if legend_w + sep_w + part_w > max_w:
+                    break
+                legend_line += sep + part
+                legend_w += sep_w + part_w
         lines.append("")
-        lines.append(truncate(" " + "  ".join(legend_parts), max_w))
+        lines.append(legend_line)
 
     if len(lines) < rows:
         lines.append(truncate(footer_text, max_w))

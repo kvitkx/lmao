@@ -9,6 +9,7 @@ decode speed is known only when the server reports it (`timings` of llama.cpp).
 """
 
 import json
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -210,7 +211,7 @@ class OpenAIClient(Provider):
             # Only the type: the text of an exception is not ours to trust.
             status = getattr(getattr(e, "response", None), "status_code", None)
             self.last_error = f"HTTP {status}" if status else type(e).__name__
-            print(f"Error fetching models: {type(e).__name__}")
+            print(f"Error fetching models: {type(e).__name__}", file=sys.stderr)
             return []
 
     def generate(

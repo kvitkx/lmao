@@ -336,7 +336,7 @@ def test_get_models_does_not_log_the_exception_text(mock_get, capsys):
 
     assert _client().get_models() == []
 
-    output = capsys.readouterr().out
+    output = capsys.readouterr().err
     assert "sk-secret" not in output
     assert "ConnectionError" in output
 

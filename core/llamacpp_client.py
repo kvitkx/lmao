@@ -16,6 +16,7 @@ What differs from a plain OpenAI-compatible API:
 - A prompt that does not fit the window is reported as `overflow`.
 """
 
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -283,7 +284,7 @@ class LlamaCppProvider(OpenAIClient):
         try:
             entries = self._get("/models").get("data") or []
         except Exception as e:
-            print(f"Error fetching model sizes: {type(e).__name__}")
+            print(f"Error fetching model sizes: {type(e).__name__}", file=sys.stderr)
             return {}
         sizes = {}
         for entry in entries:
@@ -302,7 +303,7 @@ class LlamaCppProvider(OpenAIClient):
         try:
             entries = self._get("/models").get("data") or []
         except Exception as e:
-            print(f"Error reading the model info: {type(e).__name__}")
+            print(f"Error reading the model info: {type(e).__name__}", file=sys.stderr)
             return {}
         meta = next(
             (
@@ -325,7 +326,10 @@ class LlamaCppProvider(OpenAIClient):
         try:
             return self._get("/props")
         except Exception as e:
-            print(f"Error reading the server properties: {type(e).__name__}")
+            print(
+                f"Error reading the server properties: {type(e).__name__}",
+                file=sys.stderr,
+            )
             return {}
 
     def get_version(self) -> str | None:
