@@ -21,7 +21,6 @@ from dataclasses import dataclass, fields, replace
 
 from .checkpoint import RUN_COMPLETED, RUN_RUNNING, RUN_STOPPED
 from .edits import with_candidates
-from .pdf import pdf_manifest, render_pdf
 from .project import (
     MAX_PROJECT_BYTES,
     MAX_PROJECT_CHARS,
@@ -714,6 +713,8 @@ def _render(store: Store, snapshot: dict, fmt: str, selection: Selection) -> Exp
 
     report_title = title or snapshot["task_id"]
     if fmt == "pdf":
+        from .pdf import render_pdf
+
         return Export(render_pdf(records, selection, report_title), records)
     if fmt == "jsonl":
         text = _to_jsonl(records)
@@ -895,6 +896,8 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
             "candidates": len(project.candidates),
         }
     elif fmt == "pdf":
+        from .pdf import pdf_manifest
+
         report_title = store.status()["title"] or project.title or snapshot["task_id"]
         head = pdf_manifest(export.records, selection, report_title)
         truncated = False
