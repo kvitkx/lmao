@@ -262,7 +262,7 @@ def test_fence_is_longer_than_any_backtick_run_inside(text, expected):
 
 
 def test_markdown_has_the_sections_in_order(store):
-    markdown = _text(store, "md")
+    markdown = _text(store, "markdown")
     parts = [
         f"# {RUN}",
         "judge: j · mode: local",
@@ -282,7 +282,7 @@ def test_markdown_has_the_sections_in_order(store):
 
 
 def test_markdown_fences_answers_and_quotes_the_judge_text(store):
-    markdown = _text(store, "md")
+    markdown = _text(store, "markdown")
 
     assert "````\n```\n=x\n```\n````" in markdown
     assert "> ## Verdict\n> ```\n> never closed" in markdown
@@ -291,7 +291,7 @@ def test_markdown_fences_answers_and_quotes_the_judge_text(store):
 def test_markdown_leaves_out_what_was_not_selected(store):
     markdown = _text(
         store,
-        "md",
+        "markdown",
         judge=False,
         references=False,
         summary=False,
@@ -487,7 +487,7 @@ def test_a_selection_the_run_cannot_answer_is_refused(store, selection):
         build_export(store, "jsonl", selection)
 
 
-@pytest.mark.parametrize("fmt", ["jsonl", "csv", "md", "sqlite", "pdf"])
+@pytest.mark.parametrize("fmt", ["json", "jsonl", "csv", "markdown", "sqlite", "pdf"])
 def test_no_export_holds_a_key(make_run, services, remote, fmt):
     store = make_run(RUN, judge_provider="remote", status="completed")
 

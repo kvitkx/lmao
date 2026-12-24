@@ -15,7 +15,9 @@ Markdown blocks are fenced or quoted.
 import csv
 import io
 import json
+import os
 import re
+import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, fields, replace
 
@@ -42,12 +44,22 @@ from .store import Store
 
 # format -> MIME type
 FORMATS = {
+    "json": "application/json",
     "jsonl": "application/x-ndjson",
     "csv": "text/csv",
-    "md": "text/markdown",
+    "markdown": "text/markdown",
     "sqlite": "application/vnd.sqlite3",
     "pdf": "application/pdf",
 }
+EXTENSIONS = {
+    "json": "json",
+    "jsonl": "jsonl",
+    "csv": "csv",
+    "markdown": "md",
+    "sqlite": "sqlite",
+    "pdf": "pdf",
+}
+REPORT_SCHEMA = "lmao.report/1"
 PARAMETERS = tuple(param_specs())
 
 # What a preset changes in the selection of everything, and its default format.
@@ -708,7 +720,128 @@ def _check_selection(project: Project, selection: Selection) -> tuple[set, set]:
     )
 
 
-def _render(store: Store, snapshot: dict, fmt: str, selection: Selection) -> Export:
+def atomic_write_bytes(path: str, content: bytes) -> None:
+    """Writes `content` to `path` atomically via a temp file in the same dir."""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
+def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
+    """Builds the versioned `lmao.report/1` JSON report for a saved run.
+
+    `judgments` is always a list so multi-judge (`feat/multi-judge`) and human
+    control reviews can append entries without breaking the schema.
+    """
+    snap = snapshot if snapshot is not None else store.snapshot()
+    status_row = store.status()
+    raw_status = snap["status"]
+    run_status = RUN_STOPPED if raw_status == RUN_RUNNING else raw_status
+    project = store.project
+    candidates_by_id = {c.id: c for c in project.candidates}
+    summary = snap.get("summary") or {}
+    summary_models = {m["model"]: m for m in summary.get("models", [])}
+
+    models: list[dict] = []
+    for candidate in project.candidates:
+        stats = summary_models.get(candidate.label) or summary_models.get(
+            candidate.model
+        )
+        errors = 0
+        if stats is not None:
+            errors = int(stats.get("gen_errors", 0)) + int(stats.get("judge_errors", 0))
+        models.append(
+            {
+                "label": candidate.label,
+                "model": candidate.model,
+                "provider": candidate.provider,
+                "summary": {
+                    "median": stats.get("median") if stats else None,
+                    "mean": stats.get("mean") if stats else None,
+                    "n": stats.get("graded", 0) if stats else 0,
+                    "errors": errors,
+                },
+            }
+        )
+
+    items: list[dict] = []
+    for question in snap["questions_results"]:
+        answers: list[dict] = []
+        for entry in question["results"]:
+            candidate = candidates_by_id.get(entry["candidate_id"])
+            time_sec = entry.get("time_sec")
+            latency_ms = round(time_sec * 1000) if time_sec is not None else None
+            entry_status = entry.get("status")
+            if entry_status == "generation_error":
+                state = "gen_error"
+            elif entry_status == "judge_error":
+                state = "judge_error"
+            elif entry.get("judge_model") is not None:
+                state = "graded"
+            else:
+                state = "answer_ready"
+            judgments: list[dict] = []
+            if entry.get("judge_model") is not None:
+                judgments.append(
+                    {
+                        "judge": entry["judge_model"],
+                        "score": entry.get("score"),
+                        "rationale": entry.get("comment"),
+                    }
+                )
+            answers.append(
+                {
+                    "label": candidate.label if candidate else entry["model_name"],
+                    "model": candidate.model if candidate else entry["model_name"],
+                    "text": entry.get("answer"),
+                    "latency_ms": latency_ms,
+                    "tokens": entry.get("tokens"),
+                    "tok_s": entry.get("tps"),
+                    "state": state,
+                    "judgments": judgments,
+                }
+            )
+        items.append(
+            {
+                "id": question["id"],
+                "prompt": question.get("question"),
+                "reference": (question.get("reference") or {}).get("text"),
+                "answers": answers,
+            }
+        )
+
+    return {
+        "schema": REPORT_SCHEMA,
+        "run": {
+            "id": snap["task_id"],
+            "status": run_status,
+            "project": status_row["title"] or project.title,
+            "started_at": status_row.get("started_at"),
+            "finished_at": snap.get("finished_at"),
+        },
+        "models": models,
+        "items": items,
+    }
+
+
+def _render(
+    store: Store,
+    snapshot: dict,
+    fmt: str,
+    selection: Selection,
+    *,
+    theme: str = "light",
+) -> Export:
     if fmt not in FORMATS:
         raise ExportError(f"Unknown format. Use {', '.join(FORMATS)}.")
     project = store.project
@@ -728,7 +861,12 @@ def _render(store: Store, snapshot: dict, fmt: str, selection: Selection) -> Exp
     if fmt == "pdf":
         from .pdf import render_pdf
 
-        return Export(render_pdf(records, selection, report_title), records)
+        return Export(
+            render_pdf(records, selection, report_title, theme=theme), records
+        )
+    if fmt == "json":
+        text = json.dumps(build_report(store, snapshot=snapshot), ensure_ascii=False)
+        return Export((text + "\n").encode("utf-8"), records)
     if fmt == "jsonl":
         text = _to_jsonl(records)
     elif fmt == "csv":
@@ -738,13 +876,15 @@ def _render(store: Store, snapshot: dict, fmt: str, selection: Selection) -> Exp
     return Export(text.encode("utf-8"), records)
 
 
-def build_export(store: Store, fmt: str, selection: Selection) -> Export:
+def build_export(
+    store: Store, fmt: str, selection: Selection, *, theme: str = "light"
+) -> Export:
     """Renders the selection of a run.
 
     Raises:
         ExportError: For an unknown format, id or parameter.
     """
-    return _render(store, store.snapshot(), fmt, selection)
+    return _render(store, store.snapshot(), fmt, selection, theme=theme)
 
 
 # --- the preview ------------------------------------------------------------

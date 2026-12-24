@@ -617,7 +617,7 @@ def _save_run(make_run, task_id="run_x_20260101_000000"):
     [
         ("jsonl", "application/x-ndjson"),
         ("csv", "text/csv"),
-        ("md", "text/markdown"),
+        ("markdown", "text/markdown"),
         ("sqlite", "application/vnd.sqlite3"),
     ],
 )
@@ -686,7 +686,7 @@ def test_an_exported_file_with_results_is_imported_as_a_setup(client, make_run, 
     assert response.get_json()["notes"] == ["the results in the file are not imported"]
 
 
-@pytest.mark.parametrize("query", ["", "?format=", "?format=json"])
+@pytest.mark.parametrize("query", ["", "?format=", "?format=xml"])
 def test_export_rejects_a_missing_or_unknown_format(client, make_run, query):
     task_id = _save_run(make_run)
 
@@ -694,7 +694,7 @@ def test_export_rejects_a_missing_or_unknown_format(client, make_run, query):
 
     assert response.status_code == 400
     assert response.get_json() == {
-        "error": "Unknown format. Use jsonl, csv, md, sqlite, pdf."
+        "error": "Unknown format. Use json, jsonl, csv, markdown, sqlite, pdf."
     }
 
 
