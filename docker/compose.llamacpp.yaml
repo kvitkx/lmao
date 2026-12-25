@@ -7,6 +7,9 @@ services:
         # Started, not healthy: the app lists no models until the server answers,
         # and a missing curl in the image must not keep the app from starting.
         condition: service_started
+    networks:
+      - default
+      - runtime
 
   llamacpp:
     image: ghcr.io/ggml-org/llama.cpp:server-v1.2.0@sha256:e3f7294ef852457f7eaebcd34bf021e26a5d3433d5f8f01183787debd3e109ca
@@ -41,3 +44,16 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    networks:
+      - runtime
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  # Keep the runtime unreachable from other containers; app stays on default for
+  # host.docker.internal and external OpenAI-compatible APIs.
+  runtime:
+    internal: true

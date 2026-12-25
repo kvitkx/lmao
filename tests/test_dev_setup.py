@@ -165,3 +165,30 @@ def test_clean_sh_refuses_non_interactive_volume_reset():
     )
     assert result.returncode != 0
     assert "--yes" in (result.stderr + result.stdout)
+
+
+def test_runtime_overlays_isolate_networks():
+    for runtime in ("ollama", "llamacpp"):
+        text = (ROOT / "docker" / f"compose.{runtime}.yaml").read_text(encoding="utf-8")
+        assert "- runtime" in text
+        assert "- default" in text
+
+    llamacpp = (ROOT / "docker" / "compose.llamacpp.yaml").read_text(encoding="utf-8")
+    ollama = (ROOT / "docker" / "compose.ollama.yaml").read_text(encoding="utf-8")
+    assert "internal: true" in llamacpp
+    ollama_lines = [
+        line for line in ollama.splitlines() if not line.lstrip().startswith("#")
+    ]
+    assert not any("internal: true" in line for line in ollama_lines)
+
+
+def test_compose_sets_json_file_log_rotation():
+    for rel in (
+        "compose.yaml",
+        "docker/compose.ollama.yaml",
+        "docker/compose.llamacpp.yaml",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "driver: json-file" in text
+        assert 'max-size: "10m"' in text
+        assert 'max-file: "3"' in text
