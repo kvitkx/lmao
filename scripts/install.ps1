@@ -10,7 +10,7 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
     param(
         [ValidateSet("", "prebuilt", "compose", "local")]
         [string]$Mode = "",
-        [ValidateSet("", "ghcr", "dockerhub")]
+        [ValidateSet("", "dockerhub", "ghcr")]
         [string]$Registry = "",
         [ValidateSet("", "web", "cli")]
         [string]$Surface = "",
@@ -30,8 +30,8 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
 
     $RepoUrl = "https://github.com/kvitkx/lmao.git"
     $RepoSlug = "kvitkx/lmao"
-    $GhcrImage = "ghcr.io/kvitkx/lmao:latest"
     $DockerHubImage = "docker.io/kvitkx/lmao:latest"
+    $GhcrImage = "ghcr.io/kvitkx/lmao:latest"
 
     function Write-Step([string]$Message) { Write-Host "==> $Message" }
     function Has-Cmd([string]$Name) { return $null -ne (Get-Command $Name -ErrorAction SilentlyContinue) }
@@ -64,14 +64,69 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
         }
     }
 
-    function Prompt-Choice([string]$Prompt, [string]$Default, [string[]]$Allowed = @()) {
+    function Prompt-Line([string]$Prompt, [string]$Default) {
         if ($Yes) { return $Default }
         $suffix = if ($Default) { " [$Default]" } else { "" }
-        while ($true) {
-            $reply = Read-Host "$Prompt$suffix"
-            $val = if ([string]::IsNullOrWhiteSpace($reply)) { $Default } else { $reply.Trim() }
-            if ($Allowed.Count -eq 0 -or $val -in $Allowed) { return $val }
-            Write-Host "Invalid choice: $val. Please try again." -ForegroundColor Yellow
+        $reply = Read-Host "$Prompt$suffix"
+        if ([string]::IsNullOrWhiteSpace($reply)) { return $Default }
+        return $reply.Trim()
+    }
+
+    # Interactive arrow-key menu returning 0-based index, or -1 on Back (Left/Backspace/B).
+    $script:Breadcrumb = ""
+    function Select-Menu([string]$Title, [string[]]$Items, [int]$Selected = 0, [bool]$AllowBack = $false) {
+        $hint = "Up/Down move"
+        if ($AllowBack) { $hint += " · Left/B back" }
+        $hint += " · Right/Enter confirm · Ctrl+C quit"
+        $totalLines = $Items.Count + 3
+        $first = $true
+        $origCursor = [Console]::CursorVisible
+        try {
+            [Console]::CursorVisible = $false
+            while ($true) {
+                if (-not $first) {
+                    $top = [Math]::Max(0, [Console]::CursorTop - $totalLines)
+                    [Console]::SetCursorPosition(0, $top)
+                }
+                $first = $false
+                if ($script:Breadcrumb) {
+                    Write-Host $script:Breadcrumb -ForegroundColor DarkGray
+                } else {
+                    Write-Host ""
+                }
+                Write-Host $Title
+                for ($i = 0; $i -lt $Items.Count; $i++) {
+                    if ($i -eq $Selected) {
+                        Write-Host ("  > " + $Items[$i]).PadRight([Console]::WindowWidth - 1) -ForegroundColor Cyan
+                    } else {
+                        Write-Host ("    " + $Items[$i]).PadRight([Console]::WindowWidth - 1)
+                    }
+                }
+                Write-Host ("  " + $hint).PadRight([Console]::WindowWidth - 1) -ForegroundColor DarkGray
+
+                $key = [Console]::ReadKey($true)
+                switch ($key.Key) {
+                    "UpArrow" { $Selected = ($Selected - 1 + $Items.Count) % $Items.Count }
+                    "DownArrow" { $Selected = ($Selected + 1) % $Items.Count }
+                    "K" { $Selected = ($Selected - 1 + $Items.Count) % $Items.Count }
+                    "J" { $Selected = ($Selected + 1) % $Items.Count }
+                    "Enter" { return $Selected }
+                    "RightArrow" { return $Selected }
+                    "LeftArrow" { if ($AllowBack) { return -1 } }
+                    "Backspace" { if ($AllowBack) { return -1 } }
+                    "B" { if ($AllowBack) { return -1 } }
+                    "Q" { throw "Cancelled by user." }
+                }
+            }
+        } finally {
+            if (-not $first) {
+                $top = [Math]::Max(0, [Console]::CursorTop - $totalLines)
+                $blank = " " * ([Math]::Max(1, [Console]::WindowWidth - 1))
+                [Console]::SetCursorPosition(0, $top)
+                for ($i = 0; $i -lt $totalLines; $i++) { Write-Host $blank }
+                [Console]::SetCursorPosition(0, $top)
+            }
+            [Console]::CursorVisible = $origCursor
         }
     }
 
@@ -132,84 +187,172 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
     if ($HasDocker -and (-not $HasHostOllama) -and $HasCompose -and $HasGit) { $Recommended = "compose" }
     elseif ((-not $HasDocker) -and $HasUv) { $Recommended = "local" }
 
-    if (-not $Mode) {
-        if (-not $Yes) {
-            Write-Host "Choose installation mode (recommended: $Recommended):"
-            Write-Host "  1) prebuilt - Run ready multi-arch Docker image (no clone)"
-            Write-Host "  2) compose  - Clone repo and run via Docker Compose"
-            Write-Host "  3) local    - Clone repo and run locally with uv (no Docker)"
+    $FixedMode = $Mode
+    $FixedSurface = $Surface
+    $FixedRegistry = $Registry
+    $FixedRuntime = $Runtime
+    $FixedGpu = $Gpu
+
+    if (-not $Yes -and -not [Console]::IsInputRedirected) {
+        $step = 0
+        $defRt = if ($HasHostOllama -or $HasHostLlamaCpp) { "host" } else { "none" }
+        function Set-Breadcrumb([int]$UpTo) {
+            $parts = @()
+            if ($UpTo -ge 1 -and $Mode) { $parts += $Mode }
+            if ($UpTo -ge 2 -and $Surface) { $parts += $(if ($Surface -eq "web") { "gui" } else { $Surface }) }
+            if ($UpTo -ge 3) {
+                if ($Mode -eq "prebuilt" -and $Registry) { $parts += $Registry }
+                elseif ($Mode -ne "prebuilt" -and $Dir) { $parts += $Dir }
+            }
+            if ($UpTo -ge 4 -and $Mode -eq "compose" -and $Runtime) { $parts += $Runtime }
+            if ($UpTo -ge 5 -and $Mode -eq "compose" -and $Runtime -in @("ollama", "llamacpp")) {
+                $parts += $(if ($Gpu -eq "1") { "gpu" } else { "cpu" })
+            }
+            $script:Breadcrumb = if ($parts.Count -gt 0) { "Selected: " + ($parts -join " · ") } else { "" }
         }
-        $defNum = switch ($Recommended) { "compose" { "2" } "local" { "3" } default { "1" } }
-        $choice = Prompt-Choice "Select [1-3]" $defNum @("1", "2", "3", "prebuilt", "compose", "local")
-        $Mode = switch ($choice) {
-            "1" { "prebuilt" } "prebuilt" { "prebuilt" }
-            "2" { "compose" } "compose" { "compose" }
-            "3" { "local" } "local" { "local" }
+        $idx = 0
+        while ($true) {
+            switch ($step) {
+                0 {
+                    if ($FixedMode) { $Mode = $FixedMode; $step = 1; continue }
+                    Set-Breadcrumb 0
+                    $modeKeys = @($Recommended) + (@("prebuilt", "compose", "local") | Where-Object { $_ -ne $Recommended })
+                    $modeLabels = @()
+                    $mSel = 0
+                    for ($i = 0; $i -lt $modeKeys.Count; $i++) {
+                        $mk = $modeKeys[$i]
+                        $tag = if ($i -eq 0) { " (recommended)" } else { "" }
+                        if ($Mode -eq $mk) { $mSel = $i }
+                        $desc = switch ($mk) {
+                            "prebuilt" { "prebuilt - Run ready multi-arch Docker image$tag" }
+                            "compose"  { "compose  - Clone repo and run via Docker Compose$tag" }
+                            "local"    { "local    - Clone repo and run locally with uv$tag" }
+                        }
+                        $modeLabels += $desc
+                    }
+                    $idx = Select-Menu "Installation mode:" $modeLabels $mSel $false
+                    $Mode = $modeKeys[$idx]
+                    $step = 1
+                }
+                1 {
+                    if ($FixedSurface) { $Surface = $FixedSurface; $step = 2; continue }
+                    Set-Breadcrumb 1
+                    $sDef = if ($Surface -eq "cli") { 1 } else { 0 }
+                    $idx = Select-Menu "Interface:" @(
+                        "gui - Browser UI on http://127.0.0.1:2866 (recommended)",
+                        "cli - Headless CLI runner"
+                    ) $sDef $true
+                    if ($idx -eq -1) { $step = 0; continue }
+                    $Surface = @("web", "cli")[$idx]
+                    $step = 2
+                }
+                2 {
+                    if ($Mode -eq "prebuilt") {
+                        if ($FixedRegistry) { $Registry = $FixedRegistry; $step = 5; continue }
+                        Set-Breadcrumb 2
+                        $rDef = if ($Registry -eq "ghcr") { 1 } else { 0 }
+                        $idx = Select-Menu "Container registry:" @(
+                            "dockerhub - $DockerHubImage (recommended)",
+                            "ghcr      - $GhcrImage"
+                        ) $rDef $true
+                        if ($idx -eq -1) { $step = 1; continue }
+                        $Registry = @("dockerhub", "ghcr")[$idx]
+                        $step = 5
+                    } else {
+                        Set-Breadcrumb 2
+                        if ($script:Breadcrumb) { Write-Host $script:Breadcrumb -ForegroundColor DarkGray }
+                        $Dir = Prompt-Line "Install directory" $Dir
+                        $step = if ($Mode -eq "compose") { 3 } else { 5 }
+                    }
+                }
+                3 {
+                    if ($FixedRuntime) { $Runtime = $FixedRuntime; $step = 4; continue }
+                    Set-Breadcrumb 3
+                    $rtKeys = @($defRt) + (@("host", "ollama", "llamacpp", "none") | Where-Object { $_ -ne $defRt })
+                    $rtLabels = @()
+                    $rtSel = 0
+                    for ($i = 0; $i -lt $rtKeys.Count; $i++) {
+                        $rk = $rtKeys[$i]
+                        $tag = if ($i -eq 0) { " (recommended)" } else { "" }
+                        if ($Runtime -eq $rk) { $rtSel = $i }
+                        $desc = switch ($rk) {
+                            "host"     { "host     - Use Ollama or llama.cpp running on host$tag" }
+                            "ollama"   { "ollama   - Start bundled Ollama container$tag" }
+                            "llamacpp" { "llamacpp - Start bundled llama.cpp container$tag" }
+                            "none"     { "none     - Configure providers later in Settings$tag" }
+                        }
+                        $rtLabels += $desc
+                    }
+                    $idx = Select-Menu "LLM runtime:" $rtLabels $rtSel $true
+                    if ($idx -eq -1) { $step = 2; continue }
+                    $Runtime = $rtKeys[$idx]
+                    $step = 4
+                }
+                4 {
+                    if ($Runtime -in @("ollama", "llamacpp")) {
+                        if (-not $FixedGpu) {
+                            Set-Breadcrumb 4
+                            if ($HasGpu) {
+                                $gpuKeys = @("1", "0")
+                                $gpuLabels = @(
+                                    "yes - Use NVIDIA GPU via Container Toolkit (recommended)",
+                                    "no  - CPU only"
+                                )
+                                $gSel = if ($Gpu -eq "0") { 1 } else { 0 }
+                            } else {
+                                $gpuKeys = @("0", "1")
+                                $gpuLabels = @(
+                                    "no  - CPU only (recommended)",
+                                    "yes - Use NVIDIA GPU via Container Toolkit"
+                                )
+                                $gSel = if ($Gpu -eq "1") { 1 } else { 0 }
+                            }
+                            $idx = Select-Menu "Enable NVIDIA GPU?" $gpuLabels $gSel $true
+                            if ($idx -eq -1) { $step = 3; continue }
+                            $Gpu = $gpuKeys[$idx]
+                        }
+                        if ($Runtime -eq "llamacpp" -and -not $ModelsDir) {
+                            $ModelsDir = Prompt-Line "Path to GGUF models directory" ""
+                            if (-not $ModelsDir) { throw "-ModelsDir is required for llama.cpp" }
+                        }
+                        if ($Runtime -eq "ollama" -and -not $PullModel) {
+                            $PullModel = Prompt-Line "Ollama model to pull now (blank to skip)" ""
+                        }
+                    }
+                    $step = 5
+                }
+                5 {
+                    Set-Breadcrumb 5
+                    $idx = Select-Menu "Ready to install?" @(
+                        "Start installation",
+                        "Go back and change options"
+                    ) 0 $true
+                    if ($idx -eq -1 -or $idx -eq 1) {
+                        $step = if ($Mode -eq "compose") { 3 } elseif ($Mode -eq "prebuilt") { 2 } else { 1 }
+                        continue
+                    }
+                    break
+                }
+            }
+            if ($step -eq 5 -and $idx -eq 0) { break }
+        }
+    } else {
+        if (-not $Mode) { $Mode = $Recommended }
+        if (-not $Surface) { $Surface = "web" }
+        if (-not $Registry) { $Registry = "dockerhub" }
+        if ($Mode -eq "compose" -and -not $Runtime) {
+            $Runtime = if ($HasHostOllama -or $HasHostLlamaCpp) { "host" } else { "none" }
+        }
+        if (-not $Runtime) { $Runtime = "none" }
+        if ($Mode -eq "compose" -and $Runtime -in @("ollama", "llamacpp")) {
+            if (-not $Gpu) { $Gpu = if ($HasGpu) { "1" } else { "0" } }
+            if ($Runtime -eq "llamacpp" -and -not $ModelsDir) { throw "-ModelsDir is required for llama.cpp" }
         }
     }
 
-    if (-not $Surface) {
-        if (-not $Yes) {
-            Write-Host "Interface:"
-            Write-Host "  1) web - Browser UI on http://127.0.0.1:2866 (default)"
-            Write-Host "  2) cli - Headless CLI runner"
-        }
-        $sc = Prompt-Choice "Select [1-2]" "1" @("1", "2", "web", "cli")
-        $Surface = if ($sc -in @("2", "cli")) { "cli" } else { "web" }
-    }
-
-    if ($Mode -eq "prebuilt" -and -not $Registry) {
-        if (-not $Yes) {
-            Write-Host "Container registry:"
-            Write-Host "  1) ghcr      - $GhcrImage (default)"
-            Write-Host "  2) dockerhub - $DockerHubImage (fallback)"
-        }
-        $choice = Prompt-Choice "Select [1-2]" "1" @("1", "2", "ghcr", "dockerhub")
-        $Registry = switch ($choice) {
-            "1" { "ghcr" } "ghcr" { "ghcr" }
-            "2" { "dockerhub" } "dockerhub" { "dockerhub" }
-        }
-    }
-    if (-not $Registry) { $Registry = "ghcr" }
-    $Image = if ($Registry -eq "dockerhub") { $DockerHubImage } else { $GhcrImage }
-
-    if ($Mode -ne "prebuilt") {
-        $Dir = Resolve-AbsPath (Prompt-Choice "Install directory" $Dir)
-    }
-
-    if ($Mode -eq "compose" -and -not $Runtime) {
-        $defRtNum = if ($HasHostOllama -or $HasHostLlamaCpp) { "1" } else { "4" }
-        if (-not $Yes) {
-            Write-Host "LLM runtime:"
-            Write-Host "  1) host     - Use Ollama or llama.cpp running on host"
-            Write-Host "  2) ollama   - Start bundled Ollama container"
-            Write-Host "  3) llamacpp - Start bundled llama.cpp container"
-            Write-Host "  4) none     - Configure providers later in Settings"
-        }
-        $rc = Prompt-Choice "Select [1-4]" $defRtNum @("1", "2", "3", "4", "host", "ollama", "llamacpp", "none")
-        $Runtime = switch ($rc) {
-            "1" { "host" } "host" { "host" }
-            "2" { "ollama" } "ollama" { "ollama" }
-            "3" { "llamacpp" } "llamacpp" { "llamacpp" }
-            "4" { "none" } "none" { "none" }
-        }
-    }
-    if (-not $Runtime) { $Runtime = "none" }
-
-    if ($Mode -eq "compose" -and $Runtime -in @("ollama", "llamacpp")) {
-        if (-not $Gpu) {
-            $defGpu = if ($HasGpu) { "1" } else { "0" }
-            $Gpu = Prompt-Choice "Enable NVIDIA GPU? (0/1)" $defGpu @("0", "1")
-        }
-        if ($Gpu -notin @("0", "1")) { throw "Invalid GPU value: $Gpu (use 0 or 1)" }
-        if ($Runtime -eq "llamacpp" -and -not $ModelsDir) {
-            $ModelsDir = Prompt-Choice "Path to GGUF models directory" ""
-            if (-not $ModelsDir) { throw "-ModelsDir is required for llama.cpp" }
-        }
-        if ($Runtime -eq "ollama" -and -not $PullModel -and -not $Yes) {
-            $PullModel = Prompt-Choice "Ollama model to pull now (blank to skip)" ""
-        }
-    }
+    if (-not $Registry) { $Registry = "dockerhub" }
+    $Image = if ($Registry -eq "ghcr") { $GhcrImage } else { $DockerHubImage }
+    if ($Mode -ne "prebuilt") { $Dir = Resolve-AbsPath $Dir }
     if ($ModelsDir) { $ModelsDir = Resolve-AbsPath $ModelsDir }
 
     function Sync-RepoTag([string]$Tag) {

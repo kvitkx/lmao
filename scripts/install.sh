@@ -4,7 +4,11 @@
 set -euo pipefail
 
 TMPDIR_CLEANUP=""
+CURSOR_HIDDEN=0
 cleanup() {
+    if [[ "$CURSOR_HIDDEN" == 1 ]]; then
+        printf '\033[?25h' >/dev/tty 2>/dev/null || true
+    fi
     if [[ -n "$TMPDIR_CLEANUP" ]]; then
         rm -rf -- "$TMPDIR_CLEANUP"
     fi
@@ -14,8 +18,8 @@ trap cleanup EXIT
 main() {
     local repo_url="https://github.com/kvitkx/lmao.git"
     local repo_slug="kvitkx/lmao"
-    local ghcr_image="ghcr.io/kvitkx/lmao:latest"
     local dockerhub_image="docker.io/kvitkx/lmao:latest"
+    local ghcr_image="ghcr.io/kvitkx/lmao:latest"
 
     local mode=""
     local registry=""
@@ -34,7 +38,7 @@ Usage: install.sh [options]
 
 Options:
   --mode <prebuilt|compose|local>        Installation mode
-  --registry <ghcr|dockerhub>            Container registry (default: ghcr)
+  --registry <dockerhub|ghcr>            Container registry (default: dockerhub)
   --surface <web|cli>                    Interface to set up (default: web)
   --runtime <host|ollama|llamacpp|none>  LLM runtime option
   --gpu <0|1>                            Enable NVIDIA GPU for bundled runtime
@@ -72,6 +76,10 @@ EOF
         [[ "$assume_yes" != 1 ]] && { : </dev/tty; } 2>/dev/null
     }
 
+    use_color() {
+        [[ -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]
+    }
+
     prompt_line() {
         local prompt="$1"
         local default="${2:-}"
@@ -89,21 +97,172 @@ EOF
         printf '%s' "${reply:-$default}"
     }
 
-    prompt_choice() {
-        local label="$1"
-        local default="$2"
-        shift 2
-        local reply v
+    # Interactive arrow-key selector (bash 3.2+).
+    # Usage: MENU_RESULT="" ; menu_select "Title" default_index allow_back "opt1" "opt2" ...
+    # Returns 0 on confirm (sets MENU_RESULT to 0-based index), 2 on back (← / b).
+    BREADCRUMB=""
+    MENU_RESULT=0
+    menu_select() {
+        local title="$1"
+        local selected="$2"
+        local allow_back="$3"
+        shift 3
+        local count=$#
+        local items=("$@")
+        local i key seq first_draw=1
+        local total_lines=$((count + 3))
+        local hi_on="" hi_off="" dim_on="" dim_off=""
+
+        if use_color; then
+            hi_on=$'\033[1;36m'
+            hi_off=$'\033[0m'
+            dim_on=$'\033[2m'
+            dim_off=$'\033[0m'
+        fi
+
+        local hint="↑/↓ move"
+        [[ "$allow_back" == 1 ]] && hint="${hint} · ←/b back"
+        hint="${hint} · →/Enter confirm · Ctrl+C quit"
+
+        CURSOR_HIDDEN=1
+        printf '\033[?25l' >/dev/tty
         while true; do
-            reply="$(prompt_line "$label" "$default")"
-            for v in "$@"; do
-                if [[ "$reply" == "$v" ]]; then
-                    printf '%s' "$reply"
-                    return 0
+            if [[ "$first_draw" == 0 ]]; then
+                printf '\033[%dA\033[J' "$total_lines" >/dev/tty
+            fi
+            first_draw=0
+
+            if [[ -n "$BREADCRUMB" ]]; then
+                printf '%s%s%s\n' "$dim_on" "$BREADCRUMB" "$dim_off" >/dev/tty
+            else
+                printf '\n' >/dev/tty
+            fi
+            printf '%s\n' "$title" >/dev/tty
+            for (( i = 0; i < count; i++ )); do
+                if [[ "$i" == "$selected" ]]; then
+                    printf '  %s> %s%s\n' "$hi_on" "${items[$i]}" "$hi_off" >/dev/tty
+                else
+                    printf '    %s\n' "${items[$i]}" >/dev/tty
                 fi
             done
-            printf 'Invalid choice: %s. Please try again.
-' "$reply" >/dev/tty
+            printf '  %s%s%s\n' "$dim_on" "$hint" "$dim_off" >/dev/tty
+
+            IFS= read -rsn1 key </dev/tty || { CURSOR_HIDDEN=0; printf '\033[?25h' >/dev/tty; exit 130; }
+            case "$key" in
+                "")
+                    printf '\033[%dA\033[J' "$total_lines" >/dev/tty
+                    CURSOR_HIDDEN=0
+                    printf '\033[?25h' >/dev/tty
+                    MENU_RESULT="$selected"
+                    return 0
+                    ;;
+                k|K)
+                    selected=$(((selected - 1 + count) % count))
+                    ;;
+                j|J)
+                    selected=$(((selected + 1) % count))
+                    ;;
+                b|B)
+                    if [[ "$allow_back" == 1 ]]; then
+                        printf '\033[%dA\033[J' "$total_lines" >/dev/tty
+                        CURSOR_HIDDEN=0
+                        printf '\033[?25h' >/dev/tty
+                        return 2
+                    fi
+                    ;;
+                q|Q)
+                    printf '\033[%dA\033[J' "$total_lines" >/dev/tty
+                    CURSOR_HIDDEN=0
+                    printf '\033[?25h' >/dev/tty
+                    exit 0
+                    ;;
+                $'\033')
+                    IFS= read -rsn2 -t 1 seq </dev/tty || seq=""
+                    case "$seq" in
+                        "[A"|"OA") selected=$(((selected - 1 + count) % count)) ;;
+                        "[B"|"OB") selected=$(((selected + 1) % count)) ;;
+                        "[C"|"OC")
+                            printf '\033[%dA\033[J' "$total_lines" >/dev/tty
+                            CURSOR_HIDDEN=0
+                            printf '\033[?25h' >/dev/tty
+                            MENU_RESULT="$selected"
+                            return 0
+                            ;;
+                        "[D"|"OD")
+                            if [[ "$allow_back" == 1 ]]; then
+                                printf '\033[%dA\033[J' "$total_lines" >/dev/tty
+                                CURSOR_HIDDEN=0
+                                printf '\033[?25h' >/dev/tty
+                                return 2
+                            fi
+                            ;;
+                    esac
+                    ;;
+            esac
+        done
+    }
+
+    # Single-line interactive prompt that handles Backspace, Enter (confirm),
+    # and ← (back when empty) without leaking raw ANSI escape sequences.
+    # Returns 0 (sets PROMPT_RESULT) or 2 (back).
+    PROMPT_RESULT=""
+    prompt_line_nav() {
+        local label="$1"
+        local default="$2"
+        local buf="" ch seq dim_on="" dim_off=""
+        if use_color; then
+            dim_on=$'\033[2m'
+            dim_off=$'\033[0m'
+        fi
+        local prompt_prefix="${label}"
+        [[ -n "$default" ]] && prompt_prefix="${label} [${default}]"
+        prompt_prefix="${prompt_prefix}: "
+
+        local up_bc=""
+        if [[ -n "$BREADCRUMB" ]]; then
+            printf '%s%s%s\n' "$dim_on" "$BREADCRUMB" "$dim_off" >/dev/tty
+            up_bc=$'\033[1A'
+        fi
+        printf '%s\n  %s← back (when empty) · →/Enter confirm · Ctrl+C quit%s\033[1A\r%s' \
+            "$prompt_prefix" "$dim_on" "$dim_off" "$prompt_prefix" >/dev/tty
+        while true; do
+            IFS= read -rsn1 ch </dev/tty || { printf '\r%s\033[J' "$up_bc" >/dev/tty; exit 130; }
+            case "$ch" in
+                "")
+                    printf '\r%s\033[J' "$up_bc" >/dev/tty
+                    PROMPT_RESULT="${buf:-$default}"
+                    return 0
+                    ;;
+                $'\x7f'|$'\b')
+                    if [[ -n "$buf" ]]; then
+                        buf="${buf%?}"
+                        printf '\r\033[2K%s%s' "$prompt_prefix" "$buf" >/dev/tty
+                    fi
+                    ;;
+                $'\033')
+                    IFS= read -rsn2 -t 1 seq </dev/tty || seq=""
+                    case "$seq" in
+                        "[D"|"OD")
+                            if [[ -z "$buf" ]]; then
+                                printf '\r%s\033[J' "$up_bc" >/dev/tty
+                                return 2
+                            fi
+                            ;;
+                        "[C"|"OC")
+                            printf '\r%s\033[J' "$up_bc" >/dev/tty
+                            PROMPT_RESULT="${buf:-$default}"
+                            return 0
+                            ;;
+                    esac
+                    ;;
+                *)
+                    # Ignore other control chars
+                    if [[ "$ch" != $'\x01' && "$ch" != $'\x04' ]]; then
+                        buf="${buf}${ch}"
+                        printf '%s' "$ch" >/dev/tty
+                    fi
+                    ;;
+            esac
         done
     }
 
@@ -146,7 +305,7 @@ EOF
     done
 
     case "$mode" in ""|prebuilt|compose|local) ;; *) die "Invalid --mode: $mode" ;; esac
-    case "$registry" in ""|ghcr|dockerhub) ;; *) die "Invalid --registry: $registry" ;; esac
+    case "$registry" in ""|dockerhub|ghcr) ;; *) die "Invalid --registry: $registry" ;; esac
     case "$surface" in ""|web|cli) ;; *) die "Invalid --surface: $surface" ;; esac
     case "$runtime" in ""|host|ollama|llamacpp|none) ;; *) die "Invalid --runtime: $runtime" ;; esac
     case "$gpu" in ""|0|1) ;; *) die "Invalid --gpu: $gpu" ;; esac
@@ -198,117 +357,222 @@ EOF
         recommended_mode="local"
     fi
 
-    if [[ -z "$mode" ]]; then
-        if can_prompt; then
-            printf 'Choose installation mode (recommended: %s):\n' "$recommended_mode" >/dev/tty
-            printf '  1) prebuilt — Run ready multi-arch Docker image (no clone)\n' >/dev/tty
-            printf '  2) compose  — Clone repo and run via Docker Compose (make)\n' >/dev/tty
-            printf '  3) local    — Clone repo and run locally with uv (no Docker)\n' >/dev/tty
-            local default_num=1 choice
-            [[ "$recommended_mode" == "compose" ]] && default_num=2
-            [[ "$recommended_mode" == "local" ]] && default_num=3
-            choice="$(prompt_choice "Select [1-3]" "$default_num" 1 2 3 prebuilt compose local)"
-            case "$choice" in
-                1|prebuilt) mode="prebuilt" ;;
-                2|compose) mode="compose" ;;
-                3|local) mode="local" ;;
-            esac
-        else
-            mode="$recommended_mode"
-        fi
-    fi
+    # Track whether the user supplied flags up front (so Back only revisits interactive steps).
+    local fixed_mode="$mode" fixed_surface="$surface" fixed_registry="$registry"
+    local fixed_runtime="$runtime" fixed_gpu="$gpu"
 
-    if [[ -z "$surface" ]]; then
-        if can_prompt; then
-            printf 'Interface:
-' >/dev/tty
-            printf '  1) web — Browser UI on http://127.0.0.1:2866 (default)
-' >/dev/tty
-            printf '  2) cli — Headless CLI runner
-' >/dev/tty
-            local s_choice
-            s_choice="$(prompt_choice "Select [1-2]" "1" 1 2 web cli)"
-            case "$s_choice" in
-                1|web) surface="web" ;;
-                2|cli) surface="cli" ;;
-            esac
-        else
-            surface="web"
-        fi
-    fi
+    if can_prompt; then
+        local step=0 rc=0
+        local def_rt="none"
+        [[ "$has_host_ollama" == 1 || "$has_host_llamacpp" == 1 ]] && def_rt="host"
 
-    if [[ "$mode" == "prebuilt" && -z "$registry" ]]; then
-        if can_prompt; then
-            printf 'Container registry:\n' >/dev/tty
-            printf '  1) ghcr      — %s (default)\n' "$ghcr_image" >/dev/tty
-            printf '  2) dockerhub — %s (fallback)\n' "$dockerhub_image" >/dev/tty
-            local r_choice
-            r_choice="$(prompt_choice "Select [1-2]" "1" 1 2 ghcr dockerhub)"
-            case "$r_choice" in
-                1|ghcr) registry="ghcr" ;;
-                2|dockerhub) registry="dockerhub" ;;
-            esac
-        else
-            registry="ghcr"
-        fi
-    fi
-    registry="${registry:-ghcr}"
-    local image="$ghcr_image"
-    [[ "$registry" == "dockerhub" ]] && image="$dockerhub_image"
+        # Helper to format human-facing surface label ("gui" for internal "web").
+        fmt_surface() {
+            [[ "$1" == "web" ]] && printf 'gui' || printf '%s' "$1"
+        }
 
-    if [[ "$mode" != "prebuilt" ]]; then
-        if can_prompt; then
-            install_dir="$(prompt_line "Install directory" "$install_dir")"
-        fi
-        install_dir="$(expand_path "$install_dir")"
-    fi
-
-    if [[ "$mode" == "compose" && -z "$runtime" ]]; then
-        local default_rt="none"
-        [[ "$has_host_ollama" == 1 || "$has_host_llamacpp" == 1 ]] && default_rt="host"
-        if can_prompt; then
-            printf 'LLM runtime:
-' >/dev/tty
-            printf '  1) host     — Use Ollama or llama.cpp running on host
-' >/dev/tty
-            printf '  2) ollama   — Start bundled Ollama container
-' >/dev/tty
-            printf '  3) llamacpp — Start bundled llama.cpp container
-' >/dev/tty
-            printf '  4) none     — Configure providers later in Settings
-' >/dev/tty
-            local rt_def=4 rt_choice
-            [[ "$default_rt" == "host" ]] && rt_def=1
-            rt_choice="$(prompt_choice "Select [1-4]" "$rt_def" 1 2 3 4 host ollama llamacpp none)"
-            case "$rt_choice" in
-                1|host) runtime="host" ;;
-                2|ollama) runtime="ollama" ;;
-                3|llamacpp) runtime="llamacpp" ;;
-                4|none) runtime="none" ;;
-            esac
-        else
-            runtime="$default_rt"
-        fi
-    fi
-    runtime="${runtime:-none}"
-
-    if [[ "$mode" == "compose" && ( "$runtime" == "ollama" || "$runtime" == "llamacpp" ) ]]; then
-        if [[ -z "$gpu" ]]; then
-            if can_prompt; then
-                gpu="$(prompt_choice "Enable NVIDIA GPU? (0/1)" "$has_gpu" 0 1)"
+        # Build live breadcrumb for the current step.
+        set_breadcrumb() {
+            local up_to="$1"
+            local parts=()
+            [[ "$up_to" -ge 1 && -n "$mode" ]] && parts+=("$mode")
+            [[ "$up_to" -ge 2 && -n "$surface" ]] && parts+=("$(fmt_surface "$surface")")
+            if [[ "$up_to" -ge 3 ]]; then
+                if [[ "$mode" == "prebuilt" && -n "$registry" ]]; then
+                    parts+=("$registry")
+                elif [[ "$mode" != "prebuilt" && -n "$install_dir" ]]; then
+                    parts+=("$install_dir")
+                fi
+            fi
+            if [[ "$up_to" -ge 4 && "$mode" == "compose" && -n "$runtime" ]]; then
+                parts+=("$runtime")
+            fi
+            if [[ "$up_to" -ge 5 && "$mode" == "compose" && ( "$runtime" == "ollama" || "$runtime" == "llamacpp" ) ]]; then
+                [[ "$gpu" == "1" ]] && parts+=("gpu") || parts+=("cpu")
+            fi
+            if [[ ${#parts[@]} -eq 0 ]]; then
+                BREADCRUMB=""
             else
-                gpu="$has_gpu"
+                local joined="${parts[0]}" j
+                for (( j = 1; j < ${#parts[@]}; j++ )); do
+                    joined="${joined} · ${parts[$j]}"
+                done
+                BREADCRUMB="Selected: ${joined}"
+            fi
+        }
+
+        while true; do
+            case "$step" in
+                0)
+                    if [[ -n "$fixed_mode" ]]; then
+                        mode="$fixed_mode"; step=1; continue
+                    fi
+                    set_breadcrumb 0
+                    local mode_keys=("$recommended_mode")
+                    local m
+                    for m in prebuilt compose local; do
+                        [[ "$m" != "$recommended_mode" ]] && mode_keys+=("$m")
+                    done
+                    local mode_labels=() m_sel=0 i_m
+                    for (( i_m = 0; i_m < ${#mode_keys[@]}; i_m++ )); do
+                        local mk="${mode_keys[$i_m]}" tag=""
+                        [[ "$i_m" == 0 ]] && tag=" (recommended)"
+                        [[ "$mode" == "$mk" ]] && m_sel="$i_m"
+                        case "$mk" in
+                            prebuilt) mode_labels+=("prebuilt — Run ready multi-arch Docker image${tag}") ;;
+                            compose)  mode_labels+=("compose  — Clone repo and run via Docker Compose${tag}") ;;
+                            local)    mode_labels+=("local    — Clone repo and run locally with uv${tag}") ;;
+                        esac
+                    done
+                    rc=0
+                    menu_select "Installation mode:" "$m_sel" 0 "${mode_labels[@]}" || rc=$?
+                    mode="${mode_keys[$MENU_RESULT]}"
+                    step=1
+                    ;;
+                1)
+                    if [[ -n "$fixed_surface" ]]; then
+                        surface="$fixed_surface"; step=2; continue
+                    fi
+                    set_breadcrumb 1
+                    local s_def=0
+                    [[ "$surface" == "cli" ]] && s_def=1
+                    rc=0
+                    menu_select "Interface:" "$s_def" 1                         "gui — Browser UI on http://127.0.0.1:2866 (recommended)"                         "cli — Headless CLI runner" || rc=$?
+                    if [[ "$rc" == 2 ]]; then step=0; continue; fi
+                    case "$MENU_RESULT" in
+                        0) surface="web" ;;
+                        1) surface="cli" ;;
+                    esac
+                    step=2
+                    ;;
+                2)
+                    if [[ "$mode" == "prebuilt" ]]; then
+                        if [[ -n "$fixed_registry" ]]; then
+                            registry="$fixed_registry"; step=5; continue
+                        fi
+                        set_breadcrumb 2
+                        local r_def=0
+                        [[ "$registry" == "ghcr" ]] && r_def=1
+                        rc=0
+                        menu_select "Container registry:" "$r_def" 1                             "dockerhub — ${dockerhub_image} (recommended)"                             "ghcr      — ${ghcr_image}" || rc=$?
+                        if [[ "$rc" == 2 ]]; then step=1; continue; fi
+                        case "$MENU_RESULT" in
+                            0) registry="dockerhub" ;;
+                            1) registry="ghcr" ;;
+                        esac
+                        step=5
+                    else
+                        set_breadcrumb 2
+                        rc=0
+                        prompt_line_nav "Install directory" "$install_dir" || rc=$?
+                        if [[ "$rc" == 2 ]]; then step=1; continue; fi
+                        install_dir="$PROMPT_RESULT"
+                        if [[ "$mode" == "compose" ]]; then step=3; else step=5; fi
+                    fi
+                    ;;
+                3)
+                    if [[ -n "$fixed_runtime" ]]; then
+                        runtime="$fixed_runtime"; step=4; continue
+                    fi
+                    set_breadcrumb 3
+                    local rt_keys=("$def_rt") r_k
+                    for r_k in host ollama llamacpp none; do
+                        [[ "$r_k" != "$def_rt" ]] && rt_keys+=("$r_k")
+                    done
+                    local rt_labels=() rt_sel=0 i_r
+                    for (( i_r = 0; i_r < ${#rt_keys[@]}; i_r++ )); do
+                        local rk="${rt_keys[$i_r]}" tag=""
+                        [[ "$i_r" == 0 ]] && tag=" (recommended)"
+                        [[ "$runtime" == "$rk" ]] && rt_sel="$i_r"
+                        case "$rk" in
+                            host)     rt_labels+=("host     — Use Ollama or llama.cpp running on host${tag}") ;;
+                            ollama)   rt_labels+=("ollama   — Start bundled Ollama container${tag}") ;;
+                            llamacpp) rt_labels+=("llamacpp — Start bundled llama.cpp container${tag}") ;;
+                            none)     rt_labels+=("none     — Configure providers later in Settings${tag}") ;;
+                        esac
+                    done
+                    rc=0
+                    menu_select "LLM runtime:" "$rt_sel" 1 "${rt_labels[@]}" || rc=$?
+                    if [[ "$rc" == 2 ]]; then step=2; continue; fi
+                    runtime="${rt_keys[$MENU_RESULT]}"
+                    step=4
+                    ;;
+                4)
+                    if [[ "$runtime" == "ollama" || "$runtime" == "llamacpp" ]]; then
+                        if [[ -z "$fixed_gpu" ]]; then
+                            set_breadcrumb 4
+                            local gpu_keys=("0" "1") gpu_labels=() g_sel=0
+                            if [[ "$has_gpu" == 1 ]]; then
+                                gpu_keys=("1" "0")
+                                gpu_labels=(
+                                    "yes — Use NVIDIA GPU via Container Toolkit (recommended)"
+                                    "no  — CPU only"
+                                )
+                                [[ "$gpu" == "0" ]] && g_sel=1
+                            else
+                                gpu_labels=(
+                                    "no  — CPU only (recommended)"
+                                    "yes — Use NVIDIA GPU via Container Toolkit"
+                                )
+                                [[ "$gpu" == "1" ]] && g_sel=1
+                            fi
+                            rc=0
+                            menu_select "Enable NVIDIA GPU?" "$g_sel" 1 "${gpu_labels[@]}" || rc=$?
+                            if [[ "$rc" == 2 ]]; then step=3; continue; fi
+                            gpu="${gpu_keys[$MENU_RESULT]}"
+                        fi
+                        if [[ "$runtime" == "llamacpp" && -z "$models_dir" ]]; then
+                            set_breadcrumb 5
+                            rc=0
+                            prompt_line_nav "Path to GGUF models directory" "" || rc=$?
+                            if [[ "$rc" == 2 ]]; then step=3; continue; fi
+                            models_dir="$PROMPT_RESULT"
+                            [[ -n "$models_dir" ]] || die "--models-dir is required for llama.cpp"
+                        fi
+                        if [[ "$runtime" == "ollama" && -z "$pull_model" ]]; then
+                            set_breadcrumb 5
+                            rc=0
+                            prompt_line_nav "Ollama model to pull now (blank to skip)" "" || rc=$?
+                            if [[ "$rc" == 2 ]]; then step=3; continue; fi
+                            pull_model="$PROMPT_RESULT"
+                        fi
+                    fi
+                    step=5
+                    ;;
+                5)
+                    set_breadcrumb 5
+                    rc=0
+                    menu_select "Ready to install?" 0 1                         "Start installation"                         "Go back and change options" || rc=$?
+                    if [[ "$rc" == 2 || "$MENU_RESULT" == 1 ]]; then
+                        if [[ "$mode" == "compose" ]]; then step=3
+                        elif [[ "$mode" == "prebuilt" ]]; then step=2
+                        else step=1; fi
+                        continue
+                    fi
+                    break
+                    ;;
+            esac
+        done
+    else
+        mode="${mode:-$recommended_mode}"
+        surface="${surface:-web}"
+        registry="${registry:-dockerhub}"
+        if [[ "$mode" == "compose" && -z "$runtime" ]]; then
+            [[ "$has_host_ollama" == 1 || "$has_host_llamacpp" == 1 ]] && runtime="host" || runtime="none"
+        fi
+        runtime="${runtime:-none}"
+        if [[ "$mode" == "compose" && ( "$runtime" == "ollama" || "$runtime" == "llamacpp" ) ]]; then
+            gpu="${gpu:-$has_gpu}"
+            if [[ "$runtime" == "llamacpp" && -z "$models_dir" ]]; then
+                die "--models-dir is required for llama.cpp"
             fi
         fi
-        case "$gpu" in 0|1) ;; *) die "Invalid GPU value: $gpu (use 0 or 1)" ;; esac
-        if [[ "$runtime" == "llamacpp" && -z "$models_dir" ]]; then
-            models_dir="$(prompt_line "Path to GGUF models directory" "")"
-            [[ -n "$models_dir" ]] || die "--models-dir is required for llama.cpp"
-        fi
-        if [[ "$runtime" == "ollama" && -z "$pull_model" ]] && can_prompt; then
-            pull_model="$(prompt_line "Ollama model to pull now (blank to skip)" "")"
-        fi
     fi
+
+    registry="${registry:-dockerhub}"
+    local image="$dockerhub_image"
+    [[ "$registry" == "ghcr" ]] && image="$ghcr_image"
+    [[ "$mode" != "prebuilt" ]] && install_dir="$(expand_path "$install_dir")"
     [[ -n "$models_dir" ]] && models_dir="$(expand_path "$models_dir")"
 
     sync_repo_tag() {
@@ -422,7 +686,7 @@ EOF
             [[ "$dry_run" != 1 ]] && tag="$(resolve_latest_tag)"
             sync_repo_tag "$tag"
 
-            local compose_rt="$runtime"
+            local compose_rt="${runtime:-none}"
             [[ "$compose_rt" == "host" ]] && compose_rt="none"
             local make_args=(ENV=prod "RUNTIME=${compose_rt}" "GPU=${gpu:-0}")
             [[ -n "$models_dir" ]] && make_args+=("MODELS_DIR=${models_dir}")

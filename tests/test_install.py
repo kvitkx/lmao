@@ -35,10 +35,10 @@ def test_install_sh_rejects_invalid_mode():
     assert "Invalid --mode" in result.stderr
 
 
-def test_install_sh_dry_run_prebuilt_ghcr_default():
+def test_install_sh_dry_run_prebuilt_dockerhub_default():
     result = _run_sh("--mode", "prebuilt", "--surface", "web", "--dry-run", "--yes")
     assert result.returncode == 0
-    assert "docker pull ghcr.io/kvitkx/lmao:latest" in result.stdout
+    assert "docker pull docker.io/kvitkx/lmao:latest" in result.stdout
     assert "lmao_data:/app/data" in result.stdout
     assert "127.0.0.1:2866:5000" in result.stdout
 
@@ -138,4 +138,4 @@ def test_install_ps1_dry_run_prebuilt():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "docker pull ghcr.io/kvitkx/lmao:latest" in result.stdout
+    assert "docker pull docker.io/kvitkx/lmao:latest" in result.stdout
