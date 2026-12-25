@@ -2,8 +2,8 @@ name: Release
 
 # Every push to main checks if pyproject.toml carries a version without a tag.
 # When publishing, each platform (linux/amd64, linux/arm64) is built and tested
-# natively on its own runner, pushed by immutable digest to a temporary GHCR
-# candidate tag, combined into a single OCI multi-arch index on GHCR and Docker
+# natively on its own runner, pushed by immutable digest to GHCR (no extra tag),
+# combined into a single OCI multi-arch index on GHCR and Docker
 # Hub, attested in the GitHub Attestations API, and tagged via GitHub Release.
 
 on:
@@ -83,14 +83,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compute candidate image name
+      - name: Compute image name
         id: image
-        env:
-          ARCH: ${{ matrix.arch }}
         run: |
           name="${REGISTRY}/${GITHUB_REPOSITORY,,}"
           echo "name=${name}" >> "${GITHUB_OUTPUT}"
-          echo "candidate=${name}:candidate-${GITHUB_SHA}-${ARCH}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up Docker
         uses: ./.github/actions/setup-docker # zizmor: ignore[self-repository]
@@ -116,8 +113,8 @@ jobs:
           target: production
           platforms: ${{ matrix.platform }}
           pull: true
-          push: true
-          tags: ${{ steps.image.outputs.candidate }}
+          # Push untagged child manifests by digest so GHCR only shows release tags.
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           # Plain image manifest, no BuildKit attestation referrers in the
           # registry: provenance lives in the GitHub Attestations API only.
@@ -271,25 +268,6 @@ jobs:
           subject-name: index.docker.io/${{ vars.DOCKERHUB_REPOSITORY }}
           subject-digest: ${{ steps.promote.outputs.digest }}
           sbom-path: sbom.spdx.json
-
-      # GHCR deletes the whole manifest version (not just the tag). After
-      # promote succeeds, the multi-arch index references these exact digests,
-      # so only remove candidates when promote did not finish.
-      - name: Remove temporary candidate tags
-        if: failure() && steps.promote.outcome != 'success'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGE: ${{ github.event.repository.name }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          for arch in amd64 arm64; do
-            tag="candidate-${GITHUB_SHA}-${arch}"
-            vid="$(gh api "/users/${OWNER}/packages/container/${PACKAGE}/versions" \
-              --jq ".[] | select(.metadata.container.tags | index(\"${tag}\")) | .id" 2>/dev/null || true)"
-            if [[ -n "$vid" ]]; then
-              gh api -X DELETE "/users/${OWNER}/packages/container/${PACKAGE}/versions/${vid}" >/dev/null 2>&1 || true
-            fi
-          done
 
       - name: Verify published GHCR manifests
         env:
