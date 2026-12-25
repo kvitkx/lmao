@@ -2,7 +2,7 @@ name: Release
 
 # Every push to main checks if pyproject.toml carries a version without a tag.
 # When publishing, each platform (linux/amd64, linux/arm64) is built and tested
-# natively on its own runner, pushed by immutable digest to GHCR (no extra tag),
+# natively on its own runner, pushed to GHCR as <version>-<arch>,
 # combined into a single OCI multi-arch index on GHCR and Docker
 # Hub, attested in the GitHub Attestations API, and tagged via GitHub Release.
 
@@ -85,9 +85,14 @@ jobs:
 
       - name: Compute image name
         id: image
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
         run: |
           name="${REGISTRY}/${GITHUB_REPOSITORY,,}"
+          version="${TAG#v}"
           echo "name=${name}" >> "${GITHUB_OUTPUT}"
+          echo "arch_tag=${name}:${version}-${ARCH}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up Docker
         uses: ./.github/actions/setup-docker # zizmor: ignore[self-repository]
@@ -113,8 +118,9 @@ jobs:
           target: production
           platforms: ${{ matrix.platform }}
           pull: true
-          # Push untagged child manifests by digest so GHCR only shows release tags.
-          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          # Tag each child manifest as <version>-<arch> so GHCR Versions stay readable.
+          push: true
+          tags: ${{ steps.image.outputs.arch_tag }}
           labels: ${{ steps.meta.outputs.labels }}
           # Plain image manifest, no BuildKit attestation referrers in the
           # registry: provenance lives in the GitHub Attestations API only.
