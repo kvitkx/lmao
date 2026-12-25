@@ -16,11 +16,10 @@
 # DRY_RUN=1 makes the decisions and logs them, then stops before anything is
 # pushed.
 #
-# The pull request is created with MAINTENANCE_TOKEN: created with
-# GITHUB_TOKEN it would never run its required checks, because events from
-# GITHUB_TOKEN start no workflows. This script fails (red run) when that
-# token is not in effect. Merging the PR stays manual: it is the release
-# button. See docs/MAINTENANCE.md.
+# The pull request is created with a GitHub App installation token: created
+# with GITHUB_TOKEN it would never run its required checks, because events from
+# GITHUB_TOKEN start no workflows. Merging the PR stays manual: it is the
+# release button. See docs/MAINTENANCE.md.
 set -Eeuo pipefail
 # shellcheck source=../lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
@@ -57,19 +56,12 @@ keeps_manual() {
 main() {
     require_env GH_TOKEN GITHUB_REPOSITORY
 
-    # A PR created with GITHUB_TOKEN never runs its required checks. That token
-    # is refused by `gh api user`, so an empty answer means the same.
-    local actor
-    actor="$(gh api user --jq .login 2>/dev/null || true)"
-    [[ -n "$actor" && "$actor" != "github-actions[bot]" ]] \
-        || die "MAINTENANCE_TOKEN is not in effect (actor: ${actor:-none}). Set the secret (docs/MAINTENANCE.md): a PR created with GITHUB_TOKEN would hang on its required checks."
-
     # Never stack a bump on a broken or still-running release.
     local last
     last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch main \
         --limit 1 --json status,conclusion \
         --jq 'if length == 0 then "absent" else .[0] | "\(.status)/\(.conclusion)" end')" \
-        || die "Cannot list the Release runs: MAINTENANCE_TOKEN needs the Actions read permission."
+        || die "Cannot list the Release runs: the GitHub App needs Actions read permission."
     [[ "$last" == "completed/success" ]] || skip "the last Release run on main is $last"
 
     # One bump PR at a time.

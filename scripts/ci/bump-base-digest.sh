@@ -12,7 +12,7 @@
 #
 # DRY_RUN=1 logs the decision without pushing or opening a pull request.
 #
-# Uses MAINTENANCE_TOKEN for the same reason as auto-bump.sh: a PR created with
+# Uses a GitHub App installation token for the same reason as auto-bump.sh: a PR created with
 # GITHUB_TOKEN never starts its required checks.
 set -Eeuo pipefail
 # shellcheck source=../lib.sh
@@ -64,12 +64,6 @@ main() {
         || skip "Dockerfile already pins the newest $base_ref ($pinned_digest)"
 
     log "Newer digest available for $base_ref: $pinned_digest -> $newest_digest"
-
-    # A PR created with GITHUB_TOKEN never runs its required checks.
-    local actor
-    actor="$(gh api user --jq .login 2>/dev/null || true)"
-    [[ -n "$actor" && "$actor" != "github-actions[bot]" ]] \
-        || die "MAINTENANCE_TOKEN is not in effect (actor: ${actor:-none}). Set the secret (docs/MAINTENANCE.md): a PR created with GITHUB_TOKEN would hang on its required checks."
 
     local existing_pr existing_body
     existing_pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$BRANCH" \
