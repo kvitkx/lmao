@@ -309,7 +309,7 @@ jobs:
     needs: publish
     if: needs.publish.outputs.release == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
 
     permissions:
       contents: write
@@ -320,10 +320,33 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Docker
+        uses: ./.github/actions/setup-docker # zizmor: ignore[self-repository]
+
+      - name: Build prebuilt static assets archive
+        id: assets
+        env:
+          TAG: ${{ needs.publish.outputs.tag }}
+        run: |
+          archive="lmao-assets-${TAG}.tar.gz"
+          checksum="${archive}.sha256"
+          docker buildx build --target assets-out --output type=local,dest=assets-out .
+          for sub in css js; do [[ -d "assets-out/${sub}" ]] || { echo "::error::assets-out/${sub} missing"; exit 1; }; done
+          tar -czf "${archive}" -C assets-out .
+          sha256sum "${archive}" > "${checksum}"
+          rm -rf assets-out
+          {
+            echo "archive=${archive}"
+            echo "checksum=${checksum}"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.publish.outputs.tag }}
+          RELEASE_ASSETS: |
+            ${{ steps.assets.outputs.archive }}
+            ${{ steps.assets.outputs.checksum }}
         run: scripts/release/create-github-release.sh
 
   alert:

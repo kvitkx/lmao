@@ -34,28 +34,61 @@ Select a judge model, candidate models, and your questions. `lmao` runs each can
 - **Default rule:** grades run 0–100 (`70+` passes). `lmao` recommends the fastest model with at least a `70%` pass rate, or the highest median score if none reaches `70%`.
 - **Resumable runs and export:** stop and resume any run, even after a restart, and export runs to JSON, JSONL, CSV, Markdown, PDF, or SQLite.
 
-## Quick start
+## Install
 
-Docker with Compose v2, GNU Make, and Bash are required only for the container path. The host run without Docker supports Python 3.12 to 3.15. Install the NVIDIA Container Toolkit only for `GPU=1`.
-Clone the repository and pick one production launch option:
+The interactive installer detects Docker, GPU, Ollama, llama.cpp, and `uv`, then lets you choose **prebuilt Docker**, **Docker Compose**, or **local `uv`** (for both Web UI and headless CLI).
+
+### macOS & Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kvitkx/lmao/main/scripts/install.sh | bash
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/kvitkx/lmao/main/scripts/install.ps1 | iex
+```
+
+Open **http://localhost:2866** when running the web UI.
+
+<details>
+<summary>Pass flags non-interactively</summary>
+
+```bash
+# macOS & Linux
+curl -fsSL https://raw.githubusercontent.com/kvitkx/lmao/main/scripts/install.sh | bash -s -- --mode prebuilt --yes
+```
+
+```powershell
+# Windows (PowerShell)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kvitkx/lmao/main/scripts/install.ps1))) -Mode prebuilt -Yes
+```
+
+GitHub Releases also attach `lmao-assets-<tag>.tar.gz` (and `.sha256`) so the local `uv` mode needs no Node.js or Make.
+
+</details>
+
+## Manual setup (Docker Compose)
+
+Requires Docker with Compose v2, GNU Make, and Bash (or Python 3.12–3.15 for host runs without Docker). Install the NVIDIA Container Toolkit only for `GPU=1`.
+
+App only (connect an existing provider in Settings):
 
 ```bash
 git clone https://github.com/kvitkx/lmao.git
 cd lmao
 
-make up                                                   # App only; connect a provider in Settings
-
-make up RUNTIME=ollama GPU=1                              # App + Ollama on NVIDIA GPU (omit GPU=1 for CPU)
-make up RUNTIME=llamacpp GPU=1 MODELS_DIR=/path/to/gguf   # App + llama.cpp on NVIDIA GPU (omit GPU=1 for CPU)
+make up
 ```
 
 Open **http://localhost:2866**. Stop with `make down`. Run `make help` for all commands.
 
-- **Host runtime:** connect a runtime on your host in Settings at `http://host.docker.internal:11434` ([Ollama](https://ollama.com/)) or `http://host.docker.internal:8080` ([llama.cpp](https://llama.app/)). On Linux, start Ollama with `OLLAMA_HOST=0.0.0.0`.
+- **Host runtime:** connect a runtime on your host in Settings at `http://host.docker.internal:11434` ([Ollama](https://ollama.com/)) or `http://host.docker.internal:8080` ([llama.cpp](https://llama.app/)). On Linux, bind Ollama to the Docker bridge address (or firewall port `11434` — Ollama has no authentication).
 - **Download Ollama models:** run `make pull MODEL=MODEL_NAME`.
-- **Docker image without cloning:** see [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) or pull `ghcr.io/kvitkx/lmao`. Images support `linux/amd64` and `linux/arm64`.
+- **Docker image without cloning:** pull `ghcr.io/kvitkx/lmao` or see [Docker Hub](https://hub.docker.com/r/kvitkx/lmao). Images support `linux/amd64` and `linux/arm64`.
 - **Development or host `uv` run:** see [CONTRIBUTING](CONTRIBUTING.md).
-- **Data storage:** production stores history, providers, and keys in the `app_data` Docker volume (`/app/data`).
+- **Data storage:** Compose stores history, providers, and keys in the `app_data` volume (`/app/data`). Prebuilt single-container runs use `lmao_data`.
 - **Backups and reset:** run `make backup` (writes `backups/*.tar.gz`) and `make restore FILE=<path>` to back up or restore `app_data`. `make reset` asks for confirmation (pass `YES=1` to skip).
 
 ## Providers
