@@ -272,8 +272,11 @@ jobs:
           subject-digest: ${{ steps.promote.outputs.digest }}
           sbom-path: sbom.spdx.json
 
+      # GHCR deletes the whole manifest version (not just the tag). After
+      # promote succeeds, the multi-arch index references these exact digests,
+      # so only remove candidates when promote did not finish.
       - name: Remove temporary candidate tags
-        if: always()
+        if: failure() && steps.promote.outcome != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGE: ${{ github.event.repository.name }}
@@ -286,6 +289,18 @@ jobs:
             if [[ -n "$vid" ]]; then
               gh api -X DELETE "/users/${OWNER}/packages/container/${PACKAGE}/versions/${vid}" >/dev/null 2>&1 || true
             fi
+          done
+
+      - name: Verify published GHCR manifests
+        env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          INDEX_DIGEST: ${{ steps.promote.outputs.digest }}
+        run: |
+          raw="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${INDEX_DIGEST}")"
+          digests="$(jq -r '.manifests[].digest' <<<"$raw")"
+          [[ -n "$digests" ]] || { echo "::error::No child manifests in ${INDEX_DIGEST}"; exit 1; }
+          for d in $digests; do
+            docker buildx imagetools inspect "${IMAGE_NAME}@${d}" >/dev/null
           done
 
       - name: Write summary
