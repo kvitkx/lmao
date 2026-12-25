@@ -36,6 +36,22 @@ Select a judge model, candidate models, and your questions. `lmao` runs each can
 
 ## Quick start
 
+Interactive installer (detects Docker, GPU, Ollama/llama.cpp, and `uv`; supports `prebuilt`, `compose`, and `local` modes):
+
+```bash
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/kvitkx/lmao/main/scripts/install.sh | bash
+# With flags:
+curl -fsSL https://raw.githubusercontent.com/kvitkx/lmao/main/scripts/install.sh | bash -s -- --mode prebuilt --yes
+
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/kvitkx/lmao/main/scripts/install.ps1 | iex
+# With flags:
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kvitkx/lmao/main/scripts/install.ps1))) -Mode prebuilt -Yes
+```
+
+GitHub Releases also attach `lmao-assets-<tag>.tar.gz` (and `.sha256`) so the local `uv` mode needs no Node.js or Make.
+
 Docker with Compose v2, GNU Make, and Bash are required only for the container path. The host run without Docker supports Python 3.12 to 3.15. Install the NVIDIA Container Toolkit only for `GPU=1`.
 Clone the repository and pick one production launch option:
 

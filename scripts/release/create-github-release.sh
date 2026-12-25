@@ -22,4 +22,11 @@ if [[ "$TAG" == *-* ]]; then
     args+=(--prerelease)
 fi
 
-gh release create "$TAG" "${args[@]}"
+assets=()
+if [[ -n "${RELEASE_ASSETS:-}" ]]; then
+    while IFS= read -r asset; do
+        [[ -n "$asset" ]] && assets+=("$asset")
+    done <<< "$RELEASE_ASSETS"
+fi
+
+gh release create "$TAG" "${args[@]}" "${assets[@]}"
