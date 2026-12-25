@@ -6,8 +6,8 @@
 # carries the `security` label (Dependabot sets it on vulnerability fixes).
 #
 # Needs from the workflow environment:
-#   GH_TOKEN        the token from the workflow step: the PAT stored as the
-#                   MAINTENANCE_TOKEN secret, else the GITHUB_TOKEN. Arming
+#   GH_TOKEN        the GitHub App installation token from the workflow step.
+#                   Arming
 #                   needs contents and pull_requests write; with only the
 #                   GITHUB_TOKEN the merge does not trigger release.yml.
 #   GITHUB_REPOSITORY      set by GitHub Actions
