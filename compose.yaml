@@ -8,3 +8,8 @@ services:
     extra_hosts:
       # A runtime on the host is reached as host.docker.internal (Linux needs this line).
       - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

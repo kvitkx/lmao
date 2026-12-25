@@ -5,6 +5,9 @@ services:
     depends_on:
       ollama:
         condition: service_healthy
+    networks:
+      - default
+      - runtime
 
   ollama:
     image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
@@ -19,6 +22,18 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    networks:
+      - runtime
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  # Separate bridge network for app <-> ollama. Not internal: true because
+  # `make pull` downloads models from inside the ollama container.
+  runtime:
 
 volumes:
   # Shared by dev and prod and owned by the user, not by Compose:
