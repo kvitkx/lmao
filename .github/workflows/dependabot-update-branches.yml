@@ -1,0 +1,49 @@
+name: Update Dependabot branches
+
+on:
+  push:
+    branches: [main]
+  # No checkout or artifact reads; only updates open Dependabot PRs targeting main.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Dependabot auto-merge"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: dependabot-update-branches
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.MAINTENANCE_APP_ID }}
+          private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Update branches with auto-merge enabled
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prs=$(gh pr list --base main --state open \
+            --author "app/dependabot" --limit 100 \
+            --json number,autoMergeRequest \
+            --jq '.[] | select(.autoMergeRequest != null) | .number')
+
+          for pr in $prs; do
+            gh pr update-branch "$pr" ||
+              echo "::warning::PR #$pr was not updated"
+          done

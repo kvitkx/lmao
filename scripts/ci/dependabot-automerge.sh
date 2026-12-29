@@ -130,9 +130,10 @@ else
     level="${worst:-manual}"
 fi
 
+armed="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+    --json autoMergeRequest --jq '.autoMergeRequest != null')"
+
 if [[ "$decision" == merge ]]; then
-    armed="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-        --json autoMergeRequest --jq '.autoMergeRequest.isEnabled // false')"
     if [[ "$armed" == true ]]; then
         log "Auto-merge is already enabled for #$PR_NUMBER."
     else
@@ -140,6 +141,11 @@ if [[ "$decision" == merge ]]; then
         gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash
     fi
     exit 0
+fi
+
+if [[ "$armed" == true ]]; then
+    log "Disable auto-merge for #$PR_NUMBER: a $level update."
+    gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --disable-auto
 fi
 
 comments="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
