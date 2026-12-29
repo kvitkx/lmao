@@ -324,21 +324,12 @@
         <select @change="{{ change }}"
                 class="w-full appearance-none bg-bg border border-line pl-12 pr-36 py-10 text-fg focus:border-fg outline-none">
             <template x-for="p in providers" :key="p.id">
-                <option :value="p.id" :selected="p.id === {{ current }}" x-text="p.label" class="bg-bg"></option>
+                <option :value="p.id" :selected="p.id === {{ current }}" x-text="`${p.label} · ${p.kind}`" class="bg-bg"></option>
             </template>
         </select>
         {{ chevron() }}
     </span>
 </label>
-{%- endmacro %}
-
-{# A row of badges. `badges` is an Alpine expression of a list of {text, tone}. #}
-{% macro badge_row(badges) -%}
-<div x-show="{{ badges }}.length" x-cloak class="flex flex-wrap gap-8">
-    <template x-for="b in {{ badges }}" :key="b.text">
-        {{ badge("b.text", "b.tone") }}
-    </template>
-</div>
 {%- endmacro %}
 
 {# Nothing is connected yet: the setup points to the settings. #}

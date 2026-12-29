@@ -27,15 +27,24 @@
                                                 class="text-fg-muted hover:text-fg">collapse</button>
                                     </span>
                                 </div>
-                                <template x-for="f in g.fields" :key="f.id">
-                                    <div>
-                                        <template x-if="f.type === 'bool'">
+                                <div class="grid grid-cols-1 @min-[400px]:grid-cols-2 gap-12">
+                                <template x-for="f in orderFields(g.fields)" :key="f.id">
+                                    <div :class="f.key === 'temperature' && 'col-span-full'">
+                                        <template x-if="f.key === 'temperature'">
+                                                <label class="col-span-full flex items-center gap-12 pl-8 border-l-2" :class="paramValues[f.id] ? 'border-fg' : 'border-transparent'" :title="f.description">
+                                                    <span class="text-fg-muted">temperature</span>
+                                                    <input type="range" min="0" :max="f.bounds?.[1] ?? 2" step="0.05" class="flex-1 min-w-0 accent-fg"
+                                                           :value="paramValues[f.id] || f.placeholder" @input="paramValues[f.id] = $event.target.value">
+                                                    <span class="font-mono" x-text="readout(paramValues[f.id] || f.placeholder)"></span>
+                                                </label>
+                                            </template>
+                                                                                    <template x-if="f.type === 'bool'">
                                             {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name", title_expr="f.description", border=False) }}
                                         </template>
-                                        <template x-if="f.type !== 'bool'">
+                                        <template x-if="f.type !== 'bool' && f.key !== 'temperature'">
                                             <label class="flex flex-col gap-8"
                                                    :title="isLaunchOnly(f) ? 'llama.cpp takes the context window from --ctx-size when it starts' : f.description">
-                                                <span class="text-fg-muted" x-text="f.name"></span>
+                                                <span class="text-fg-muted" x-text="f.name.replace(/^judge /, '')"></span>
                                                 <input type="text" inputmode="decimal" x-model="paramValues[f.id]"
                                                        :disabled="isLaunchOnly(f)"
                                                        :placeholder="isLaunchOnly(f) ? 'set when the server starts' : f.placeholder"
@@ -44,6 +53,7 @@
                                         </template>
                                     </div>
                                 </template>
+                                </div>
                             </div>
                         </template>
                     </div>
@@ -64,7 +74,7 @@
                     <div x-show="providers.length > 1">
                         {{ ui.provider_select("judgeProviderId", "pickJudgeProvider($event.target.value)") }}
                     </div>
-                    {{ ui.badge_row("judgeBadges") }}
+                    <p class="text-fg-muted min-h-[1lh]" x-text="judgeMode"></p>
 
                     {# the model: asked for only once the destination is confirmed #}
                     <div x-show="!judgeDestinationPending" x-cloak class="flex flex-col gap-8">
@@ -99,7 +109,6 @@
                                 </datalist>
                             </div>
                         </template>
-                        {{ ui.badge_row("judgeModelBadges") }}
                         {{ ui.warn_notice("judgeListProblem", "judgeListProblem", action="forgetModels(judgeProviderId)", action_label="reload") }}
                     </div>
                     {{ ui.confirm_notice("judgeNotice", "confirmJudge()") }}
@@ -125,7 +134,7 @@
                     <div x-show="providers.length > 1">
                         {{ ui.provider_select("candidateProviderId", "pickCandidateProvider($event.target.value)") }}
                     </div>
-                    {{ ui.badge_row("candidateBadges") }}
+                    <p class="text-fg-muted min-h-[1lh]" x-text="candidateMode"></p>
                     {{ ui.confirm_notice("candidateNotice", "confirmCandidates()") }}
                     {{ ui.warn_notice("candidateProblem", "candidateProblem", action="forgetModels(candidateProviderId)", action_label="reload") }}
                     <div class="flex flex-col" @change="forgetUnselected()">
@@ -148,9 +157,17 @@
                                                     class="hover:text-fg disabled:text-fg-muted">reset</button>
                                         </div>
                                         <div class="grid grid-cols-1 @min-[400px]:grid-cols-2 gap-12">
-                                            <template x-for="f in overrideFields(m.name)" :key="f.id">
-                                                <div :title="f.description">
-                                                    <template x-if="f.type === 'bool'">
+                                            <template x-for="f in orderFields(overrideFields(m.name))" :key="f.id">
+                                                <div :title="f.description" :class="f.key === 'temperature' && 'col-span-full'">
+                                                    <template x-if="f.key === 'temperature'">
+                                                <label class="col-span-full flex items-center gap-12 pl-8 border-l-2" :class="draftOf(m.name, f.key) ? 'border-fg' : 'border-transparent'" :title="f.description">
+                                                    <span class="text-fg-muted">temperature</span>
+                                                    <input type="range" min="0" :max="f.bounds?.[1] ?? 2" step="0.05" class="flex-1 min-w-0 accent-fg"
+                                                           :value="draftOf(m.name, f.key) || paramValues[f.id] || f.placeholder" @input="setDraft(m.name, f.key, $event.target.value)">
+                                                    <span class="font-mono" x-text="readout(draftOf(m.name, f.key) || paramValues[f.id] || f.placeholder)"></span>
+                                                </label>
+                                            </template>
+                                            <template x-if="f.type === 'bool'">
                                                         <label class="flex items-center gap-8 pl-8 py-10 border-l-2"
                                                                :class="draftOf(m.name, f.key) ? 'border-fg text-fg' : 'border-transparent text-fg-muted'">
                                                             <input type="checkbox" class="accent-fg"
@@ -159,7 +176,7 @@
                                                             <span x-text="f.name"></span>
                                                         </label>
                                                     </template>
-                                                    <template x-if="f.type !== 'bool'">
+                                                    <template x-if="f.type !== 'bool' && f.key !== 'temperature'">
                                                         <label class="flex flex-col gap-8">
                                                             <span class="text-fg-muted" x-text="f.name"></span>
                                                             <input type="text" inputmode="decimal" :placeholder="String(paramValues[f.id] || f.placeholder)"

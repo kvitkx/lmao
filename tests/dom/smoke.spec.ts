@@ -286,7 +286,7 @@ test("the parameters of a run open from the setup panel", async ({ page }) => {
     const candidates = page.locator('#setup-params [data-param-scope="candidate"]');
     await expect(candidates.getByText("defaults", { exact: true })).toBeVisible();
     await candidates.getByRole("button", { name: "edit", exact: true }).click();
-    await expect(page.getByLabel("max output tokens")).toBeVisible();
+    await expect(page.locator('[data-param-scope="candidate"]').getByLabel("max output tokens")).toBeVisible();
 });
 
 test("the provider manager lists what is connected and saves an edit", async ({ page }) => {
@@ -351,9 +351,9 @@ test("llama.cpp takes its context window from the server, so its field is disabl
             .click();
     }
 
-    await expect(page.getByLabel("context length", { exact: true })).toBeDisabled();
-    await expect(page.getByLabel("judge context length")).toBeDisabled();
-    await expect(page.getByLabel("max output tokens")).toBeEnabled();
+    await expect(page.locator('[data-param-scope="candidate"]').getByLabel("context length")).toBeDisabled();
+    await expect(page.locator('[data-param-scope="judge"]').getByLabel("context length")).toBeDisabled();
+    await expect(page.locator('[data-param-scope="candidate"]').getByLabel("max output tokens")).toBeEnabled();
 });
 
 test("the results show what the servers said about the run", async ({ page }) => {

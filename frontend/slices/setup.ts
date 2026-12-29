@@ -1,6 +1,7 @@
 // The setup form: the providers and their models, the judge, the test cases,
 // validation and submit.
 
+import { orderFields, readout } from "../paramcard.ts";
 import { type FormCase, type PayloadCase, payloadCase } from "../cases.ts";
 import { pad2, shortName, shortNames } from "../names.ts";
 import { draftsOf, type Drafts, overrideEntries } from "../overrides.ts";
@@ -17,11 +18,9 @@ import {
     ProjectFileError,
 } from "../project.ts";
 import {
-    type Badge,
     type Confirmation,
     confirmNotice,
     type ModelEntry,
-    modelBadges,
     modelLabel,
     namesByHand,
     type Notice,
@@ -29,7 +28,7 @@ import {
     pendingConfirmation,
     pickDefaultModel,
     type Provider,
-    providerBadges,
+    modeLabel,
 } from "../providers.ts";
 import { hostOf, judgeLatency } from "../remote.ts";
 import { download, errorText, slice } from "./shared.ts";
@@ -178,20 +177,18 @@ export function setupSlice() {
             return confirmNotice(pending, host.label, this.selectedCloud?.name ?? null);
         },
 
-        get judgeBadges(): Badge[] {
-            const host = this.judgeHost;
-            return host ? providerBadges(host) : [];
+        orderFields,
+        readout,
+
+        get judgeMode(): string {
+            const name = this.judgeName;
+            const cloud = this.judgeModels.some((m) => m.name === name && m.cloud);
+            return modeLabel(this.judgeHost, cloud);
         },
 
-        get judgeModelBadges(): Badge[] {
-            const host = this.judgeHost;
-            const model = this.judgeModel;
-            return host && model ? modelBadges(host, model) : [];
-        },
-
-        get candidateBadges(): Badge[] {
-            const host = this.candidateHost;
-            return host ? providerBadges(host) : [];
+        get candidateMode(): string {
+            const cloud = this.candidateModels.some((m) => this.selected.includes(m.name) && m.cloud);
+            return modeLabel(this.candidateHost, cloud);
         },
 
         get judgeLoading(): boolean {
