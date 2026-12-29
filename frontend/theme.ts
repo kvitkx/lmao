@@ -7,18 +7,16 @@ export const THEME_KEY = "lmao-theme";
 export const parseTheme = (value: unknown): Theme =>
     THEMES.find((theme) => theme === value) ?? "auto";
 
-export const nextTheme = (theme: Theme): Theme =>
-    THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length] ?? "auto";
-
 export function themeToggle() {
     return {
+        themes: THEMES,
         theme: "auto" as Theme,
         // The head script already applied it: only read it back.
         init(): void {
             this.theme = parseTheme(document.documentElement.dataset["theme"]);
         },
-        cycle(): void {
-            this.theme = nextTheme(this.theme);
+        choose(theme: Theme): void {
+            this.theme = theme;
             const root = document.documentElement;
             if (this.theme === "auto") delete root.dataset["theme"];
             else root.dataset["theme"] = this.theme;

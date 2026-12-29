@@ -2,6 +2,54 @@
 {% import "_components.html" as ui %}
 
 {% block setup %}
+{% macro param_cards(keep) %}
+                <template x-for="g in paramGroups.filter((g) => {{ keep }})" :key="g.scope">
+                    <div :data-param-scope="g.scope">
+                        {# collapsed #}
+                        <template x-if="!paramGroupOpen[g.scope]">
+                            <div class="border border-line px-15 py-12 flex items-center gap-15">
+                                <span x-text="g.title"></span>
+                                <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="paramGroupMeta(g)"></span>
+                                <button type="button" @click="paramGroupOpen[g.scope] = true"
+                                        class="text-fg-muted hover:text-fg">edit</button>
+                            </div>
+                        </template>
+
+                        {# expanded #}
+                        <template x-if="paramGroupOpen[g.scope]">
+                            <div class="border border-line p-15 flex flex-col gap-12">
+                                <div class="flex justify-between items-center">
+                                    <span x-text="g.title"></span>
+                                    <span class="flex items-center gap-15">
+                                        <button type="button" x-show="paramGroupChanged(g)" @click="resetParamGroup(g)"
+                                                class="text-fg-muted hover:text-fg">reset</button>
+                                        <button type="button" @click="paramGroupOpen[g.scope] = false"
+                                                class="text-fg-muted hover:text-fg">collapse</button>
+                                    </span>
+                                </div>
+                                <template x-for="f in g.fields" :key="f.id">
+                                    <div>
+                                        <template x-if="f.type === 'bool'">
+                                            {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name", title_expr="f.description", border=False) }}
+                                        </template>
+                                        <template x-if="f.type !== 'bool'">
+                                            <label class="flex flex-col gap-8"
+                                                   :title="isLaunchOnly(f) ? 'llama.cpp takes the context window from --ctx-size when it starts' : f.description">
+                                                <span class="text-fg-muted" x-text="f.name"></span>
+                                                <input type="text" inputmode="decimal" x-model="paramValues[f.id]"
+                                                       :disabled="isLaunchOnly(f)"
+                                                       :placeholder="isLaunchOnly(f) ? 'set when the server starts' : f.placeholder"
+                                                       class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none disabled:text-fg-muted disabled:cursor-not-allowed">
+                                            </label>
+                                        </template>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+                </template>
+{% endmacro %}
+
 <form @submit.prevent="submit()" @input="formError = ''" @change="formError = ''" novalidate
       class="min-h-full flex flex-col justify-between gap-22">
 
@@ -57,6 +105,7 @@
                     {{ ui.confirm_notice("judgeNotice", "confirmJudge()") }}
                 </div>
             </div>
+            <div x-show="!setupFolds.judge">{{ param_cards("g.scope === 'judge'") }}</div>
         </div>
 
         {# 02 candidates: the models of one provider #}
@@ -71,9 +120,40 @@
                     {{ ui.badge_row("candidateBadges") }}
                     {{ ui.confirm_notice("candidateNotice", "confirmCandidates()") }}
                     {{ ui.warn_notice("candidateProblem", "candidateProblem", action="forgetModels(candidateProviderId)", action_label="reload") }}
-                    <div class="max-h-240 overflow-y-auto">
+                    <div class="max-h-360 overflow-y-auto" @change="forgetUnselected()">
                         <template x-for="m in candidateModels" :key="m.name">
-                            {{ ui.checkbox_row("selected", value="m.name", text_expr="modelLabelOf(m)", title_expr="m.name") }}
+                            <div>
+                                {{ ui.checkbox_row("selected", value="m.name", text_expr="modelLabelOf(m)", title_expr="m.name") }}
+                                <div x-show="selected.includes(m.name)" class="flex flex-col gap-8 pb-8">
+                                    <button type="button" @click="openOverride = openOverride === m.name ? '' : m.name"
+                                            :aria-expanded="openOverride === m.name" class="self-start hover:text-fg"
+                                            :class="overrideNote(m.name) ? 'text-link' : 'text-fg-muted'"
+                                            x-text="overrideNote(m.name) || 'parameters'"></button>
+                                    <template x-if="openOverride === m.name && !hasVariants(m.name)">
+                                        <div class="border border-line p-15 flex flex-col gap-12">
+                                            <template x-for="f in overrideFields(m.name)" :key="f.id">
+                                                <label class="flex flex-col gap-8" :title="f.description">
+                                                    <span class="text-fg-muted" x-text="f.name"></span>
+                                                    <template x-if="f.type === 'bool'">
+                                                        <select :value="draftOf(m.name, f.key)" @change="setDraft(m.name, f.key, $event.target.value)"
+                                                                class="w-full bg-bg border border-line px-12 py-10 text-fg">
+                                                            <option value="">shared</option>
+                                                            <option value="true">on</option>
+                                                            <option value="false">off</option>
+                                                        </select>
+                                                    </template>
+                                                    <template x-if="f.type !== 'bool'">
+                                                        <input type="text" inputmode="decimal" placeholder="shared"
+                                                               :value="draftOf(m.name, f.key)" @input="setDraft(m.name, f.key, $event.target.value)"
+                                                               class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none">
+                                                    </template>
+                                                </label>
+                                            </template>
+                                            <button type="button" @click="resetOverride(m.name)" class="self-start text-fg-muted hover:text-fg">reset</button>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
                         </template>
                     </div>
                 </div>
@@ -138,51 +218,7 @@
         <div class="flex flex-col gap-12">
             {{ ui.setup_label("05 parameters", "params") }}
             <div id="setup-params" x-show="!setupFolds.params" class="flex flex-col gap-12">
-                <template x-for="g in paramGroups" :key="g.scope">
-                    <div :data-param-scope="g.scope">
-                        {# collapsed #}
-                        <template x-if="!paramGroupOpen[g.scope]">
-                            <div class="border border-line px-15 py-12 flex items-center gap-15">
-                                <span x-text="g.title"></span>
-                                <span class="flex-1 min-w-0 truncate text-fg-muted" x-text="paramGroupMeta(g)"></span>
-                                <button type="button" @click="paramGroupOpen[g.scope] = true"
-                                        class="text-fg-muted hover:text-fg">edit</button>
-                            </div>
-                        </template>
-
-                        {# expanded #}
-                        <template x-if="paramGroupOpen[g.scope]">
-                            <div class="border border-line p-15 flex flex-col gap-12">
-                                <div class="flex justify-between items-center">
-                                    <span x-text="g.title"></span>
-                                    <span class="flex items-center gap-15">
-                                        <button type="button" x-show="paramGroupChanged(g)" @click="resetParamGroup(g)"
-                                                class="text-fg-muted hover:text-fg">reset</button>
-                                        <button type="button" @click="paramGroupOpen[g.scope] = false"
-                                                class="text-fg-muted hover:text-fg">collapse</button>
-                                    </span>
-                                </div>
-                                <template x-for="f in g.fields" :key="f.id">
-                                    <div>
-                                        <template x-if="f.type === 'bool'">
-                                            {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name", title_expr="f.description", border=False) }}
-                                        </template>
-                                        <template x-if="f.type !== 'bool'">
-                                            <label class="flex flex-col gap-8"
-                                                   :title="isLaunchOnly(f) ? 'llama.cpp takes the context window from --ctx-size when it starts' : f.description">
-                                                <span class="text-fg-muted" x-text="f.name"></span>
-                                                <input type="text" inputmode="decimal" x-model="paramValues[f.id]"
-                                                       :disabled="isLaunchOnly(f)"
-                                                       :placeholder="isLaunchOnly(f) ? 'set when the server starts' : f.placeholder"
-                                                       class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none disabled:text-fg-muted disabled:cursor-not-allowed">
-                                            </label>
-                                        </template>
-                                    </div>
-                                </template>
-                            </div>
-                        </template>
-                    </div>
-                </template>
+                {{ param_cards("g.scope !== 'judge'") }}
             </div>
         </div>
     </div>
@@ -307,11 +343,21 @@
     <div class="w-full max-w-560 flex flex-col gap-22">
         <div class="flex flex-col gap-8">
             <div class="text-heading">settings</div>
-            <div class="text-fg-muted">providers and server-level values. the parameters of one run are in 05 parameters of the setup panel.</div>
+            <div class="text-fg-muted">providers and server-level values. the parameters of one run are in the setup panel: the judge's under 01, a model's under 02, the shared ones under 05.</div>
         </div>
 
+        <section x-data="themeToggle" class="flex flex-col gap-12">
+            {{ ui.section_label("01 appearance") }}
+            <div role="group" aria-label="theme" class="flex gap-8">
+                <template x-for="t in themes" :key="t">
+                    <button type="button" @click="choose(t)" :aria-pressed="theme === t" class="px-12 py-4 border"
+                            :class="theme === t ? 'bg-fg text-bg border-fg' : 'border-fg-muted text-fg hover:border-fg'" x-text="t"></button>
+                </template>
+            </div>
+        </section>
+
         <section class="flex flex-col gap-12">
-            {{ ui.section_label("01 providers") }}
+            {{ ui.section_label("02 providers") }}
             {{ ui.warn_notice("providersError", "providersError") }}
             <template x-for="line in problemList" :key="line">
                 {{ ui.warn_notice("true", "line") }}
@@ -389,7 +435,7 @@
         </section>
 
         <section class="flex flex-col gap-12">
-            {{ ui.section_label("02 limits") }}
+            {{ ui.section_label("03 limits") }}
             <div class="grid grid-cols-2 gap-12">
                 <template x-for="f in limits" :key="f.key">
                     <label class="flex flex-col gap-8">

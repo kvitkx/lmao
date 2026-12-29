@@ -196,7 +196,7 @@ test("without a provider the setup says so and leads to the settings", async ({ 
     await expect(page.getByText("no provider connected").first()).toBeVisible();
     await page.getByRole("button", { name: "+ connect a provider" }).click();
 
-    await expect(page.getByText("01 providers")).toBeVisible();
+    await expect(page.getByText("02 providers")).toBeVisible();
 });
 
 test("an unconfirmed destination is confirmed before its models are asked for", async ({ page }) => {
@@ -272,7 +272,7 @@ test("the settings screen opens from the top bar and leads back", async ({ page 
     await expect(page.getByText("local · 3 models")).toBeVisible();
 
     await page.getByRole("button", { name: "settings", exact: true }).click();
-    await expect(page.getByText("02 limits")).toBeVisible();
+    await expect(page.getByText("03 limits")).toBeVisible();
     await expect(page.getByText("cloud workers", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "settings", exact: true }).click();
@@ -317,10 +317,10 @@ test("the provider manager lists what is connected and saves an edit", async ({ 
     await page.goto("/");
 
     await page.getByRole("button", { name: "settings", exact: true }).click();
-    await expect(page.getByText("01 providers")).toBeVisible();
+    await expect(page.getByText("02 providers")).toBeVisible();
     await expect(page.getByText("http://ollama:11434 · from the environment")).toBeVisible();
     await expect(page.getByText("destination not confirmed", { exact: false })).toBeVisible();
-    const providers = page.locator("section", { hasText: "01 providers" });
+    const providers = page.locator("section", { hasText: "02 providers" });
     // llama.cpp is not connected: it is offered, not listed
     await expect(providers.getByText("llama.cpp", { exact: true })).toBeHidden();
 
@@ -346,7 +346,7 @@ test("llama.cpp takes its context window from the server, so its field is disabl
 
     for (const scope of ["candidate", "judge"]) {
         await page
-            .locator(`#setup-params [data-param-scope="${scope}"]`)
+            .locator(`[data-param-scope="${scope}"]`)
             .getByRole("button", { name: "edit", exact: true })
             .click();
     }

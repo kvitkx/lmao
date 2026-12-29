@@ -59,8 +59,6 @@
         </div>
 
         <div class="justify-self-end flex items-center gap-22">
-            <button type="button" x-data="themeToggle" @click="cycle()" title="switch the color theme"
-                    class="text-fg-muted hover:text-fg" x-text="'theme: ' + theme"></button>
             {{ ui.settings_toggle() }}
             {{ ui.nav_toggle("archiveOpen", "archive", "archive", "right", key="]") }}
         </div>

@@ -3,7 +3,8 @@
 
 import { type FormCase, type PayloadCase, payloadCase } from "../cases.ts";
 import { pad2, shortName, shortNames } from "../names.ts";
-import { paramsFromForm, readParams, type ParamsPayload } from "../params.ts";
+import { draftsOf, type Drafts, overrideEntries } from "../overrides.ts";
+import { launchOnly, type ParamField, paramsFromForm, readParams, type ParamsPayload } from "../params.ts";
 import {
     type CandidateEntry,
     formCase,
@@ -89,7 +90,9 @@ export function setupSlice() {
         judge: "", // the judge model, as the provider names it
         candidateProviderId: "",
         selected: [] as string[],
-        imported: [] as CandidateEntry[], // overrides of an imported project
+        imported: [] as CandidateEntry[], // identity of imported candidates
+        drafts: {} as Drafts, // the typed overrides, by model
+        openOverride: "",
         baseRationale: "",
         cases: [newCase()] as TestCase[],
         formError: "",
@@ -228,6 +231,47 @@ export function setupSlice() {
             this.candidateProviderId = id;
             this.selected = [];
             this.imported = [];
+            this.drafts = {};
+        },
+
+        hasVariants(model: string): boolean {
+            return this.imported.filter((e) => e.model === model).length > 1;
+        },
+
+        overrideFields(model: string): ParamField[] {
+            const id = this.imported.find((e) => e.model === model)?.provider ?? this.candidateProviderId;
+            const kinds = { candidate: this.providers.find((p) => p.id === id)?.kind ?? null, judge: null };
+            const group = this.paramGroups.find((g) => g.scope === "candidate");
+            return (group?.fields ?? []).filter((f) => !launchOnly(f, kinds));
+        },
+
+        draftOf(model: string, key: string): string {
+            return this.drafts[model]?.[key] ?? "";
+        },
+
+        setDraft(model: string, key: string, value: string): void {
+            this.drafts[model] = { ...this.drafts[model], [key]: value };
+        },
+
+        overrideNote(model: string): string {
+            if (this.hasVariants(model)) return "variants from the file";
+            const n = Object.values(this.drafts[model] ?? {}).filter((v) => v.trim()).length;
+            return n ? `${n} overridden` : "";
+        },
+
+        resetOverride(model: string): void {
+            delete this.drafts[model];
+            this.imported = this.imported.filter((e) => e.model !== model);
+        },
+
+        forgetUnselected(): void {
+            const kept = new Set(this.selected);
+            for (const { model } of this.imported) if (!kept.has(model)) this.resetOverride(model);
+            for (const model of Object.keys(this.drafts)) if (!kept.has(model)) this.resetOverride(model);
+        },
+
+        get overrides() {
+            return overrideEntries(this.selected, this.imported, this.drafts, (m) => this.overrideFields(m));
         },
 
         // The choices follow what is connected: the providers first, then their
@@ -500,12 +544,18 @@ export function setupSlice() {
                     this.candidateProviderId = plan.candidateProvider;
                     this.selected = plan.selected;
                     this.imported = [];
+                    this.drafts = {};
                 }
                 // A model of this file replaces what an earlier one said about it.
                 this.imported = [
                     ...this.imported.filter((e) => !plan.selected.includes(e.model)),
                     ...plan.entries,
                 ];
+                for (const model of plan.selected) {
+                    const own = plan.entries.filter((e) => e.model === model);
+                    if (own.length === 1) this.drafts[model] = draftsOf(own[0] as CandidateEntry);
+                    else delete this.drafts[model];
+                }
                 merged.push("candidates");
             }
             if (project.base_rationale !== undefined && (present.size === 0 || present.has("criteria"))) {
@@ -579,6 +629,8 @@ export function setupSlice() {
                 this.cases[index].open = true;
                 return { section: "cases", text: `case ${pad2(index)}: the question is empty.` };
             }
+            const wrong = this.overrides.error;
+            if (wrong) return candidates(wrong);
             const bad = this.paramsResult.error;
             if (bad) {
                 for (const group of this.paramGroups) {
@@ -586,7 +638,9 @@ export function setupSlice() {
                         this.paramGroupOpen[group.scope] = true;
                     }
                 }
-                return { section: "params", text: bad };
+                const judging = this.paramGroups.filter((g) => g.scope === "judge");
+                const inJudge = readParams(judging, this.paramValues, this.launchOnlyIds).error;
+                return { section: inJudge ? "judge" : "params", text: bad };
             }
             return null;
         },
@@ -606,7 +660,7 @@ export function setupSlice() {
                 judge: this.judgeName,
                 judge_provider: this.judgeProviderId,
                 candidate_provider: this.candidateProviderId,
-                candidates: payloadCandidates(this.selected, this.imported),
+                candidates: payloadCandidates(this.selected, this.overrides.entries),
                 base_rationale: this.baseRationale.trim(),
                 test_cases: this.cases
                     .filter((c) => !estimate || c.question.trim())
