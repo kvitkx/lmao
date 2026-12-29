@@ -268,7 +268,7 @@
         <p x-show="projectNotice" x-cloak class="text-fg-muted break-words" x-text="projectNotice"></p>
         <div class="flex gap-8">
             <button type="submit" :disabled="submitting || busy"
-                    class="flex-1 min-w-0 text-left bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">run evaluation</button>
+                    class="flex-1 min-w-0 text-left bg-fg text-bg px-22 py-13 hover:bg-fg-muted disabled:bg-line disabled:text-fg-muted disabled:cursor-not-allowed">run<span class="hidden @min-[300px]:inline"> evaluation</span></button>
             {# project file: the whole setup out and in, two icon buttons #}
             <button type="button" @click="exportProject()" :disabled="projectBusy"
                     aria-label="export project" title="export the setup as a project file"
