@@ -53,6 +53,8 @@ Mono is for code, request previews and technical labels.
 - Inter and IBM Plex Mono are split into latin and cyrillic files (Inter Thin is latin only); other scripts fall back to the system font. The body font is preloaded.
 - `static/favicon.svg` has hardcoded colours because it renders outside the page; it is the only exception to "tokens only". While a run is on, the tab icon shows its four phases as four bars (off, blue = active, white = done) and the title shows the clock and step count.
 
+**Themes.** Each colour token is a `light-dark()` pair; the hex values in this section are the dark side, and the light side matches the print list in section 9. The header button cycles `auto` (follows the system, the default), `light` and `dark`. The choice is stored in `localStorage` under `lmao-theme` and applied by a script in `_theme.html` before the first paint. The PDF theme of an export is chosen separately.
+
 ## 3. Layout
 
 ```
@@ -282,7 +284,7 @@ Durations come from event timestamps, so parallel calls are not added up. A dupl
 
 The export tab (5.3) downloads `jsonl`, `csv`, `md` and `sqlite` through `POST /api/results/<id>/export`; `GET …/export?format=…` exports everything, and `POST …/export/preview` describes a selection (`core/export.py`). A `jsonl` export is a project file with result records, which the import skips. `sqlite` is always the whole run file. No export holds a key. CSV cells that look like formulas are defused and Markdown exports fence model output. The export tab is hidden when printing.
 
-`@media print` (plain CSS, unlayered, so it wins over utilities) gives the tokens a light variant (`bg #ffffff`, `surface #f5f5f6`, `line #c9c9cf`, `fg #000000`, `fg-muted #55555a`, `link #0b5cad`, `warn #8a5a00`), the only place colours differ. It sets `print-color-adjust: exact` (otherwise bars and surfaces disappear), hides the header, panels and tabs, and lets the body flow across pages. Only the active tab and view are printed, so switch first. Closed `<details>` and answers that were not opened print closed, and a wide matrix is clipped at the page edge.
+`@media print` (plain CSS, unlayered, so it wins over utilities) pins the tokens to their light values (`bg #ffffff`, `surface #f5f5f6`, `line #c9c9cf`, `fg #000000`, `fg-muted #55555a`, `link #0b5cad`, `warn #8a5a00`). It sets `print-color-adjust: exact` (otherwise bars and surfaces disappear), hides the header, panels and tabs, and lets the body flow across pages. Only the active tab and view are printed, so switch first. Closed `<details>` and answers that were not opened print closed, and a wide matrix is clipped at the page edge.
 
 ## 10. Not designed yet
 

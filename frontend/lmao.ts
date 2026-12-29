@@ -12,9 +12,11 @@ import { settingsSlice } from "./slices/settings.ts";
 import { setupSlice } from "./slices/setup.ts";
 import { shellSlice } from "./slices/shell.ts";
 import { mix } from "./slices/shared.ts";
+import { themeToggle } from "./theme.ts";
 
 document.addEventListener("alpine:init", () => {
     registerMd();
+    Alpine.data("themeToggle", themeToggle);
     Alpine.data("lmao", () =>
         mix(
             shellSlice(),
