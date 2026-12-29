@@ -117,8 +117,10 @@
                 </div>
             </div>
             <div x-show="!setupFolds.judge" class="flex flex-col gap-8">
+                {# one box: the extra criteria are a setting of the judge, so its cards lose their own border #}
+                <div class="border border-line [&_[data-param-scope]>div]:border-0">
                 {{ param_cards("g.scope === 'judge'") }}
-                <div class="border border-line">
+                <div class="border-t border-line">
                     <button type="button" @click="toggleSetup('criteria')" :aria-expanded="!setupFolds.criteria" aria-controls="setup-criteria"
                             class="w-full flex flex-wrap justify-between gap-x-12 px-15 py-10 text-left text-fg-muted hover:text-fg">
                         <span>extra criteria (optional) <span x-text="setupFolds.criteria ? '›' : '⌄'"></span></span>
@@ -127,6 +129,7 @@
                     <div id="setup-criteria" x-show="!setupFolds.criteria" class="px-15 pb-12">
                         {{ ui.field("extra criteria (optional)", "baseRationale", rows=3, hide_label=True) }}
                     </div>
+                </div>
                 </div>
             </div>
         </div>

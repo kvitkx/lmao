@@ -63,19 +63,14 @@
                      :class="!exportApplies && 'opacity-40'" :inert="!exportApplies">
                 {{ head("02 granular", "exportApplies ? 'tap to include or leave out' : 'sqlite is always the whole run file'") }}
 
+                <div class="flex justify-between items-center gap-15 pt-15 pb-8 text-fg-muted">
+                    <span>setup</span>
+                    <span>candidates and questions also filter results</span>
+                </div>
                 {{ flag_row("judge", "judge", "'grades the answers'", "exportMeta.available.judge.model") }}
 
-                <div class="flex justify-between items-center gap-15 pt-15 pb-8 text-fg-muted">
-                    <span>scope</span>
-                    <span>filters recipe, metrics and outputs</span>
-                </div>
                 {{ pick_group("candidates", "candidates", "exportCandidateRows", "exportCount(exportCandidateRows)") }}
                 {{ pick_group("questions", "questions", "exportQuestionRows", "exportCount(exportQuestionRows)") }}
-
-                <div class="flex justify-between items-center gap-15 pt-22 pb-8 text-fg-muted">
-                    <span>recipe</span>
-                    <span>what is needed to re-run</span>
-                </div>
                 {{ flag_row("criteria", "criteria", "'applied to every question'", "'general criteria'", show="exportMeta.available.criteria") }}
                 <div class="flex items-center gap-12 py-12 border-b border-line">
                     <span class="w-12 shrink-0"></span>
