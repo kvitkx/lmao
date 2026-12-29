@@ -259,10 +259,10 @@ test("a setup section folds by its button and keeps what was typed", async ({ pa
     await expect(page.getByText("local · 3 models")).toBeVisible();
     await fillForm(page, "cand-a:1b", "Keep me");
 
-    await page.getByRole("button", { name: "hide 04 test cases" }).click();
+    await page.getByRole("button", { name: "hide 03 test cases" }).click();
     await expect(page.getByLabel("question", { exact: true })).toBeHidden();
 
-    await page.getByRole("button", { name: "show 04 test cases" }).click();
+    await page.getByRole("button", { name: "show 03 test cases" }).click();
     await expect(page.getByLabel("question", { exact: true })).toHaveValue("Keep me");
 });
 

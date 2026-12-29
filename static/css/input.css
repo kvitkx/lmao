@@ -179,3 +179,5 @@
     white-space: pre-wrap;
   }
 }
+/* A long question wraps downward instead of scrolling inside its field. */
+#setup textarea { field-sizing: content; }

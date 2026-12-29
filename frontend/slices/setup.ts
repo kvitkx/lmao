@@ -103,7 +103,7 @@ export function setupSlice() {
         setupFolds: {
             judge: false,
             candidates: false,
-            criteria: false,
+            criteria: true,
             cases: false,
             params: false,
         } as Record<SetupSection, boolean>,
@@ -260,14 +260,14 @@ export function setupSlice() {
         },
 
         resetOverride(model: string): void {
+            // The imported entry stays: it holds the provider, id and label.
             delete this.drafts[model];
-            this.imported = this.imported.filter((e) => e.model !== model);
         },
 
         forgetUnselected(): void {
             const kept = new Set(this.selected);
-            for (const { model } of this.imported) if (!kept.has(model)) this.resetOverride(model);
-            for (const model of Object.keys(this.drafts)) if (!kept.has(model)) this.resetOverride(model);
+            this.imported = this.imported.filter((e) => kept.has(e.model));
+            for (const model of Object.keys(this.drafts)) if (!kept.has(model)) delete this.drafts[model];
         },
 
         get overrides() {

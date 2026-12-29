@@ -105,7 +105,15 @@
                     {{ ui.confirm_notice("judgeNotice", "confirmJudge()") }}
                 </div>
             </div>
-            <div x-show="!setupFolds.judge">{{ param_cards("g.scope === 'judge'") }}</div>
+            <div x-show="!setupFolds.judge" class="flex flex-col gap-8">
+                {{ param_cards("g.scope === 'judge'") }}
+                <button type="button" @click="toggleSetup('criteria')" :aria-expanded="!setupFolds.criteria" aria-controls="setup-criteria"
+                        class="self-start text-fg-muted hover:text-fg">extra criteria (optional) <span x-text="setupFolds.criteria ? '›' : '⌄'"></span></button>
+                <div id="setup-criteria" x-show="!setupFolds.criteria">
+                    {{ ui.field("extra criteria (optional)", "baseRationale", rows=3,
+                                placeholder="added to every question prompt", hide_label=True) }}
+                </div>
+            </div>
         </div>
 
         {# 02 candidates: the models of one provider #}
@@ -120,39 +128,51 @@
                     {{ ui.badge_row("candidateBadges") }}
                     {{ ui.confirm_notice("candidateNotice", "confirmCandidates()") }}
                     {{ ui.warn_notice("candidateProblem", "candidateProblem", action="forgetModels(candidateProviderId)", action_label="reload") }}
-                    <div class="max-h-360 overflow-y-auto" @change="forgetUnselected()">
+                    <div class="flex flex-col" @change="forgetUnselected()">
                         <template x-for="m in candidateModels" :key="m.name">
-                            <div>
-                                {{ ui.checkbox_row("selected", value="m.name", text_expr="modelLabelOf(m)", title_expr="m.name") }}
-                                <div x-show="selected.includes(m.name)" class="flex flex-col gap-8 pb-8">
-                                    <button type="button" @click="openOverride = openOverride === m.name ? '' : m.name"
-                                            :aria-expanded="openOverride === m.name" class="self-start hover:text-fg"
-                                            :class="overrideNote(m.name) ? 'text-link' : 'text-fg-muted'"
-                                            x-text="overrideNote(m.name) || 'parameters'"></button>
-                                    <template x-if="openOverride === m.name && !hasVariants(m.name)">
-                                        <div class="border border-line p-15 flex flex-col gap-12">
+                            <div class="border-b border-line">
+                                <div class="flex items-start gap-8">
+                                    <div class="flex-1 min-w-0">
+                                        {{ ui.checkbox_row("selected", value="m.name", text_expr="modelLabelOf(m)", title_expr="m.name", border=False) }}
+                                    </div>
+                                    <button type="button" x-show="selected.includes(m.name)" class="shrink-0 py-11 hover:text-fg"
+                                            @click="openOverride = openOverride === m.name ? '' : m.name" :aria-expanded="openOverride === m.name"
+                                            :class="overrideNote(m.name) ? 'text-fg' : 'text-fg-muted'"
+                                            x-text="(overrideNote(m.name) || 'params') + (openOverride === m.name ? ' ⌄' : ' ›')"></button>
+                                </div>
+                                <template x-if="selected.includes(m.name) && openOverride === m.name && !hasVariants(m.name)">
+                                    <div class="border border-line p-12 mb-12 flex flex-col gap-12">
+                                        <div class="flex justify-between">
+                                            <span>parameters</span>
+                                            <button type="button" @click="resetOverride(m.name)" :disabled="!overrideNote(m.name)"
+                                                    class="hover:text-fg disabled:text-fg-muted">reset</button>
+                                        </div>
+                                        <div class="grid grid-cols-1 @min-[400px]:grid-cols-2 gap-12">
                                             <template x-for="f in overrideFields(m.name)" :key="f.id">
-                                                <label class="flex flex-col gap-8" :title="f.description">
-                                                    <span class="text-fg-muted" x-text="f.name"></span>
+                                                <div :title="f.description">
                                                     <template x-if="f.type === 'bool'">
-                                                        <select :value="draftOf(m.name, f.key)" @change="setDraft(m.name, f.key, $event.target.value)"
-                                                                class="w-full bg-bg border border-line px-12 py-10 text-fg">
-                                                            <option value="">shared</option>
-                                                            <option value="true">on</option>
-                                                            <option value="false">off</option>
-                                                        </select>
+                                                        <label class="flex items-center gap-8 pl-8 py-10 border-l-2"
+                                                               :class="draftOf(m.name, f.key) ? 'border-fg text-fg' : 'border-transparent text-fg-muted'">
+                                                            <input type="checkbox" class="accent-fg"
+                                                                   :checked="draftOf(m.name, f.key) ? draftOf(m.name, f.key) === 'true' : Boolean(paramValues[f.id])"
+                                                                   @change="setDraft(m.name, f.key, String($event.target.checked))">
+                                                            <span x-text="f.name"></span>
+                                                        </label>
                                                     </template>
                                                     <template x-if="f.type !== 'bool'">
-                                                        <input type="text" inputmode="decimal" placeholder="shared"
-                                                               :value="draftOf(m.name, f.key)" @input="setDraft(m.name, f.key, $event.target.value)"
-                                                               class="w-full bg-bg border border-line px-12 py-10 text-fg placeholder:text-fg-muted focus:border-fg outline-none">
+                                                        <label class="flex flex-col gap-8">
+                                                            <span class="text-fg-muted" x-text="f.name"></span>
+                                                            <input type="text" inputmode="decimal" :placeholder="String(paramValues[f.id] || f.placeholder)"
+                                                                   :value="draftOf(m.name, f.key)" @input="setDraft(m.name, f.key, $event.target.value)"
+                                                                   :class="draftOf(m.name, f.key) ? 'border-l-2 border-l-fg' : ''"
+                                                                   class="w-full min-w-0 bg-bg border border-line px-12 py-10 text-fg font-mono placeholder:text-fg-muted focus:border-fg outline-none">
+                                                        </label>
                                                     </template>
-                                                </label>
+                                                </div>
                                             </template>
-                                            <button type="button" @click="resetOverride(m.name)" class="self-start text-fg-muted hover:text-fg">reset</button>
                                         </div>
-                                    </template>
-                                </div>
+                                    </div>
+                                </template>
                             </div>
                         </template>
                     </div>
@@ -160,18 +180,9 @@
             </div>
         </div>
 
-        {# 03 judge criteria #}
-        <div class="flex flex-col gap-8">
-            {{ ui.setup_label("03 judge criteria (optional)", "criteria") }}
-            <div id="setup-criteria" x-show="!setupFolds.criteria">
-                {{ ui.field("03 judge criteria (optional)", "baseRationale", rows=3,
-                            placeholder="applied to every question", hide_label=True) }}
-            </div>
-        </div>
-
-        {# 04 test cases #}
+        {# 03 test cases #}
         <div class="flex flex-col gap-12">
-            {{ ui.setup_label("04 test cases", "cases") }}
+            {{ ui.setup_label("03 test cases", "cases") }}
             <div id="setup-cases" x-show="!setupFolds.cases" class="flex flex-col gap-12">
 
             <template x-for="(c, i) in cases" :key="c.id">
@@ -214,9 +225,9 @@
 
             </div>
         </div>
-        {# 05 parameters: one collapsible card per scope, matching 04 test cases #}
+        {# 04 run parameters: one collapsible card per scope, matching 03 test cases #}
         <div class="flex flex-col gap-12">
-            {{ ui.setup_label("05 parameters", "params") }}
+            {{ ui.setup_label("04 run parameters", "params") }}
             <div id="setup-params" x-show="!setupFolds.params" class="flex flex-col gap-12">
                 {{ param_cards("g.scope !== 'judge'") }}
             </div>
@@ -343,7 +354,7 @@
     <div class="w-full max-w-560 flex flex-col gap-22">
         <div class="flex flex-col gap-8">
             <div class="text-heading">settings</div>
-            <div class="text-fg-muted">providers and server-level values. the parameters of one run are in the setup panel: the judge's under 01, a model's under 02, the shared ones under 05.</div>
+            <div class="text-fg-muted">providers and server-level values. the parameters of one run are in the setup panel: the judge's under 01, a model's under 02, the shared ones under 04.</div>
         </div>
 
         <section x-data="themeToggle" class="flex flex-col gap-12">

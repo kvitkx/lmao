@@ -74,11 +74,17 @@
            so it is clipped, not re-wrapped. Inner width = panel - 1px border.
            `inert` keeps a closed panel out of the tab order and the a11y tree. #}
         <aside id="setup" :inert="!setupOpen"
-               class="shrink-0 overflow-hidden bg-surface border-line transition-[width] duration-200 ease-out motion-reduce:transition-none"
+               x-data="sidebar" :style="setupOpen && `width: ${width}px`"
+               class="relative @container shrink-0 overflow-hidden bg-surface border-line transition-[width] duration-200 ease-out has-[[role=separator]:active]:transition-none motion-reduce:transition-none"
                :class="setupOpen ? 'w-320 border-r' : 'w-0'">
-            <div class="w-319 h-full p-22 overflow-y-auto [contain:layout]">
+            <div class="h-full p-22 overflow-y-auto [contain:layout]" :style="`width: ${width - 1}px`">
                 {% block setup %}{% endblock %}
             </div>
+            <div role="separator" tabindex="0" aria-orientation="vertical" aria-label="resize setup panel"
+                 :aria-valuenow="width" aria-valuemin="280" aria-valuemax="560"
+                 class="absolute inset-y-0 right-0 w-4 cursor-col-resize touch-none hover:bg-line focus-visible:bg-fg"
+                 @pointerdown="start($event)" @pointermove="drag($event)" @pointerup="save()"
+                 @keydown.left.prevent="resize(width - 20)" @keydown.right.prevent="resize(width + 20)"></div>
         </aside>
 
         <main x-ref="main" class="flex-1 min-w-0 p-33 overflow-y-auto">
