@@ -2,6 +2,7 @@
 # Interactive installer for lmao (Linux & macOS).
 # Safe to run piped: curl -fsSL <url>/scripts/install.sh | bash
 set -euo pipefail
+umask 077
 
 TMPDIR_CLEANUP=""
 CURSOR_HIDDEN=0
@@ -13,7 +14,7 @@ cleanup() {
         rm -rf -- "$TMPDIR_CLEANUP"
     fi
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 main() {
     local repo_url="https://github.com/kvitkx/lmao.git"
@@ -64,12 +65,20 @@ EOF
     probe_url() {
         local url="$1"
         if has_cmd curl; then
-            curl -fsS --max-time 2 "$url" >/dev/null 2>&1
+            curl -fsS --connect-timeout 1 --max-time 1 "$url" >/dev/null 2>&1
         elif has_cmd wget; then
-            wget -q --timeout=2 -O /dev/null "$url" >/dev/null 2>&1
+            wget -q --timeout=1 -O /dev/null "$url" >/dev/null 2>&1
         else
             return 1
         fi
+    }
+
+    curl_secure() {
+        curl -fsSL \
+            --proto '=https' --tlsv1.2 \
+            --connect-timeout 10 --max-time 60 \
+            --retry 3 --retry-delay 1 --retry-all-errors \
+            "$@"
     }
 
     can_prompt() {
@@ -279,11 +288,19 @@ EOF
     }
 
     resolve_latest_tag() {
-        local tag
-        tag="$(curl -fsSL "https://api.github.com/repos/${repo_slug}/releases/latest" \
-            | sed -nE 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)" \
+        local api_url="https://api.github.com/repos/${repo_slug}/releases/latest"
+        local body tag=""
+        body="$(curl_secure -H "Accept: application/vnd.github+json" "$api_url")" \
             || die "Failed to query the latest stable GitHub release."
-        [[ -n "$tag" ]] || die "Could not determine latest stable GitHub Release tag."
+        if has_cmd jq; then
+            tag="$(printf '%s' "$body" | jq -r '.tag_name // empty')"
+        elif has_cmd python3; then
+            tag="$(printf '%s' "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)"
+        else
+            tag="$(printf '%s' "$body" | sed -nE 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+        fi
+        [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] \
+            || die "Could not determine a valid stable GitHub Release tag (got: ${tag:-<empty>})."
         printf '%s' "$tag"
     }
 
@@ -322,15 +339,16 @@ EOF
     local has_docker=0 has_compose=0 has_gpu=0 has_host_ollama=0 has_host_llamacpp=0
     local has_git=0 has_make=0 has_uv=0 has_python=0 docker_installed=0
 
+    local docker_runtimes=""
     if has_cmd docker; then
         docker_installed=1
-        if docker info >/dev/null 2>&1; then
+        if docker_runtimes="$(docker info --format '{{json .Runtimes}}' 2>/dev/null)"; then
             has_docker=1
             docker compose version >/dev/null 2>&1 && has_compose=1
         fi
     fi
     if [[ "$has_docker" == 1 ]] && has_cmd nvidia-smi && nvidia-smi >/dev/null 2>&1; then
-        grep -q '"nvidia"' <<<"$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)" && has_gpu=1
+        [[ "$docker_runtimes" == *'"nvidia"'* ]] && has_gpu=1
     fi
     probe_url "http://127.0.0.1:11434/api/tags" && has_host_ollama=1
     probe_url "http://127.0.0.1:8080/health" && has_host_llamacpp=1
@@ -582,7 +600,9 @@ EOF
                 die "${install_dir} has local changes; commit/stash them or choose another --dir."
             fi
             log "Checking out ${tag} in ${install_dir}"
-            run_cmd git -C "$install_dir" fetch --depth 1 origin "refs/tags/${tag}:refs/tags/${tag}"
+            if ! git -C "$install_dir" rev-parse -q --verify "refs/tags/${tag}" >/dev/null 2>&1; then
+                run_cmd git -C "$install_dir" fetch --depth 1 origin "refs/tags/${tag}:refs/tags/${tag}"
+            fi
             run_cmd git -C "$install_dir" checkout --detach "$tag"
         else
             log "Cloning ${repo_url} (${tag}) into ${install_dir}"
@@ -609,30 +629,31 @@ EOF
         TMPDIR_CLEANUP="$tmpdir"
 
         log "Downloading prebuilt frontend assets (${tag})"
-        curl -fsSL "$archive_url" -o "${tmpdir}/assets.tar.gz" \
+        curl_secure "$archive_url" -o "${tmpdir}/assets.tar.gz" \
             || die "Failed to download ${archive_url}."
-        curl -fsSL "$sum_url" -o "${tmpdir}/assets.tar.gz.sha256" \
+        curl_secure "$sum_url" -o "${tmpdir}/assets.tar.gz.sha256" \
             || die "Missing checksum file ${sum_url}; aborting."
 
-        expected="$(awk '{print $1}' "${tmpdir}/assets.tar.gz.sha256")"
+        expected="$(awk 'NR==1{print tolower($1)}' "${tmpdir}/assets.tar.gz.sha256")"
+        [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "Invalid SHA-256 checksum format in ${sum_url}."
         if has_cmd sha256sum; then
-            actual="$(sha256sum "${tmpdir}/assets.tar.gz" | awk '{print $1}')"
+            actual="$(sha256sum "${tmpdir}/assets.tar.gz" | awk 'NR==1{print tolower($1)}')"
         else
-            actual="$(shasum -a 256 "${tmpdir}/assets.tar.gz" | awk '{print $1}')"
+            actual="$(shasum -a 256 "${tmpdir}/assets.tar.gz" | awk 'NR==1{print tolower($1)}')"
         fi
         [[ "$expected" == "$actual" ]] || die "SHA-256 mismatch for lmao-assets-${tag}.tar.gz"
         log "SHA-256 verified."
 
         stage_static="${tmpdir}/static"
         mkdir -p "$stage_static"
-        tar -xzf "${tmpdir}/assets.tar.gz" -C "$stage_static"
+        tar -xzf "${tmpdir}/assets.tar.gz" --no-same-owner --no-same-permissions -C "$stage_static"
         mkdir -p "${install_dir}/static"
-        # Replace generated subdirs without touching tracked static/css/input.css or static/favicon.svg.
+        # Replace generated subdirs cleanly without leaving stale files from older releases.
         local sub copied=0
         for sub in css js vendor fonts; do
-            if [[ -e "${stage_static}/${sub}" ]]; then
-                mkdir -p "${install_dir}/static/${sub}"
-                cp -R "${stage_static}/${sub}/." "${install_dir}/static/${sub}/"
+            if [[ -d "${stage_static}/${sub}" ]]; then
+                rm -rf -- "${install_dir}/static/${sub}"
+                mv -- "${stage_static}/${sub}" "${install_dir}/static/${sub}"
                 copied=1
             fi
         done
@@ -653,15 +674,17 @@ EOF
             if [[ "$surface" == "web" ]]; then
                 if [[ "$dry_run" == 1 ]]; then
                     printf '[dry-run] Replace existing lmao container if present (preserving volume lmao_data)\n'
-                elif docker container inspect lmao >/dev/null 2>&1; then
-                    local owner
-                    owner="$(docker container inspect -f '{{ index .Config.Labels "io.github.kvitkx.lmao.installer" }}' lmao 2>/dev/null || true)"
-                    [[ -n "$owner" ]] || die "A container named 'lmao' exists but was not created by this installer; remove it manually."
-                    log "Replacing existing 'lmao' container (data volume lmao_data is preserved)"
-                    run_cmd docker rm -f lmao
+                else
+                    local owner=""
+                    if owner="$(docker container inspect -f '{{ index .Config.Labels "io.github.kvitkx.lmao.installer" }}' lmao 2>/dev/null)"; then
+                        [[ -n "$owner" ]] || die "A container named 'lmao' exists but was not created by this installer; remove it manually."
+                        log "Replacing existing 'lmao' container (data volume lmao_data is preserved)"
+                        run_cmd docker rm -f lmao
+                    fi
                 fi
                 log "Starting lmao web UI on http://127.0.0.1:2866"
                 run_cmd docker run -d --name lmao --label io.github.kvitkx.lmao.installer=1 --restart unless-stopped \
+                    --cap-drop=ALL --security-opt no-new-privileges --pids-limit 128 \
                     -p 127.0.0.1:2866:5000 \
                     -v lmao_data:/app/data \
                     ${host_flag[@]+"${host_flag[@]}"} \
@@ -702,7 +725,11 @@ EOF
                 log "Note: compose mode stores data in Docker volume 'lmao-prod_app_data' (separate from prebuilt's 'lmao_data')."
             else
                 log "Run the headless CLI with:"
-                printf '  make -C %q up-cli %s ARGS="validate project.jsonl"\n' "$install_dir" "${make_args[*]}"
+                local escaped_make_args="" ma
+                for ma in "${make_args[@]}"; do
+                    escaped_make_args+=" $(printf '%q' "$ma")"
+                done
+                printf '  make -C %q up-cli%s ARGS="validate project.jsonl"\n' "$install_dir" "$escaped_make_args"
             fi
             ;;
 

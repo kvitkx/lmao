@@ -24,9 +24,10 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
         [switch]$DryRun,
         [switch]$Yes
     )
+    Set-StrictMode -Version Latest
     $ErrorActionPreference = "Stop"
     $ProgressPreference = "SilentlyContinue"
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
     $RepoUrl = "https://github.com/kvitkx/lmao.git"
     $RepoSlug = "kvitkx/lmao"
@@ -57,7 +58,7 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
 
     function Test-LocalEndpoint([string]$Url) {
         try {
-            Invoke-WebRequest -Uri $Url -TimeoutSec 2 -UseBasicParsing | Out-Null
+            Invoke-WebRequest -Uri $Url -TimeoutSec 1 -UseBasicParsing | Out-Null
             return $true
         } catch {
             return $false
@@ -142,8 +143,11 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
     }
 
     function Resolve-LatestTag {
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoSlug/releases/latest"
-        if (-not $rel.tag_name) { throw "Could not determine latest stable GitHub Release tag." }
+        $headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "lmao-installer" }
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoSlug/releases/latest" -Headers $headers -TimeoutSec 60
+        if (-not $rel.tag_name -or $rel.tag_name -notmatch '^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+            throw "Could not determine a valid stable GitHub Release tag."
+        }
         return $rel.tag_name
     }
 
@@ -158,21 +162,25 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
     $HasUv = Has-Cmd "uv"
     $HasPython = Has-Cmd "python"
 
+    $DockerRuntimes = ""
     if (Has-Cmd "docker") {
-        if (Test-Native "docker" @("info")) {
-            $HasDocker = $true
-            $HasCompose = Test-Native "docker" @("compose", "version")
-        }
-    }
-    if ($HasDocker -and (Has-Cmd "nvidia-smi") -and (Test-Native "nvidia-smi" @())) {
         $prev = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            $runtimes = (docker info --format '{{json .Runtimes}}' 2>$null)
-            if ($runtimes -match '"nvidia"') { $HasGpu = $true }
+            $DockerRuntimes = (docker info --format '{{json .Runtimes}}' 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+                $HasDocker = $true
+                $HasCompose = Test-Native "docker" @("compose", "version")
+            }
+            $global:LASTEXITCODE = 0
+        } catch {
+            $HasDocker = $false
         } finally {
             $ErrorActionPreference = $prev
         }
+    }
+    if ($HasDocker -and (Has-Cmd "nvidia-smi") -and (Test-Native "nvidia-smi" @())) {
+        if ($DockerRuntimes -match '"nvidia"') { $HasGpu = $true }
     }
 
     Write-Step "Detected environment"
@@ -357,8 +365,16 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
 
     function Sync-RepoTag([string]$Tag) {
         if (Test-Path (Join-Path $Dir ".git")) {
+            if (-not $DryRun) {
+                $dirty = (git -C $Dir status --porcelain --untracked-files=no 2>$null)
+                if ($dirty) {
+                    throw "$Dir has local changes; commit/stash them or choose another -Dir."
+                }
+            }
             Write-Step "Checking out $Tag in $Dir"
-            Run-Cmd "git" @("-C", $Dir, "fetch", "--depth", "1", "origin", "refs/tags/${Tag}:refs/tags/${Tag}")
+            if (-not (Test-Native "git" @("-C", $Dir, "rev-parse", "-q", "--verify", "refs/tags/$Tag"))) {
+                Run-Cmd "git" @("-C", $Dir, "fetch", "--depth", "1", "origin", "refs/tags/${Tag}:refs/tags/${Tag}")
+            }
             Run-Cmd "git" @("-C", $Dir, "checkout", "--detach", $Tag)
         } else {
             Write-Step "Cloning $RepoUrl ($Tag) into $Dir"
@@ -382,10 +398,12 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
             $archivePath = Join-Path $tmp "assets.tar.gz"
             $sumPath = Join-Path $tmp "assets.tar.gz.sha256"
             Write-Step "Downloading prebuilt frontend assets ($Tag)"
-            Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath -UseBasicParsing
-            Invoke-WebRequest -Uri $sumUrl -OutFile $sumPath -UseBasicParsing
+            $headers = @{ "User-Agent" = "lmao-installer" }
+            Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath -Headers $headers -TimeoutSec 60 -UseBasicParsing
+            Invoke-WebRequest -Uri $sumUrl -OutFile $sumPath -Headers $headers -TimeoutSec 60 -UseBasicParsing
 
             $expected = ((Get-Content $sumPath -Raw).Trim() -split "\s+")[0].ToLower()
+            if ($expected -notmatch '^[0-9a-f]{64}$') { throw "Invalid SHA-256 checksum format in $sumUrl." }
             $actual = (Get-FileHash -Algorithm SHA256 -Path $archivePath).Hash.ToLower()
             if ($expected -ne $actual) { throw "SHA-256 mismatch for lmao-assets-$Tag.tar.gz" }
             Write-Step "SHA-256 verified."
@@ -398,10 +416,10 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
             $copied = $false
             foreach ($sub in @("css", "js", "vendor", "fonts")) {
                 $src = Join-Path $stageDir $sub
-                if (Test-Path $src) {
+                if (Test-Path $src -PathType Container) {
                     $dst = Join-Path $staticDir $sub
-                    New-Item -ItemType Directory -Force -Path $dst | Out-Null
-                    Copy-Item -Path (Join-Path $src "*") -Destination $dst -Recurse -Force
+                    if (Test-Path $dst) { Remove-Item -Recurse -Force -Path $dst }
+                    Move-Item -Path $src -Destination $dst
                     $copied = $true
                 }
             }
@@ -421,15 +439,26 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
             if ($Surface -eq "web") {
                 if ($DryRun) {
                     Write-Host "[dry-run] Replace existing lmao container if present (preserving volume lmao_data)"
-                } elseif (Test-Native "docker" @("container", "inspect", "lmao")) {
-                    $owner = (docker container inspect -f '{{ index .Config.Labels "io.github.kvitkx.lmao.installer" }}' lmao 2>$null)
-                    if (-not $owner) { throw "A container named 'lmao' exists but was not created by this installer; remove it manually." }
-                    Write-Step "Replacing existing 'lmao' container (data volume lmao_data is preserved)"
-                    Run-Cmd "docker" @("rm", "-f", "lmao")
+                } else {
+                    $prev = $ErrorActionPreference
+                    $ErrorActionPreference = "Continue"
+                    try {
+                        $owner = (docker container inspect -f '{{ index .Config.Labels "io.github.kvitkx.lmao.installer" }}' lmao 2>$null)
+                        $exists = ($LASTEXITCODE -eq 0)
+                        $global:LASTEXITCODE = 0
+                    } finally {
+                        $ErrorActionPreference = $prev
+                    }
+                    if ($exists) {
+                        if (-not $owner) { throw "A container named 'lmao' exists but was not created by this installer; remove it manually." }
+                        Write-Step "Replacing existing 'lmao' container (data volume lmao_data is preserved)"
+                        Run-Cmd "docker" @("rm", "-f", "lmao")
+                    }
                 }
                 Write-Step "Starting lmao web UI on http://127.0.0.1:2866"
                 Run-Cmd "docker" @(
                     "run", "-d", "--name", "lmao", "--label", "io.github.kvitkx.lmao.installer=1", "--restart", "unless-stopped",
+                    "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128",
                     "-p", "127.0.0.1:2866:5000",
                     "-v", "lmao_data:/app/data",
                     $Image
@@ -456,22 +485,31 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
                 $composeFiles += @("-f", (Join-Path $Dir "docker\compose.ollama.yaml"))
                 if ($Gpu -eq "1") { $composeFiles += @("-f", (Join-Path $Dir "docker\compose.ollama-gpu.yaml")) }
             } elseif ($Runtime -eq "llamacpp") {
-                $env:MODELS_DIR = $ModelsDir
                 $composeFiles += @("-f", (Join-Path $Dir "docker\compose.llamacpp.yaml"))
                 if ($Gpu -eq "1") { $composeFiles += @("-f", (Join-Path $Dir "docker\compose.llamacpp-gpu.yaml")) }
             }
-            if ($Surface -eq "web") {
-                Write-Step "Starting lmao with Docker Compose"
-                Run-Cmd "docker" (@("compose") + $composeFiles + @("up", "-d", "--build"))
-                if ($Runtime -eq "ollama" -and $PullModel) {
-                    Write-Step "Pulling Ollama model $PullModel"
-                    Run-Cmd "docker" (@("compose") + $composeFiles + @("exec", "ollama", "ollama", "pull", $PullModel))
+            $prevModelsDir = $env:MODELS_DIR
+            try {
+                if ($Runtime -eq "llamacpp") { $env:MODELS_DIR = $ModelsDir }
+                if ($Surface -eq "web") {
+                    Write-Step "Starting lmao with Docker Compose"
+                    Run-Cmd "docker" (@("compose") + $composeFiles + @("up", "-d", "--build"))
+                    if ($Runtime -eq "ollama" -and $PullModel) {
+                        Write-Step "Pulling Ollama model $PullModel"
+                        Run-Cmd "docker" (@("compose") + $composeFiles + @("exec", "ollama", "ollama", "pull", $PullModel))
+                    }
+                    Write-Step "Open http://127.0.0.1:2866"
+                    Write-Step "Note: compose mode stores data in Docker volume 'lmao-prod_app_data' (separate from prebuilt's 'lmao_data')."
+                } else {
+                    $quotedCompose = ($composeFiles | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' '
+                    Write-Step "Run the headless CLI with:"
+                    Write-Host "  docker compose $quotedCompose run --rm -v `"`${PWD}:/work`" -w /work -e LMAO_DATA_DIR=/work/data app python cli.py --help"
                 }
-                Write-Step "Open http://127.0.0.1:2866"
-                Write-Step "Note: compose mode stores data in Docker volume 'lmao-prod_app_data' (separate from prebuilt's 'lmao_data')."
-            } else {
-                Write-Step "Run the headless CLI with:"
-                Write-Host "  docker compose $($composeFiles -join ' ') run --rm -v `"`${PWD}:/work`" -w /work -e LMAO_DATA_DIR=/work/data app python cli.py --help"
+            } finally {
+                if ($Runtime -eq "llamacpp") {
+                    if ($null -eq $prevModelsDir) { Remove-Item Env:MODELS_DIR -ErrorAction SilentlyContinue }
+                    else { $env:MODELS_DIR = $prevModelsDir }
+                }
             }
         }
         "local" {
@@ -485,10 +523,10 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
             Run-Cmd "uv" @("sync", "--locked", "--no-dev", "--project", $Dir)
             if ($Surface -eq "web") {
                 Write-Step "Start the web UI with:"
-                Write-Host "  cd `"$Dir`"; uv run --locked --no-dev flask --app app run --port 2866"
+                Write-Host "  cd '$Dir'; uv run --locked --no-dev flask --app app run --port 2866"
             } else {
                 Write-Step "Run the headless CLI with:"
-                Write-Host "  cd `"$Dir`"; uv run --locked --no-dev python cli.py --help"
+                Write-Host "  cd '$Dir'; uv run --locked --no-dev python cli.py --help"
             }
         }
     }
