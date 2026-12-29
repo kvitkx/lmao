@@ -57,6 +57,7 @@ jobs:
           private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
+          permission-workflows: write
 
       - name: Classify and enable auto-merge
         env:
