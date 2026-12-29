@@ -78,7 +78,11 @@ def estimate(payload: dict) -> dict:
             characters of all judge prompts, a low/high range).
     """
     cases = payload["test_cases"]
-    candidates = list(dict.fromkeys(payload["candidates"]))
+    given = payload["candidates"]
+    # Entries are all measured, even two on one model; plain names only once.
+    candidates = [c["model"] for c in given if isinstance(c, dict)] or list(
+        dict.fromkeys(given)
+    )
     base_rationale = payload.get("base_rationale", "")
 
     generated = [case for case in cases if not _reference_of(case)]

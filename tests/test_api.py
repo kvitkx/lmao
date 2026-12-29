@@ -18,7 +18,7 @@ import pytest
 
 from api import evaluation
 from api.clients import RunFacts
-from api.validation import sanitize_tag
+from api.validation import sanitize_tag, validate_payload
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
 from core.prompts import GRADE_SCHEMA
@@ -1348,3 +1348,38 @@ def test_a_run_that_slips_past_the_early_check_is_still_refused(
     assert response.get_json() == {"error": "A run is already in progress."}
     assert registry.ids() == ["live"]
     spawn.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes, fragment",
+    [
+        ({"candidates": ["m"]}, None),
+        ({"candidates": [{"model": "m"}]}, None),
+        (
+            {
+                "candidates": [{"model": "m", "provider": "a"}],
+                "candidate_provider": None,
+            },
+            None,
+        ),
+        ({"candidates": [{"model": "m"}], "candidate_provider": None}, "provider"),
+        ({"candidates": [{"model": "m", "provider": "No!"}]}, "provider"),
+        ({"candidates": [{"model": "m", "params": []}]}, "params"),
+        ({"candidates": [{"model": " "}]}, "model"),
+        ({"candidates": [{"model": "m", "label": 1}]}, "label"),
+        ({"candidates": [{"model": "m", "id": "a"}] * 2}, "Duplicate"),
+        ({"candidates": ["m", {"model": "n"}]}, "candidates"),
+    ],
+)
+def test_validation_of_both_candidate_formats(changes, fragment):
+    payload = {
+        "judge": "j",
+        "judge_provider": "a",
+        "candidate_provider": "a",
+        "test_cases": [{"question": "q"}],
+        **changes,
+    }
+
+    error = validate_payload(payload)
+
+    assert error is None if fragment is None else fragment in error

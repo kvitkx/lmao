@@ -107,22 +107,22 @@ def _run_mode_for_project(registry: Registry, project: Project) -> tuple[str, di
             exposures[p.id] = "loopback"
 
     judge_rec = records.get(project.judge.provider)
-    cand_rec = records.get(project.candidates[0].provider)
-    if judge_rec is not None and cand_rec is not None:
-        j_place = placement(
-            judge_rec.kind,
-            locate(judge_rec.base_url, judge_rec.url_source),
-            project.judge.model,
-            judge_rec.lane,
-        )
-        c_place = placement(
-            cand_rec.kind,
-            locate(cand_rec.base_url, cand_rec.url_source),
-            lane=cand_rec.lane,
-        )
-        shared = j_place.lane == EXCLUSIVE and j_place.group == c_place.group
-        return (MODE_LOCAL if shared else MODE_CLOUD), exposures
-    return MODE_LOCAL, exposures
+    cand_recs = [records.get(c.provider) for c in project.candidates]
+    if judge_rec is None or None in cand_recs:
+        return MODE_LOCAL, exposures
+    j_place = placement(
+        judge_rec.kind,
+        locate(judge_rec.base_url, judge_rec.url_source),
+        project.judge.model,
+        judge_rec.lane,
+    )
+    # One candidate on the judge's hardware is enough: they must take turns.
+    shared = j_place.lane == EXCLUSIVE and any(
+        placement(rec.kind, locate(rec.base_url, rec.url_source), lane=rec.lane).group
+        == j_place.group
+        for rec in cand_recs
+    )
+    return (MODE_LOCAL if shared else MODE_CLOUD), exposures
 
 
 def _validate_project(

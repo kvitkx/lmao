@@ -18,6 +18,8 @@ from core.project import (
     grading_profile_sha256,
     layer_hashes,
     parse_project,
+    parse_project_partial,
+    partial_form_of,
     resolved_params,
     to_records,
     to_text,
@@ -674,3 +676,111 @@ def test_a_payload_with_names_that_differ_by_blanks_has_one_candidate():
     project = build_project(_payload(candidates=["m", " m "]), PROVIDERS)
 
     assert [c.label for c in project.candidates] == ["m"]
+
+
+# --- per-candidate overrides ------------------------------------------------
+
+_CONNECTED = {
+    "local": Provider("local", "ollama", "http://localhost:11434"),
+    "api": Provider("api", "openai_compat", "https://api.example/v1"),
+}
+
+
+def _entries_payload(**changes):
+    return {
+        "judge_provider": "local",
+        "judge": "m",
+        "candidate_provider": "local",
+        "candidates": ["m"],
+        "test_cases": [{"question": "Why?"}],
+        **changes,
+    }
+
+
+def test_legacy_names_are_deduplicated_and_share_the_parameters():
+    project = build_project(
+        _entries_payload(candidates=["m", " m ", "n"], candidate_params={"seed": 7}),
+        _CONNECTED,
+    )
+
+    assert [(c.id, c.label) for c in project.candidates] == [("c1", "m"), ("c2", "n")]
+    assert project.candidates[0].params == project.candidates[1].params
+    assert project.candidates[0].params["seed"] == 7
+
+
+def test_one_model_as_judge_and_candidates_keeps_separate_parameters():
+    project = build_project(
+        _entries_payload(
+            judge_params={"temperature": 0},
+            candidates=[
+                {"model": "m", "params": {"temperature": 0.7}},
+                {"model": "m", "id": "c1", "params": {"temperature": 1}},
+            ],
+        ),
+        _CONNECTED,
+    )
+    first, second = project.candidates
+
+    assert resolved_params(project, project.judge)["temperature"] == 0
+    assert resolved_params(project, first)["temperature"] == 0.7
+    assert resolved_params(project, second)["temperature"] == 1
+    assert (first.id, second.id) == ("c2", "c1")
+    assert (first.label, second.label) == ("m", "m #2")
+    assert parse_project(to_text(project)) == project
+
+
+def test_a_parameter_change_only_invalidates_its_own_work():
+    def build(judge=0, second=0.5):
+        entries = [{"model": "m"}, {"model": "m", "params": {"temperature": second}}]
+        return build_project(
+            _entries_payload(candidates=entries, judge_params={"temperature": judge}),
+            _CONNECTED,
+        )
+
+    def answers(project):
+        question = project.questions[0]
+        return [answer_input_sha256(project, c, question) for c in project.candidates]
+
+    base, judged, changed = build(), build(judge=1), build(second=0.9)
+
+    assert answers(judged) == answers(base)
+    assert grading_profile_sha256(judged) != grading_profile_sha256(base)
+    assert answers(changed)[0] == answers(base)[0]
+    assert answers(changed)[1] != answers(base)[1]
+    assert grading_profile_sha256(changed) == grading_profile_sha256(base)
+
+
+def test_overrides_survive_import_form_and_run():
+    project = build_project(
+        _entries_payload(
+            candidate_params={"seed": 7},
+            candidates=[
+                {"id": "cold", "model": "m", "params": {"temperature": 0.1}},
+                {"id": "hot", "model": "m", "label": "hot", "params": {"seed": 1}},
+                {"model": "x", "provider": "api"},
+            ],
+        ),
+        _CONNECTED,
+    )
+
+    form = partial_form_of(parse_project_partial(to_text(project)), _CONNECTED)
+
+    assert form["candidates"] == ["m", "x"]
+    assert form["provider_issues"] == {"local": "bound", "api": "bound"}
+    again = {**form, "candidates": form["candidate_entries"]}
+    assert build_project(again, _CONNECTED) == project
+
+
+@pytest.mark.parametrize(
+    "entries, fragment",
+    [
+        ([{"model": "m", "params": {"nope": 1}}], "unknown parameter"),
+        ([{"id": "a", "model": "m"}, {"id": "a", "model": "n"}], "duplicate"),
+        ([{"label": "a", "model": "m"}, {"label": "a", "model": "n"}], "duplicate"),
+        ([{"model": "m", "provider": "gone"}], "unknown provider"),
+        ([{"model": "m", "backend_options": {}}], "unknown candidate field"),
+    ],
+)
+def test_a_bad_candidate_entry_is_refused(entries, fragment):
+    with pytest.raises(ProjectError, match=fragment):
+        build_project(_entries_payload(candidates=entries), _CONNECTED)
