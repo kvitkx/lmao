@@ -78,7 +78,7 @@ Run with flags:    & ([scriptblock]::Create((irm <url>/scripts/install.ps1))) -M
     function Select-Menu([string]$Title, [string[]]$Items, [int]$Selected = 0, [bool]$AllowBack = $false) {
         $hint = "Up/Down move"
         if ($AllowBack) { $hint += " · Left/B back" }
-        $hint += " · Right/Enter confirm · Ctrl+C quit"
+        $hint += " · Right/Enter confirm · Q/Ctrl+C quit"
         $totalLines = $Items.Count + 3
         $first = $true
         $origCursor = [Console]::CursorVisible

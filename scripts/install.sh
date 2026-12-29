@@ -9,12 +9,16 @@ CURSOR_HIDDEN=0
 cleanup() {
     if [[ "$CURSOR_HIDDEN" == 1 ]]; then
         printf '\033[?25h' >/dev/tty 2>/dev/null || true
+        CURSOR_HIDDEN=0
     fi
     if [[ -n "$TMPDIR_CLEANUP" ]]; then
         rm -rf -- "$TMPDIR_CLEANUP"
+        TMPDIR_CLEANUP=""
     fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 main() {
     local repo_url="https://github.com/kvitkx/lmao.git"
@@ -131,7 +135,7 @@ EOF
 
         local hint="↑/↓ move"
         [[ "$allow_back" == 1 ]] && hint="${hint} · ←/b back"
-        hint="${hint} · →/Enter confirm · Ctrl+C quit"
+        hint="${hint} · →/Enter confirm · q/Ctrl+C quit"
 
         CURSOR_HIDDEN=1
         printf '\033[?25l' >/dev/tty
