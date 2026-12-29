@@ -5,6 +5,7 @@ asks it for every client before its worker starts, so a destination nobody
 confirmed is a 409 at the request and never a failed run.
 """
 
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from core.errors import ValidationError
@@ -63,8 +64,10 @@ class RunFacts(NamedTuple):
     notes: list[str]
 
 
-def run_mode(judge: ProviderRecord, model: str, candidates: ProviderRecord) -> str:
-    """`local` when the judge shares the hardware of the candidates, else `cloud`.
+def run_mode(
+    judge: ProviderRecord, model: str, candidates: Iterable[ProviderRecord]
+) -> str:
+    """`local` when the judge shares the hardware of any candidate, else `cloud`.
 
     A judge on hardware of its own (an API, a cloud model, another machine)
     grades while the candidates still answer. One that shares their hardware
@@ -74,13 +77,17 @@ def run_mode(judge: ProviderRecord, model: str, candidates: ProviderRecord) -> s
     judged = placement(
         judge.kind, locate(judge.base_url, judge.url_source), model, judge.lane
     )
-    answering = placement(
-        candidates.kind,
-        locate(candidates.base_url, candidates.url_source),
-        lane=candidates.lane,
-    )
-    shared = judged.lane == EXCLUSIVE and judged.group == answering.group
-    return MODE_LOCAL if shared else MODE_CLOUD
+    if judged.lane != EXCLUSIVE:
+        return MODE_CLOUD
+    for record in candidates:
+        answering = placement(
+            record.kind,
+            locate(record.base_url, record.url_source),
+            lane=record.lane,
+        )
+        if judged.group == answering.group:
+            return MODE_LOCAL
+    return MODE_CLOUD
 
 
 def _unload_notes(records: dict[str, ProviderRecord], project: Project) -> list[str]:
@@ -125,7 +132,9 @@ def describe_run(registry: Registry, project: Project) -> RunFacts:
         for provider in project.providers
     }
     mode = run_mode(
-        records[judge.provider], judge.model, records[project.candidates[0].provider]
+        records[judge.provider],
+        judge.model,
+        [records[c.provider] for c in project.candidates],
     )
     return RunFacts(mode, exposures, _unload_notes(records, project))
 

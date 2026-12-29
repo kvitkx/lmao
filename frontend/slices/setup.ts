@@ -5,8 +5,10 @@ import { type FormCase, type PayloadCase, payloadCase } from "../cases.ts";
 import { pad2, shortName, shortNames } from "../names.ts";
 import { paramsFromForm, readParams, type ParamsPayload } from "../params.ts";
 import {
+    type CandidateEntry,
     formCase,
     type ImportedProject,
+    payloadCandidates,
     planImport,
     PROJECT_FILE_NAME,
     PROJECT_MAX_BYTES,
@@ -47,7 +49,7 @@ export interface EvaluatePayload extends ParamsPayload {
     judge: string;
     judge_provider: string;
     candidate_provider: string;
-    candidates: string[];
+    candidates: string[] | CandidateEntry[];
     base_rationale: string;
     test_cases: PayloadCase[];
 }
@@ -87,6 +89,7 @@ export function setupSlice() {
         judge: "", // the judge model, as the provider names it
         candidateProviderId: "",
         selected: [] as string[],
+        imported: [] as CandidateEntry[], // overrides of an imported project
         baseRationale: "",
         cases: [newCase()] as TestCase[],
         formError: "",
@@ -224,6 +227,7 @@ export function setupSlice() {
         pickCandidateProvider(id: string): void {
             this.candidateProviderId = id;
             this.selected = [];
+            this.imported = [];
         },
 
         // The choices follow what is connected: the providers first, then their
@@ -251,7 +255,13 @@ export function setupSlice() {
 
             const candidateList = this.modelLists[this.candidateProviderId];
             if (candidateList) {
-                const kept = this.selected.filter((name) => candidateList.some((m) => m.name === name));
+                const kept = this.selected.filter(
+                    (name) =>
+                        candidateList.some((m) => m.name === name) ||
+                        this.imported.some(
+                            (e) => e.model === name && e.provider !== this.candidateProviderId,
+                        ),
+                );
                 if (kept.length !== this.selected.length) this.selected = kept;
             }
         },
@@ -463,7 +473,11 @@ export function setupSlice() {
         },
 
         async applyProject(project: ImportedProject): Promise<void> {
-            const ids = [project.judge_provider, project.candidate_provider].filter(
+            const ids = [
+                project.judge_provider,
+                project.candidate_provider,
+                ...(project.candidate_entries ?? []).map((e) => e.provider),
+            ].filter(
                 (id): id is string => typeof id === "string",
             );
             for (const id of new Set(ids)) {
@@ -485,7 +499,13 @@ export function setupSlice() {
                 } else {
                     this.candidateProviderId = plan.candidateProvider;
                     this.selected = plan.selected;
+                    this.imported = [];
                 }
+                // A model of this file replaces what an earlier one said about it.
+                this.imported = [
+                    ...this.imported.filter((e) => !plan.selected.includes(e.model)),
+                    ...plan.entries,
+                ];
                 merged.push("candidates");
             }
             if (project.base_rationale !== undefined && (present.size === 0 || present.has("criteria"))) {
@@ -586,7 +606,7 @@ export function setupSlice() {
                 judge: this.judgeName,
                 judge_provider: this.judgeProviderId,
                 candidate_provider: this.candidateProviderId,
-                candidates: [...this.selected],
+                candidates: payloadCandidates(this.selected, this.imported),
                 base_rationale: this.baseRationale.trim(),
                 test_cases: this.cases
                     .filter((c) => !estimate || c.question.trim())
@@ -616,7 +636,10 @@ export function setupSlice() {
                 this.startRun(data.task_id, {
                     judge: payload.judge,
                     cloud: data.mode === "cloud",
-                    candidates: payload.candidates,
+                    // The labels the server gave the candidates.
+                    candidates: Array.isArray(data.candidates)
+                        ? data.candidates
+                        : [...this.selected],
                     // The ids the server gave the questions.
                     questions: Array.isArray(data.questions)
                         ? data.questions

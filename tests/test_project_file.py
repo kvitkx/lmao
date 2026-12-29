@@ -227,46 +227,17 @@ def test_the_workers_and_timeout_of_a_file_are_noted_not_taken():
     assert len(form["notes"]) == 1
 
 
-@pytest.mark.parametrize(
-    "extra, fragment",
-    [
-        (
-            [
-                {
-                    "type": "provider",
-                    "id": "api",
-                    "kind": "openai_compat",
-                    "base_url": "https://x/v1",
-                },
-                {"type": "candidate", "id": "c2", "provider": "api", "model": "x"},
-            ],
-            "more than one provider",
-        ),
-        (
-            [{**CANDIDATE, "id": "c2", "label": "m again"}],
-            "used by two candidates",
-        ),
-        (
-            [{**CANDIDATE, "id": "c2", "model": "n", "params": {"seed": 3}}],
-            "different parameters",
-        ),
-        (
-            [
-                {
-                    **CANDIDATE,
-                    "id": "c2",
-                    "model": "n",
-                    "backend_options": {"ollama": {"num_batch": 1}},
-                }
-            ],
-            "backend_options",
-        ),
-    ],
-)
-def test_a_project_the_form_cannot_show_is_refused(extra, fragment):
-    project = parse_project(_text(HEADER, PROVIDER, JUDGE, CANDIDATE, QUESTION, *extra))
+def test_a_project_with_backend_options_is_refused_by_the_form():
+    extra = {
+        **CANDIDATE,
+        "id": "c2",
+        "model": "n",
+        "label": "n",
+        "backend_options": {"ollama": {"num_batch": 1}},
+    }
+    project = parse_project(_text(HEADER, PROVIDER, JUDGE, CANDIDATE, QUESTION, extra))
 
-    with pytest.raises(ProjectError, match=fragment):
+    with pytest.raises(ProjectError, match="backend_options"):
         form_of(project, PROVIDERS)
 
 

@@ -38,6 +38,7 @@ test("planImport selects the providers of the file, the installed judge and cand
         judge: "j",
         candidateProvider: "local",
         selected: ["a"],
+        entries: [],
         notes: ["from the file", "not installed: b"],
     });
 });
@@ -67,6 +68,7 @@ test("planImport names a provider that is missing or in conflict once and select
         judge: null,
         candidateProvider: null,
         selected: [],
+        entries: [],
         notes: ["from the file", "provider local of the file is not connected"],
     });
     assert.deepEqual(conflict.notes, [
@@ -104,4 +106,33 @@ test("planImport: the judge may be fine while the candidates' provider is not co
     assert.equal(plan.candidateProvider, null);
     assert.deepEqual(plan.selected, []);
     assert.deepEqual(plan.notes, ["from the file", "provider vllm of the file is not connected"]);
+});
+
+test("payloadCandidates: names unless an import brought entries", () => {
+    const entries = [
+        { id: "cold", model: "a", params: { temperature: 0 } },
+        { id: "hot", model: "a", params: { temperature: 1 } },
+    ];
+    assert.deepEqual(lib.payloadCandidates(["a", "b"], []), ["a", "b"]);
+    assert.deepEqual(lib.payloadCandidates(["b"], entries), ["b"]);
+    assert.deepEqual(lib.payloadCandidates(["a", "b"], entries), [...entries, { model: "b" }]);
+});
+
+test("planImport keeps the entries of every usable provider", () => {
+    const entries = [
+        { id: "c1", model: "a", label: "a", provider: "local" },
+        { id: "c2", model: "x", label: "x", provider: "api" },
+    ];
+    const plan = lib.planImport(
+        project({
+            candidate_entries: entries,
+            provider_issues: { local: "bound", api: "bound" },
+            notes: [],
+        }),
+        [host("local"), host("api", "openai_compat")],
+        { local: models("j", "a") },
+    );
+    assert.deepEqual(plan.selected, ["a", "x"]);
+    assert.deepEqual(plan.entries, entries);
+    assert.deepEqual(plan.notes, ["also in the run: x on api"]);
 });

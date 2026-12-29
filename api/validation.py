@@ -21,6 +21,48 @@ def sanitize_tag(tag, fallback="run", max_length=40):
     return cleaned or fallback
 
 
+def _is_provider_id(value) -> bool:
+    return isinstance(value, str) and ID_RE.fullmatch(value) is not None
+
+
+def _is_name(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _candidates_error(candidates, default_provider) -> str | None:
+    """The first problem of `candidates`: model names, or entries."""
+    shape = (
+        "Field 'candidates' must be a non-empty list of model names "
+        "or of candidate objects."
+    )
+    if not isinstance(candidates, list) or not candidates:
+        return shape
+    if all(_is_name(item) for item in candidates):
+        if _is_provider_id(default_provider):
+            return None
+        return "Field 'candidate_provider' must be the id of a connected provider."
+    if not all(isinstance(item, dict) for item in candidates):
+        return shape
+    if default_provider is not None and not _is_provider_id(default_provider):
+        return "Field 'candidate_provider' must be the id of a connected provider."
+
+    ids = set()
+    for entry in candidates:
+        if not _is_name(entry.get("model")):
+            return "Every candidate needs a 'model' name."
+        if not all(isinstance(entry.get(key, ""), str) for key in ("id", "label")):
+            return "The 'id' and 'label' of a candidate must be strings."
+        if not isinstance(entry.get("params", {}), dict):
+            return "The 'params' of a candidate must be an object."
+        if not _is_provider_id(entry.get("provider", default_provider)):
+            return "Every candidate needs a 'provider' id, or set 'candidate_provider'."
+        if entry.get("id"):
+            if entry["id"] in ids:
+                return f"Duplicate candidate id '{entry['id']}'."
+            ids.add(entry["id"])
+    return None
+
+
 def validate_payload(data: dict) -> str | None:
     """Checks the shape of an evaluation request.
 
@@ -36,12 +78,9 @@ def validate_payload(data: dict) -> str | None:
 
     if not isinstance(judge, str) or not judge:
         return "Field 'judge' must be a model name."
-    if (
-        not isinstance(candidates, list)
-        or not candidates
-        or not all(isinstance(model, str) and model for model in candidates)
-    ):
-        return "Field 'candidates' must be a non-empty list of model names."
+    error = _candidates_error(candidates, data.get("candidate_provider"))
+    if error:
+        return error
     if (
         not isinstance(test_cases, list)
         or not test_cases
@@ -63,10 +102,8 @@ def validate_payload(data: dict) -> str | None:
         value = data.get(field)
         if value is not None and not isinstance(value, dict):
             return f"Field '{field}' must be an object."
-    for field in ("judge_provider", "candidate_provider"):
-        value = data.get(field)
-        if not isinstance(value, str) or not ID_RE.fullmatch(value):
-            return f"Field '{field}' must be the id of a connected provider."
+    if not _is_provider_id(data.get("judge_provider")):
+        return "Field 'judge_provider' must be the id of a connected provider."
     return None
 
 

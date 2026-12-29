@@ -966,6 +966,94 @@ def _question_ids(cases: list) -> list[str]:
     return ids
 
 
+_ENTRY_FIELDS = frozenset({"id", "model", "label", "provider", "params"})
+
+
+def _free_name(base: str, taken: set[str], suffix: str = " #{}") -> str:
+    """`base`, or the first numbered form of it that is not taken."""
+    name, number = base, 1
+    while name in taken:
+        number += 1
+        tail = suffix.format(number)
+        name = base[: MAX_NAME_CHARS - len(tail)] + tail
+    return name
+
+
+def _given(entries: list[dict], key: str, check) -> list[str | None]:
+    """The explicit values of `key`, checked and unique; None where omitted."""
+    values: list[str | None] = []
+    seen: set[str] = set()
+    for entry in entries:
+        value = check(entry[key], key, None) if entry.get(key) else None
+        if value in seen:
+            raise ProjectError(f"duplicate candidate {key} '{value}'.")
+        if value is not None:
+            seen.add(value)
+        values.append(value)
+    return values
+
+
+def _name(value, name, line) -> str:
+    return _text(value, name, line, limit=MAX_NAME_CHARS)
+
+
+def _candidates_of(
+    payload: dict, providers: Mapping[str, Provider]
+) -> tuple[Candidate, ...]:
+    """The candidates of a payload, given as model names or as entries.
+
+    Names are deduplicated; entries are not, so one model can be measured with
+    several sets of parameters. Each candidate gets the registry defaults, then
+    `candidate_params`, then its own `params`.
+    """
+    raw = payload["candidates"]
+    if all(isinstance(item, str) for item in raw):
+        entries = [{"model": m} for m in dict.fromkeys(n.strip() for n in raw)]
+    else:
+        entries = raw
+    if len(entries) > MAX_CANDIDATES:
+        raise ProjectError(f"too many candidates (max {MAX_CANDIDATES}).")
+
+    for entry in entries:
+        unknown = sorted(set(entry) - _ENTRY_FIELDS)
+        if unknown:
+            raise ProjectError(f"unknown candidate field '{unknown[0]}'.")
+
+    ids = _given(entries, "id", _ident)
+    labels = _given(entries, "label", _name)
+    # Explicit values are reserved first, so a generated one cannot take them.
+    taken_ids = {value for value in ids if value}
+    taken_labels = {value for value in labels if value}
+
+    base = candidate_params_of(payload)
+    candidates = []
+    number = 1
+    for entry, candidate_id, label in zip(entries, ids, labels):
+        model = _name(entry.get("model"), "model", None)
+        provider = entry.get("provider") or payload.get("candidate_provider")
+        if provider not in providers:
+            raise ProjectError(f"unknown provider '{provider}'.")
+        if candidate_id is None:
+            while f"c{number}" in taken_ids:
+                number += 1
+            candidate_id = f"c{number}"
+            taken_ids.add(candidate_id)
+        if label is None:
+            # Results are shown and counted by label, so it must be unique.
+            label = _free_name(model, taken_labels)
+            taken_labels.add(label)
+        candidates.append(
+            Candidate(
+                id=candidate_id,
+                provider=provider,
+                model=model,
+                label=label,
+                params={**base, **_clean_params(entry.get("params", {}), None)},
+            )
+        )
+    return tuple(candidates)
+
+
 def build_project(
     payload: dict,
     providers: Mapping[str, Provider],
@@ -973,15 +1061,16 @@ def build_project(
 ) -> Project:
     """Turns the validated payload of /api/evaluate into a project.
 
-    The judge and the candidates each name a provider by id. All candidates run
-    on one provider, so the data of a run is comparable. The generation
+    The judge and every candidate name a provider by id. The generation
     parameters are written into the project: the registry defaults, then what the
-    form changed (`candidate_params`, `judge_params`), so a resumed run does not
-    depend on what the code says later. `scoring` and `execution` work the same
-    way.
+    form changed (`candidate_params`, `judge_params`, and the `params` of a
+    candidate), so a resumed run does not depend on what the code says later.
+    `scoring` and `execution` work the same way.
 
     Args:
-        payload (dict): judge_provider, judge, candidate_provider, candidates,
+        payload (dict): judge_provider, judge, candidates (model names, or
+            entries with model and optional id, label, provider and params),
+            candidate_provider (the provider of candidates that name none),
             base_rationale, test_cases (each may bring an `id`) and the optional
             candidate_params, judge_params, scoring and execution.
         providers (Mapping): The connected providers by id, as project records.
@@ -989,30 +1078,17 @@ def build_project(
             own `execution` wins.
 
     Raises:
-        ProjectError: If a provider is not connected or a parameter or a
-            question id is not acceptable.
+        ProjectError: If a provider is not connected or a parameter, an id or a
+            label is not acceptable.
     """
     judge_provider = payload["judge_provider"]
-    candidate_provider = payload["candidate_provider"]
-    used = {}
-    for provider_id in (candidate_provider, judge_provider):
-        if provider_id not in providers:
-            raise ProjectError(f"unknown provider '{provider_id}'.")
-        used[provider_id] = providers[provider_id]
-
-    candidate_params = candidate_params_of(payload)
-    candidates = tuple(
-        Candidate(
-            id=f"c{index}",
-            provider=candidate_provider,
-            model=model,
-            label=model,
-            params=dict(candidate_params),
-        )
-        for index, model in enumerate(
-            dict.fromkeys(name.strip() for name in payload["candidates"]), 1
-        )
-    )
+    if judge_provider not in providers:
+        raise ProjectError(f"unknown provider '{judge_provider}'.")
+    candidates = _candidates_of(payload, providers)
+    used = {
+        provider_id: providers[provider_id]
+        for provider_id in (*(c.provider for c in candidates), judge_provider)
+    }
 
     cases = payload["test_cases"]
     questions = tuple(
@@ -1077,6 +1153,51 @@ def _partial_provider_issue(
     return ISSUE_BOUND if provider_id in known else ISSUE_MISSING
 
 
+def _candidates_form(candidates: tuple[Candidate, ...], params: list[dict]) -> dict:
+    """The candidate part of the setup form.
+
+    `candidate_params` holds the changes that all candidates share, and every
+    entry of `candidate_entries` only what it changes on top of them.
+    `candidate_entries` can be sent back as `candidates` without loss;
+    `candidates` and `candidate_provider` are the short form of older clients.
+
+    Args:
+        candidates (tuple): The candidates, at least one.
+        params (list): The resolved parameters of each, in the same order.
+
+    Raises:
+        ProjectError: If a candidate has `backend_options`.
+    """
+    for candidate in candidates:
+        if candidate.backend_options:
+            raise ProjectError(
+                f"candidate '{candidate.label}' has backend_options: "
+                "the form cannot show them."
+            )
+    defaults = scope_defaults(SCOPE_CANDIDATE)
+    changed = [_changed(values, defaults) for values in params]
+    shared = {
+        key: value
+        for key, value in changed[0].items()
+        if all(key in other and other[key] == value for other in changed[1:])
+    }
+    return {
+        "candidate_provider": candidates[0].provider,
+        "candidates": list(dict.fromkeys(c.model for c in candidates)),
+        "candidate_entries": [
+            {
+                "id": candidate.id,
+                "model": candidate.model,
+                "label": candidate.label,
+                "provider": candidate.provider,
+                "params": _changed(own, shared),
+            }
+            for candidate, own in zip(candidates, changed)
+        ],
+        "candidate_params": shared,
+    }
+
+
 def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> dict:
     """Converts a `PartialProject` into a partial setup form payload.
 
@@ -1103,43 +1224,17 @@ def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> d
         form["judge_params"] = _changed(partial.params, scope_defaults(SCOPE_JUDGE))
 
     if partial.candidates:
-        runtimes = {candidate.provider for candidate in partial.candidates}
-        if len(runtimes) > 1:
-            raise ProjectError(
-                "the candidates run on more than one provider: "
-                "the form supports one runtime."
-            )
-        [candidate_provider] = runtimes
-        models: list[str] = []
-        shared: dict | None = None
-        for candidate in partial.candidates:
-            if candidate.backend_options:
-                raise ProjectError(
-                    f"candidate '{candidate.label}' has backend_options: "
-                    "the form cannot show them."
-                )
-            if candidate.model in models:
-                raise ProjectError(
-                    f"the model '{candidate.model}' is used by two candidates: "
-                    "the form supports one candidate per model."
-                )
-            params = _partial_resolved_params(partial, candidate)
-            if shared is not None and params != shared:
-                raise ProjectError(
-                    "the candidates have different parameters: "
-                    "the form supports one set for all of them."
-                )
-            shared = params
-            models.append(candidate.model)
         present.append("candidates")
-        form["candidate_provider"] = candidate_provider
-        form["candidates"] = models
-        issues[candidate_provider] = _partial_provider_issue(
-            candidate_provider, providers_by_id, known
+        form.update(
+            _candidates_form(
+                partial.candidates,
+                [_partial_resolved_params(partial, c) for c in partial.candidates],
+            )
         )
-        form["candidate_params"] = _changed(
-            shared or {}, scope_defaults(SCOPE_CANDIDATE)
-        )
+        for candidate in partial.candidates:
+            issues[candidate.provider] = _partial_provider_issue(
+                candidate.provider, providers_by_id, known
+            )
     elif partial.params:
         form["candidate_params"] = _changed(
             partial.params, scope_defaults(SCOPE_CANDIDATE)
@@ -1204,47 +1299,15 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
 
     Returns:
         dict: judge_provider, judge, candidate_provider, candidates (model
-            names), base_rationale, test_cases (id, tag, question,
-            specific_rationale, reference), candidate_params, judge_params,
-            scoring, execution (retries only), provider_issues (provider id to
-            `bound`, `conflict` or `missing`) and notes (what the form does not
-            take over).
+            names), candidate_entries (see `_candidates_form`), base_rationale,
+            test_cases (id, tag, question, specific_rationale, reference),
+            candidate_params, judge_params, scoring, execution (retries only),
+            provider_issues (provider id to `bound`, `conflict` or `missing`)
+            and notes (what the form does not take over).
 
     Raises:
-        ProjectError: If the project uses what the form cannot show: candidates
-            on more than one provider, two candidates on one model, different
-            parameters per candidate, or `backend_options`.
+        ProjectError: If a candidate has `backend_options`.
     """
-    runtimes = {candidate.provider for candidate in project.candidates}
-    if len(runtimes) > 1:
-        raise ProjectError(
-            "the candidates run on more than one provider: "
-            "the form supports one runtime."
-        )
-    [candidate_provider] = runtimes
-
-    models: list[str] = []
-    shared: dict | None = None
-    for candidate in project.candidates:
-        if candidate.backend_options:
-            raise ProjectError(
-                f"candidate '{candidate.label}' has backend_options: "
-                "the form cannot show them."
-            )
-        if candidate.model in models:
-            raise ProjectError(
-                f"the model '{candidate.model}' is used by two candidates: "
-                "the form supports one candidate per model."
-            )
-        params = resolved_params(project, candidate)
-        if shared is not None and params != shared:
-            raise ProjectError(
-                "the candidates have different parameters: "
-                "the form supports one set for all of them."
-            )
-        shared = params
-        models.append(candidate.model)
-
     notes: list[str] = []
     execution = project.execution
     if execution.workers is not None or execution.timeout_s is not None:
@@ -1257,14 +1320,16 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
         provider.id: _issue(provider, known)
         for provider in (
             project.provider(project.judge.provider),
-            project.provider(candidate_provider),
+            *(project.provider(c.provider) for c in project.candidates),
         )
     }
     return {
         "judge_provider": project.judge.provider,
         "judge": project.judge.model,
-        "candidate_provider": candidate_provider,
-        "candidates": models,
+        **_candidates_form(
+            project.candidates,
+            [resolved_params(project, c) for c in project.candidates],
+        ),
         "base_rationale": project.criteria,
         "test_cases": [
             {
@@ -1276,7 +1341,6 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
             }
             for index, question in enumerate(project.questions, 1)
         ],
-        "candidate_params": _changed(shared or {}, scope_defaults(SCOPE_CANDIDATE)),
         "judge_params": _changed(
             resolved_params(project, project.judge), scope_defaults(SCOPE_JUDGE)
         ),

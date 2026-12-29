@@ -83,15 +83,15 @@ def start_evaluation():
 
     Expects a JSON payload with judge_provider and judge (the connected provider
     that serves the judge, by id, and its model), candidate_provider and
-    candidates (the one provider that runs the candidates, and their models), an
-    optional base_rationale and a list of test_cases (question, optional tag,
+    candidates (model names, or objects with model and optional id, label,
+    provider and params; see `build_project`), an optional base_rationale and a list of test_cases (question, optional tag,
     specific_rationale and reference). A model of a local runtime must be
     installed there. A destination or a cloud route that was not confirmed is a
     409 `confirmation_required`. The payload becomes the project file of the run.
 
     Returns:
         Response: A JSON response containing the generated task_id, status, the
-            ids of the questions and the mode of the run (`local` or `cloud`),
+            ids of the questions, the labels of the candidates and the mode of the run (`local` or `cloud`),
             or a 400 response describing what is wrong with the payload.
     """
     svc = get_services()
@@ -135,6 +135,7 @@ def start_evaluation():
             "task_id": task_id,
             "status": "started",
             "questions": questions,
+            "candidates": [c.label for c in project.candidates],
             "mode": facts.mode,
         }
     ), 202

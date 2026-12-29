@@ -24,6 +24,37 @@ interface ImportedCase {
 // How a provider of the file stands against the connected ones.
 type ProviderIssue = "bound" | "conflict" | "missing";
 
+// A candidate with its own provider and parameter overrides.
+export interface CandidateEntry {
+    id?: string;
+    model: string;
+    label?: string;
+    provider?: string;
+    params?: Record<string, ParamValue>;
+}
+
+// The `candidates` of a payload: plain names unless an import brought entries
+// for them, which carry what the form cannot show.
+export function payloadCandidates(
+    selected: string[],
+    entries: CandidateEntry[],
+): string[] | CandidateEntry[] {
+    if (!selected.some((name) => entries.some((e) => e.model === name))) return [...selected];
+    // Two imports may reuse an id or a label: the server then makes a new one.
+    const ids = new Set<string>();
+    const labels = new Set<string>();
+    const rows = selected.flatMap((name) => {
+        const own = entries.filter((e) => e.model === name);
+        return own.length ? own : [{ model: name }];
+    });
+    return rows.map(({ id, label, ...rest }: CandidateEntry) => {
+        const row: CandidateEntry = { ...rest };
+        if (id !== undefined && !ids.has(id)) ids.add((row.id = id));
+        if (label !== undefined && !labels.has(label)) labels.add((row.label = label));
+        return row;
+    });
+}
+
 // Reply of POST /api/project/import: the setup form, in the shape of the
 // /api/evaluate payload, and how the providers of the file stand.
 export interface ImportedProject {
@@ -31,6 +62,7 @@ export interface ImportedProject {
     judge?: string;
     candidate_provider?: string;
     candidates?: string[];
+    candidate_entries?: CandidateEntry[];
     base_rationale?: string;
     test_cases?: ImportedCase[];
     candidate_params?: Record<string, ParamValue>;
@@ -57,7 +89,8 @@ interface ImportPlan {
     judgeProvider: string | null; // the provider to select, or null to leave it
     judge: string | null; // the judge model to set; null: none of the file fits
     candidateProvider: string | null;
-    selected: string[]; // the candidates of the file that the provider has
+    selected: string[]; // the candidates of the file that their providers have
+    entries: CandidateEntry[]; // the overrides of the selected candidates
     notes: string[];
 }
 
@@ -99,30 +132,40 @@ export function planImport(
 
     let candidateProvider: string | null = null;
     let selected: string[] = [];
+    let entries: CandidateEntry[] = [];
     const candidateId = project.candidate_provider;
-    const candidates = project.candidates ?? [];
-    if (candidateId !== undefined && candidates.length > 0) {
-        if (usable(candidateId)) {
-            candidateProvider = candidateId;
-            const list = lists[candidateId];
-            if (list === undefined) {
-                selected = [...candidates];
-            } else {
-                const installed = new Set(list.map((m) => m.name));
-                const missing: string[] = [];
-                for (const name of candidates) {
-                    if (installed.has(name)) {
-                        selected.push(name);
-                    } else {
-                        missing.push(name);
-                    }
-                }
-                if (missing.length) notes.push(`not installed: ${missing.join(", ")}`);
+    const all: CandidateEntry[] =
+        project.candidate_entries ??
+        (project.candidates ?? []).map((model) => ({ model, provider: candidateId }));
+    if (candidateId !== undefined && all.length > 0) {
+        const missing = new Set<string>();
+        const unreachable = new Set<string>();
+        const kept = all.filter((entry) => {
+            const id = entry.provider ?? candidateId;
+            if (!usable(id)) {
+                unreachable.add(id);
+                return false;
             }
-        } else if (candidateId !== judgeId) {
-            notes.push(unusable(candidateId, project.provider_issues[candidateId]));
+            const list = lists[id];
+            if (list === undefined || list.some((m) => m.name === entry.model)) return true;
+            missing.add(entry.model);
+            return false;
+        });
+        for (const id of unreachable) {
+            if (id !== judgeId) notes.push(unusable(id, project.provider_issues[id]));
+        }
+        if (missing.size) notes.push(`not installed: ${[...missing].join(", ")}`);
+        if (usable(candidateId) || kept.length) {
+            candidateProvider = usable(candidateId) ? candidateId : (kept[0].provider as string);
+            selected = [...new Set(kept.map((e) => e.model))];
+            entries = project.candidate_entries ? kept : [];
+            const elsewhere = entries.filter((e) => e.provider !== candidateProvider);
+            if (elsewhere.length) {
+                const names = elsewhere.map((e) => `${e.label} on ${e.provider}`);
+                notes.push(`also in the run: ${names.join(", ")}`);
+            }
         }
     }
 
-    return { judgeProvider, judge, candidateProvider, selected, notes };
+    return { judgeProvider, judge, candidateProvider, selected, entries, notes };
 }
