@@ -3,7 +3,8 @@ name: Update Dependabot branches
 on:
   push:
     branches: [main]
-  workflow_run:
+  # No checkout or artifact reads; only updates open Dependabot PRs targeting main.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: ["Dependabot auto-merge"]
     types: [completed]
   workflow_dispatch:
