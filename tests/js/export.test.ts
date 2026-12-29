@@ -255,3 +255,8 @@ test("report preset selects pdf report sections without raw answers", () => {
     assert.deepEqual([report.criteria, report.references, report.execution, report.answers], [false, false, false, false]);
     assert.deepEqual(report.parameters, []);
 });
+
+test("withTheme: only a PDF carries a theme", () => {
+    assert.deepEqual(lib.withTheme({ format: "pdf" }, "dark"), { format: "pdf", theme: "dark" });
+    assert.deepEqual(lib.withTheme({ format: "csv" }, "dark"), { format: "csv" });
+});

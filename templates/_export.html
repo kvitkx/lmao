@@ -115,6 +115,14 @@
                                 x-text="f"></button>
                     </template>
                 </div>
+                <div x-show="exportFormat === 'pdf'" role="group" aria-label="PDF theme" class="flex gap-8">
+                    <template x-for="t in ['light', 'dark']" :key="t">
+                        <button type="button" @click="exportPdfTheme = t" :aria-pressed="exportPdfTheme === t"
+                                class="px-12 py-4 border"
+                                :class="exportPdfTheme === t ? 'bg-fg text-bg border-fg' : 'border-fg-muted text-fg hover:border-fg'"
+                                x-text="'pdf ' + t"></button>
+                    </template>
+                </div>
             </section>
 
             {# 04 preview #}

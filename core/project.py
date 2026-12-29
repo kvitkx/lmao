@@ -1048,7 +1048,12 @@ def _candidates_of(
                 provider=provider,
                 model=model,
                 label=label,
-                params={**base, **_clean_params(entry.get("params", {}), None)},
+                params={
+                    **base,
+                    **_clean_params(
+                        {} if entry.get("params") is None else entry["params"], None
+                    ),
+                },
             )
         )
     return tuple(candidates)
