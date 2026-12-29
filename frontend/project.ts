@@ -161,7 +161,7 @@ export function planImport(
             entries = project.candidate_entries ? kept : [];
             const elsewhere = entries.filter((e) => e.provider !== candidateProvider);
             if (elsewhere.length) {
-                const names = elsewhere.map((e) => `${e.label} on ${e.provider}`);
+                const names = elsewhere.map((e) => `${e.label ?? e.model} on ${e.provider}`);
                 notes.push(`also in the run: ${names.join(", ")}`);
             }
         }

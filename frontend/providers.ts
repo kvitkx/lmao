@@ -477,3 +477,10 @@ export function pickDefaultModel(models: ModelEntry[]): string {
 export function modelLabel(display: (name: string) => string, model: ModelEntry): string {
     return model.cloud ? `${display(model.name)} · cloud` : display(model.name);
 }
+
+// The one thing the setup panel says about a route: how its calls are run.
+export function modeLabel(provider: Provider | null, cloud: boolean): string {
+    if (!provider) return "";
+    const mode = cloud || provider.lane !== "exclusive" ? "parallel" : "exclusive · one at a time";
+    return provider.confirmed ? mode : `${mode} · unconfirmed`;
+}

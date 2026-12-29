@@ -1383,3 +1383,23 @@ def test_validation_of_both_candidate_formats(changes, fragment):
     error = validate_payload(payload)
 
     assert error is None if fragment is None else fragment in error
+
+
+@pytest.mark.parametrize("key", ["id", "label", "provider", "params"])
+def test_a_null_candidate_field_is_an_omitted_one(key):
+    payload = {
+        "judge": "j",
+        "judge_provider": "a",
+        "candidate_provider": "a",
+        "candidates": [{"model": "m", key: None}],
+        "test_cases": [{"question": "q"}],
+    }
+
+    assert validate_payload(payload) is None
+
+
+def test_an_unknown_export_theme_is_refused(client):
+    response = client.get("/api/results/run_x/export?format=pdf&theme=blue")
+
+    assert response.status_code == 400
+    assert "theme" in response.get_json()["error"]

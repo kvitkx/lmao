@@ -22,7 +22,9 @@ import {
     type PresetKey,
     questionRows,
     requestBody,
+    type PdfTheme,
     summaryLine,
+    withTheme,
     toggled,
     VIEW_CHARS,
     type Verdict,
@@ -58,6 +60,7 @@ export function exportSlice() {
         exportPresets: PRESETS,
         exportFormats: FORMATS,
         exportFormat: "jsonl" as ExportFormat,
+        exportPdfTheme: "light" as PdfTheme,
         exportInclude: null as Include | null,
         // What the first reply taught: the choices of this run and the presets.
         exportMeta: null as { available: Available; presets: Preview["presets"] } | null,
@@ -81,12 +84,13 @@ export function exportSlice() {
         },
 
         get exportBody(): ExportRequest {
-            return requestBody(
+            const body = requestBody(
                 this.exportFormat,
                 this.exportInclude,
                 this.exportMeta?.available ?? null,
                 this.exportExtras,
             );
+            return withTheme(body, this.exportPdfTheme);
         },
 
         // Empty while there is nothing to show; else the request, per run.

@@ -101,12 +101,15 @@ def get_results(task_id: str):
     return jsonify(get_services().runs.load(task_id)), 200
 
 
-def _export_request(data: dict) -> tuple[str, Selection]:
+def _export_request(data: dict) -> tuple[str, Selection, str]:
     fmt = data.get("format")
     if not isinstance(fmt, str) or fmt not in FORMATS:
         raise ApiError(f"Unknown format. Use {', '.join(FORMATS)}.")
+    theme = data.get("theme", "light")
+    if theme not in ("light", "dark"):
+        raise ApiError("Unknown theme. Use light or dark.")
     try:
-        return fmt, parse_selection(data.get("include"))
+        return fmt, parse_selection(data.get("include")), theme
     except ExportError as e:
         raise ApiError(str(e)) from e
 
@@ -129,7 +132,8 @@ def export_results(task_id: str):
 
     GET takes `?format=` and exports everything. POST takes
     {"format", "include"}: see `core.export.Selection` for the keys of
-    `include`; a key that is missing is included. SQLite is always the whole
+    `include`; a key that is missing is included. `theme` (`light`, the
+    default, or `dark`) colors a PDF. SQLite is always the whole
     run file.
 
     Returns:
@@ -137,10 +141,10 @@ def export_results(task_id: str):
             format or selection, 404 for a missing run, 409 while it runs.
     """
     data = request.args if request.method == "GET" else json_object()
-    fmt, selection = _export_request(data)
+    fmt, selection, theme = _export_request(data)
     store = _open_saved(task_id)
     try:
-        export = build_export(store, fmt, selection)
+        export = build_export(store, fmt, selection, theme=theme)
     except ExportError as e:
         raise ApiError(str(e)) from e
     finally:
@@ -162,7 +166,7 @@ def preview_results_export(task_id: str):
         Response: `core.export.preview_export` plus `filename`; errors as for
             the export.
     """
-    fmt, selection = _export_request(json_object())
+    fmt, selection, _ = _export_request(json_object())
     store = _open_saved(task_id)
     try:
         preview = preview_export(store, fmt, selection)

@@ -34,7 +34,7 @@
     </div>
     <div x-show="!exportFolds.{{ kind }}">
         <template x-for="r in {{ rows }}" :key="(r.extra ? 'x:' : 'i:') + r.value">
-            {{ ui.export_item("toggleRow('" ~ kind ~ "', r)") }}
+            {{ ui.export_item("toggleRow('" ~ kind ~ "', r)", wide_id=kind == "parameters") }}
         </template>
     </div>
 </div>
@@ -64,17 +64,13 @@
                 {{ head("02 granular", "exportApplies ? 'tap to include or leave out' : 'sqlite is always the whole run file'") }}
 
                 <div class="flex justify-between items-center gap-15 pt-15 pb-8 text-fg-muted">
-                    <span>scope</span>
-                    <span>filters recipe, metrics and outputs</span>
-                </div>
-                {{ pick_group("candidates", "candidates", "exportCandidateRows", "exportCount(exportCandidateRows)") }}
-                {{ pick_group("questions", "questions", "exportQuestionRows", "exportCount(exportQuestionRows)") }}
-
-                <div class="flex justify-between items-center gap-15 pt-22 pb-8 text-fg-muted">
-                    <span>recipe</span>
-                    <span>what is needed to re-run</span>
+                    <span>setup</span>
+                    <span>candidates and questions also filter results</span>
                 </div>
                 {{ flag_row("judge", "judge", "'grades the answers'", "exportMeta.available.judge.model") }}
+
+                {{ pick_group("candidates", "candidates", "exportCandidateRows", "exportCount(exportCandidateRows)") }}
+                {{ pick_group("questions", "questions", "exportQuestionRows", "exportCount(exportQuestionRows)") }}
                 {{ flag_row("criteria", "criteria", "'applied to every question'", "'general criteria'", show="exportMeta.available.criteria") }}
                 <div class="flex items-center gap-12 py-12 border-b border-line">
                     <span class="w-12 shrink-0"></span>
@@ -113,6 +109,14 @@
                                 class="px-12 py-4 border"
                                 :class="exportFormat === f ? 'bg-fg text-bg border-fg' : 'border-fg-muted text-fg hover:border-fg'"
                                 x-text="f"></button>
+                    </template>
+                </div>
+                <div x-show="exportFormat === 'pdf'" role="group" aria-label="PDF theme" class="flex gap-8">
+                    <template x-for="t in ['light', 'dark']" :key="t">
+                        <button type="button" @click="exportPdfTheme = t" :aria-pressed="exportPdfTheme === t"
+                                class="px-12 py-4 border"
+                                :class="exportPdfTheme === t ? 'bg-fg text-bg border-fg' : 'border-fg-muted text-fg hover:border-fg'"
+                                x-text="'pdf ' + t"></button>
                     </template>
                 </div>
             </section>

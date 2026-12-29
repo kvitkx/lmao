@@ -98,6 +98,8 @@ export interface Preview {
 }
 
 // The body of POST .../export and .../export/preview.
+export type PdfTheme = "light" | "dark";
+
 export interface ExportRequest {
     format: ExportFormat;
     include?: Partial<Record<Flag, boolean>> & {
@@ -106,6 +108,7 @@ export interface ExportRequest {
         parameters?: string[];
         extra_models?: string[];
     };
+    theme?: PdfTheme;
 }
 
 export const PRESETS: { key: PresetKey; label: string; hint: string }[] = [
@@ -356,4 +359,9 @@ export function verdictOf(preview: Preview): Verdict | null {
         : "a complete run description";
     const detail = check.importable ? left : `${left} · ${check.reason ?? ""}`;
     return { text: "runnable", ok: check.importable, detail };
+}
+
+// Only a PDF has colors, so no other format carries a theme.
+export function withTheme(body: ExportRequest, theme: PdfTheme): ExportRequest {
+    return body.format === "pdf" ? { ...body, theme } : body;
 }

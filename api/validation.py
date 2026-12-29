@@ -50,6 +50,8 @@ def _candidates_error(candidates, default_provider) -> str | None:
     for entry in candidates:
         if not _is_name(entry.get("model")):
             return "Every candidate needs a 'model' name."
+        # null means the same as an omitted field.
+        entry = {key: value for key, value in entry.items() if value is not None}
         if not all(isinstance(entry.get(key, ""), str) for key in ("id", "label")):
             return "The 'id' and 'label' of a candidate must be strings."
         if not isinstance(entry.get("params", {}), dict):
