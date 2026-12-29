@@ -34,7 +34,7 @@
     </div>
     <div x-show="!exportFolds.{{ kind }}">
         <template x-for="r in {{ rows }}" :key="(r.extra ? 'x:' : 'i:') + r.value">
-            {{ ui.export_item("toggleRow('" ~ kind ~ "', r)") }}
+            {{ ui.export_item("toggleRow('" ~ kind ~ "', r)", wide_id=kind == "parameters") }}
         </template>
     </div>
 </div>
@@ -63,6 +63,8 @@
                      :class="!exportApplies && 'opacity-40'" :inert="!exportApplies">
                 {{ head("02 granular", "exportApplies ? 'tap to include or leave out' : 'sqlite is always the whole run file'") }}
 
+                {{ flag_row("judge", "judge", "'grades the answers'", "exportMeta.available.judge.model") }}
+
                 <div class="flex justify-between items-center gap-15 pt-15 pb-8 text-fg-muted">
                     <span>scope</span>
                     <span>filters recipe, metrics and outputs</span>
@@ -74,7 +76,6 @@
                     <span>recipe</span>
                     <span>what is needed to re-run</span>
                 </div>
-                {{ flag_row("judge", "judge", "'grades the answers'", "exportMeta.available.judge.model") }}
                 {{ flag_row("criteria", "criteria", "'applied to every question'", "'general criteria'", show="exportMeta.available.criteria") }}
                 <div class="flex items-center gap-12 py-12 border-b border-line">
                     <span class="w-12 shrink-0"></span>

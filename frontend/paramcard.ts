@@ -8,5 +8,8 @@ export function orderFields<T extends { key: string }>(fields: readonly T[]): T[
     return fields.toSorted((a, b) => rank(a) - rank(b));
 }
 
+// A range input puts its thumb in the middle for text such as "default".
+export const sliderValue = (value: unknown): number => Number.parseFloat(String(value)) || 0;
+
 export const readout = (value: unknown): string =>
     Number.isFinite(Number.parseFloat(String(value))) ? Number(value).toFixed(2) : String(value);

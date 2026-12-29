@@ -1,7 +1,7 @@
 // The setup form: the providers and their models, the judge, the test cases,
 // validation and submit.
 
-import { orderFields, readout } from "../paramcard.ts";
+import { orderFields, readout, sliderValue } from "../paramcard.ts";
 import { type FormCase, type PayloadCase, payloadCase } from "../cases.ts";
 import { pad2, shortName, shortNames } from "../names.ts";
 import { draftsOf, type Drafts, overrideEntries } from "../overrides.ts";
@@ -179,6 +179,7 @@ export function setupSlice() {
 
         orderFields,
         readout,
+        sliderValue,
 
         get judgeMode(): string {
             const name = this.judgeName;

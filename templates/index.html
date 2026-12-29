@@ -29,17 +29,17 @@
                                 </div>
                                 <div class="grid grid-cols-1 @min-[400px]:grid-cols-2 gap-12">
                                 <template x-for="f in orderFields(g.fields)" :key="f.id">
-                                    <div :class="f.key === 'temperature' && 'col-span-full'">
+                                    <div :class="{ 'col-span-full': f.key === 'temperature', 'self-end': f.type === 'bool' }">
                                         <template x-if="f.key === 'temperature'">
                                                 <label class="col-span-full flex items-center gap-12 pl-8 border-l-2" :class="paramValues[f.id] ? 'border-fg' : 'border-transparent'" :title="f.description">
                                                     <span class="text-fg-muted">temperature</span>
-                                                    <input type="range" min="0" :max="f.bounds?.[1] ?? 2" step="0.05" class="flex-1 min-w-0 accent-fg"
-                                                           :value="paramValues[f.id] || f.placeholder" @input="paramValues[f.id] = $event.target.value">
+                                                    <input type="range" min="0" :max="f.bounds?.[1] ?? 2" step="0.05" class="slider flex-1 min-w-0"
+                                                           :value="sliderValue(paramValues[f.id] || f.placeholder)" :data-set="Boolean(paramValues[f.id])" @input="paramValues[f.id] = $event.target.value">
                                                     <span class="font-mono" x-text="readout(paramValues[f.id] || f.placeholder)"></span>
                                                 </label>
                                             </template>
                                                                                     <template x-if="f.type === 'bool'">
-                                            {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name", title_expr="f.description", border=False) }}
+                                            {{ ui.checkbox_row("paramValues[f.id]", text_expr="f.name.replace(/^judge /, '')", title_expr="f.description", border=False) }}
                                         </template>
                                         <template x-if="f.type !== 'bool' && f.key !== 'temperature'">
                                             <label class="flex flex-col gap-8"
@@ -71,10 +71,12 @@
             <div id="setup-judge" x-show="!setupFolds.judge" class="flex flex-col gap-8">
                 {{ ui.no_provider() }}
                 <div x-show="judgeHost" x-cloak class="flex flex-col gap-8">
-                    <div x-show="providers.length > 1">
-                        {{ ui.provider_select("judgeProviderId", "pickJudgeProvider($event.target.value)") }}
+                    <div class="flex flex-col gap-8 @min-[400px]:flex-row @min-[400px]:items-end @min-[400px]:gap-12">
+                        <div x-show="providers.length > 1" class="flex-1 min-w-0">
+                            {{ ui.provider_select("judgeProviderId", "pickJudgeProvider($event.target.value)") }}
+                        </div>
+                        <p class="text-fg-muted min-h-[1lh] @min-[400px]:py-10" x-text="judgeMode"></p>
                     </div>
-                    <p class="text-fg-muted min-h-[1lh]" x-text="judgeMode"></p>
 
                     {# the model: asked for only once the destination is confirmed #}
                     <div x-show="!judgeDestinationPending" x-cloak class="flex flex-col gap-8">
@@ -116,11 +118,15 @@
             </div>
             <div x-show="!setupFolds.judge" class="flex flex-col gap-8">
                 {{ param_cards("g.scope === 'judge'") }}
-                <button type="button" @click="toggleSetup('criteria')" :aria-expanded="!setupFolds.criteria" aria-controls="setup-criteria"
-                        class="self-start text-fg-muted hover:text-fg">extra criteria (optional) <span x-text="setupFolds.criteria ? '›' : '⌄'"></span></button>
-                <div id="setup-criteria" x-show="!setupFolds.criteria">
-                    {{ ui.field("extra criteria (optional)", "baseRationale", rows=3,
-                                placeholder="added to every question prompt", hide_label=True) }}
+                <div class="border border-line">
+                    <button type="button" @click="toggleSetup('criteria')" :aria-expanded="!setupFolds.criteria" aria-controls="setup-criteria"
+                            class="w-full flex flex-wrap justify-between gap-x-12 px-15 py-10 text-left text-fg-muted hover:text-fg">
+                        <span>extra criteria (optional) <span x-text="setupFolds.criteria ? '›' : '⌄'"></span></span>
+                        <span>added to every question prompt</span>
+                    </button>
+                    <div id="setup-criteria" x-show="!setupFolds.criteria" class="px-15 pb-12">
+                        {{ ui.field("extra criteria (optional)", "baseRationale", rows=3, hide_label=True) }}
+                    </div>
                 </div>
             </div>
         </div>
@@ -131,10 +137,12 @@
             <div id="setup-candidates" x-show="!setupFolds.candidates" class="flex flex-col gap-8">
                 <p x-show="providersLoaded && providers.length === 0" x-cloak class="text-fg-muted">no models: a runtime lists its models here.</p>
                 <div x-show="candidateHost" x-cloak class="flex flex-col gap-8">
-                    <div x-show="providers.length > 1">
-                        {{ ui.provider_select("candidateProviderId", "pickCandidateProvider($event.target.value)") }}
+                    <div class="flex flex-col gap-8 @min-[400px]:flex-row @min-[400px]:items-end @min-[400px]:gap-12">
+                        <div x-show="providers.length > 1" class="flex-1 min-w-0">
+                            {{ ui.provider_select("candidateProviderId", "pickCandidateProvider($event.target.value)") }}
+                        </div>
+                        <p class="text-fg-muted min-h-[1lh] @min-[400px]:py-10" x-text="candidateMode"></p>
                     </div>
-                    <p class="text-fg-muted min-h-[1lh]" x-text="candidateMode"></p>
                     {{ ui.confirm_notice("candidateNotice", "confirmCandidates()") }}
                     {{ ui.warn_notice("candidateProblem", "candidateProblem", action="forgetModels(candidateProviderId)", action_label="reload") }}
                     <div class="flex flex-col" @change="forgetUnselected()">
@@ -158,12 +166,12 @@
                                         </div>
                                         <div class="grid grid-cols-1 @min-[400px]:grid-cols-2 gap-12">
                                             <template x-for="f in orderFields(overrideFields(m.name))" :key="f.id">
-                                                <div :title="f.description" :class="f.key === 'temperature' && 'col-span-full'">
+                                                <div :title="f.description" :class="{ 'col-span-full': f.key === 'temperature', 'self-end': f.type === 'bool' }">
                                                     <template x-if="f.key === 'temperature'">
                                                 <label class="col-span-full flex items-center gap-12 pl-8 border-l-2" :class="draftOf(m.name, f.key) ? 'border-fg' : 'border-transparent'" :title="f.description">
                                                     <span class="text-fg-muted">temperature</span>
-                                                    <input type="range" min="0" :max="f.bounds?.[1] ?? 2" step="0.05" class="flex-1 min-w-0 accent-fg"
-                                                           :value="draftOf(m.name, f.key) || paramValues[f.id] || f.placeholder" @input="setDraft(m.name, f.key, $event.target.value)">
+                                                    <input type="range" min="0" :max="f.bounds?.[1] ?? 2" step="0.05" class="slider flex-1 min-w-0"
+                                                           :value="sliderValue(draftOf(m.name, f.key) || paramValues[f.id] || f.placeholder)" :data-set="Boolean(draftOf(m.name, f.key))" @input="setDraft(m.name, f.key, $event.target.value)">
                                                     <span class="font-mono" x-text="readout(draftOf(m.name, f.key) || paramValues[f.id] || f.placeholder)"></span>
                                                 </label>
                                             </template>

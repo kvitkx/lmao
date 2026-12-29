@@ -181,3 +181,12 @@
 }
 /* A long question wraps downward instead of scrolling inside its field. */
 #setup textarea { field-sizing: content; }
+
+/* A hairline track and a square thumb: muted while the value is inherited. */
+input.slider { appearance: none; height: 14px; background: transparent; }
+input.slider::-webkit-slider-runnable-track { height: 2px; background: var(--color-line); }
+input.slider::-moz-range-track { height: 2px; background: var(--color-line); }
+input.slider::-webkit-slider-thumb { appearance: none; width: 8px; height: 14px; margin-top: -6px; background: var(--color-fg-muted); }
+input.slider::-moz-range-thumb { width: 8px; height: 14px; border: 0; border-radius: 0; background: var(--color-fg-muted); }
+input.slider[data-set="true"]::-webkit-slider-thumb { background: var(--color-fg); }
+input.slider[data-set="true"]::-moz-range-thumb { background: var(--color-fg); }
