@@ -496,6 +496,12 @@ def test_no_export_holds_a_key(make_run, services, remote, fmt):
     assert b"sk-secret" not in content
 
 
+def test_the_json_report_says_when_the_run_started(store):
+    report = json.loads(_text(store, "json"))
+
+    assert report["run"]["started_at"] == store.status()["created_at"]
+
+
 # --- PDF --------------------------------------------------------------------
 
 

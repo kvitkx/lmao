@@ -826,7 +826,7 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
             "id": snap["task_id"],
             "status": run_status,
             "project": status_row["title"] or project.title,
-            "started_at": status_row.get("started_at"),
+            "started_at": snap["run"]["started_at"],
             "finished_at": snap.get("finished_at"),
         },
         "models": models,
