@@ -12,15 +12,13 @@ import pytest
 from core.edits import without_candidate
 from core.export import (
     PRESETS,
-    ExportError,
-    Selection,
     _csv_cell,
     _fence,
     build_export,
-    parse_selection,
     preview_export,
 )
 from core.project import parse_project, resolved_params
+from core.records import ExportError, Selection, parse_selection
 from core.store import CallRecord, Store
 
 RUN = "run_x_20260101_000000"
@@ -494,6 +492,12 @@ def test_no_export_holds_a_key(make_run, services, remote, fmt):
     content = build_export(store, fmt, Selection()).content
 
     assert b"sk-secret" not in content
+
+
+def test_the_json_report_says_when_the_run_started(store):
+    report = json.loads(_text(store, "json"))
+
+    assert report["run"]["started_at"] == store.status()["created_at"]
 
 
 # --- PDF --------------------------------------------------------------------

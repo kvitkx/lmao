@@ -17,9 +17,10 @@ from api.clients import (
     run_mode,
 )
 from api.errors import ApiError
+from core.form import build_project
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
-from core.project import Provider, build_project
+from core.project import Provider
 from core.registry import ConfirmationRequired, Registry
 
 PUBLIC = "https://api.example.com/v1"

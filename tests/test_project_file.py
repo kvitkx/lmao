@@ -7,14 +7,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from core.form import build_project, form_of
 from core.ollama_client import OllamaClient
 from core.project import (
     Execution,
     ProjectError,
     Provider,
-    build_project,
     definition_sha256,
-    form_of,
     parse_project,
     portable,
     to_text,

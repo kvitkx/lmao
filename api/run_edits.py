@@ -14,8 +14,9 @@ from core.edits import (
     with_judge,
     without_candidate,
 )
+from core.form import judge_params_of
 from core.kinds import PROVIDER_KINDS
-from core.project import Project, ProjectError, judge_params_of
+from core.project import Project, ProjectError
 from core.registry import ID_RE
 from core.store import RESET_KINDS, Store, StoreError
 

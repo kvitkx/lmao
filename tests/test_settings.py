@@ -7,6 +7,7 @@ import threading
 import pytest
 
 from core.evaluator import EvaluationPipeline
+from core.form import build_project
 from core.judge import judge_options
 from core.project import (
     _PARAMS,
@@ -14,7 +15,6 @@ from core.project import (
     ProjectError,
     _is_int,
     answer_input_sha256,
-    build_project,
     parse_project,
     to_text,
 )
