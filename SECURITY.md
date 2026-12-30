@@ -30,7 +30,7 @@ Do not open a public issue. Use GitHub's private reporting: open the **Security*
 - **Exports:** CSV cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` are prefixed with `'`. Markdown exports wrap model answers in code fences and quote judge text.
 - **No external page assets:** templates load no scripts, styles, or fonts from external hosts (enforced by tests).
 - **Supply chain:** base images and GitHub Actions are pinned by digest or SHA, and dependencies are locked (`uv.lock`, `package-lock.json`). CI runs Trivy, `pip-audit`, `npm audit`, `zizmor`, and CodeQL.
-- **Image and asset verification:** release images are attested with build provenance and signed keyless with [cosign](https://github.com/sigstore/cosign):
+- **Image and asset verification:** release images are attested with build provenance and signed keyless with [cosign](https://github.com/sigstore/cosign). GHCR signatures are stored in `ghcr.io/kvitkx/lmao/signatures` so fallback `sha256-*` tags stay out of the main image package.
 
 ```bash
 gh attestation verify oci://ghcr.io/kvitkx/lmao:latest --repo kvitkx/lmao
@@ -38,8 +38,13 @@ gh attestation verify oci://ghcr.io/kvitkx/lmao:latest --repo kvitkx/lmao
 ID=https://github.com/kvitkx/lmao/.github/workflows/release.yml@refs/heads/main
 ISSUER=https://token.actions.githubusercontent.com
 
-# Image (GHCR or docker.io/kvitkx/lmao:latest)
-cosign verify ghcr.io/kvitkx/lmao:latest \
+# Image (GHCR)
+COSIGN_REPOSITORY=ghcr.io/kvitkx/lmao/signatures \
+  cosign verify ghcr.io/kvitkx/lmao:latest \
+    --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+
+# Image (Docker Hub)
+cosign verify docker.io/kvitkx/lmao:latest \
   --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
 
 # Assets archive
