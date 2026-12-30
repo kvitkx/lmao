@@ -11,7 +11,6 @@ from .events import make_event, new_run_id
 from .export import (
     EXTENSIONS,
     FORMATS,
-    Selection,
     atomic_write_bytes,
     build_export,
 )
@@ -20,6 +19,7 @@ from .locality import NETWORK, locate
 from .lock import RunnerLock, lock_path
 from .project import Project, ProjectError, parse_project
 from .provider import ProviderResolver
+from .records import Selection
 from .registry import Registry, ResolvePolicy, resolve_clients
 from .store import DB_SUFFIX, Store, StoreError, run_path
 

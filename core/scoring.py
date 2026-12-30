@@ -25,6 +25,19 @@ CONFIDENCE_LOW = "low"
 BYTES_PER_GB = 1e9
 
 
+def memory_parts(stats: dict) -> tuple[float | None, float | None]:
+    """Returns `(gpu_gb, cpu_gb)` for a model's memory footprint, or `(None, None)`."""
+    total = stats.get("memory_bytes")
+    if not total:
+        return None, None
+    total_gb = total / BYTES_PER_GB
+    vram = stats.get("vram_bytes")
+    if vram is None or vram >= total:
+        return total_gb, 0.0
+    vram_gb = vram / BYTES_PER_GB
+    return vram_gb, max(0.0, total_gb - vram_gb)
+
+
 def thresholds() -> dict:
     """The limits the aggregates are computed with.
 

@@ -5,14 +5,8 @@ from datetime import datetime
 from flask import Blueprint, Response, jsonify, request
 
 from core.checkpoint import RUN_RUNNING, RUN_STOPPED
-from core.export import (
-    FORMATS,
-    ExportError,
-    Selection,
-    build_export,
-    parse_selection,
-    preview_export,
-)
+from core.export import FORMATS, build_export, preview_export
+from core.records import ExportError, Selection, parse_selection
 from core.store import Store
 
 from .errors import ApiError
@@ -131,7 +125,7 @@ def export_results(task_id: str):
     """Downloads a saved run as jsonl, csv, Markdown or SQLite. No key, ever.
 
     GET takes `?format=` and exports everything. POST takes
-    {"format", "include"}: see `core.export.Selection` for the keys of
+    {"format", "include"}: see `core.records.Selection` for the keys of
     `include`; a key that is missing is included. `theme` (`light`, the
     default, or `dark`) colors a PDF. SQLite is always the whole
     run file.

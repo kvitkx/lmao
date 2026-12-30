@@ -3,7 +3,7 @@
 Renders the monochrome engineering report layout (`01 summary` through `06 run`,
 plus optional setup and question/answer details) directly as vector PDF using
 `fpdf2`. Pure module with respect to HTTP and storage: takes the already
-filtered `records` produced by `core.export`.
+filtered `records` produced by `core.records`.
 """
 
 import math
@@ -17,8 +17,8 @@ from typing import Any, Literal
 from fpdf import FPDF
 
 from .checkpoint import RUN_COMPLETED
-from .export import group_records, memory_parts, merge_slots
-from .scoring import BYTES_PER_GB
+from .records import Selection, group_records, merge_slots
+from .scoring import BYTES_PER_GB, memory_parts
 
 Theme = Literal["dark", "light"]
 
@@ -313,7 +313,7 @@ class _ReportPDF(FPDF):
         self.cell(size, size, text, align="C")
 
 
-def _section_titles(selection: Any, groups: dict[str, list[dict]]) -> list[str]:
+def _section_titles(selection: Selection, groups: dict[str, list[dict]]) -> list[str]:
     """Human-readable names of the sections that will be rendered into the PDF."""
     sections: list[str] = []
     if selection.summary and groups["summary"]:
@@ -340,7 +340,7 @@ def _section_titles(selection: Any, groups: dict[str, list[dict]]) -> list[str]:
 
 
 def pdf_manifest(
-    records: list[dict], selection: Any, title: str, theme: Theme = "light"
+    records: list[dict], selection: Selection, title: str, theme: Theme = "light"
 ) -> str:
     """Text preview shown in `04 preview` instead of binary PDF bytes."""
     groups = group_records(records)
@@ -1299,7 +1299,7 @@ def _draw_questions(
     pdf: _ReportPDF,
     groups: dict[str, list[dict]],
     slots: dict[tuple[str, str], dict],
-    selection: Any,
+    selection: Selection,
 ) -> None:
     if not groups["question"]:
         return
@@ -1391,7 +1391,7 @@ def _draw_questions(
 
 def render_pdf(
     records: list[dict],
-    selection: Any,
+    selection: Selection,
     title: str,
     *,
     theme: Theme = "light",

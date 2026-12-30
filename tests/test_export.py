@@ -12,15 +12,13 @@ import pytest
 from core.edits import without_candidate
 from core.export import (
     PRESETS,
-    ExportError,
-    Selection,
     _csv_cell,
     _fence,
     build_export,
-    parse_selection,
     preview_export,
 )
 from core.project import parse_project, resolved_params
+from core.records import ExportError, Selection, parse_selection
 from core.store import CallRecord, Store
 
 RUN = "run_x_20260101_000000"

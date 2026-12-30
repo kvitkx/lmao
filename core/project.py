@@ -6,7 +6,7 @@ every other line is a record that maps to one section of the setup form:
 per line), `params`, `scoring` and `execution`. Records may come in any order
 and refer to each other by id. An unknown field is an error, except fields that
 start with `x-`: they are ignored (keep the original bytes of the file if they
-must survive). Result records (`RESULT_TYPES`, written by `core.export`) are
+must survive). Result records (`RESULT_TYPES`, written by `core.records`) are
 skipped too: a file with results reads as the run it describes.
 
 The file says what to run. Nothing about one execution is in it (run id, start

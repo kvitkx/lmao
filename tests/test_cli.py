@@ -12,9 +12,10 @@ import cli
 from cli_render import LiveState, clean, display_width, render
 from core.errors import LockBusy, ValidationError
 from core.events import make_event, new_run_id
-from core.export import Selection, build_export
+from core.export import build_export
 from core.lock import RunnerLock, lock_path
 from core.project import parse_project
+from core.records import Selection
 from core.runner import resolve_run_ref
 from core.store import Store
 

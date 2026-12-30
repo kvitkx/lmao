@@ -20,8 +20,9 @@ from core import runner
 from core.checkpoint import DATA_DIR
 from core.errors import ExportError, LmaoError, UsageError
 from core.events import make_event
-from core.export import FORMATS, Selection, build_export
+from core.export import FORMATS, build_export
 from core.logging import configure_logging
+from core.records import Selection
 from core.registry import ResolvePolicy
 from core.store import Store, StoreError
 
