@@ -23,7 +23,7 @@ _ACCESS_FIELDS = ("method", "path", "status", "duration_ms")
 
 # Anchored at the end, so that `output_tokens` and the like stay readable.
 _SECRET_KEY = re.compile(
-    r"(?:^|[_-])(?:api[_-]?key|authorization|token|secret|password)$|^lmao_secret_",
+    r"(?:^|[_-])(?:api[_-]?key|authorization|token|secret(?:[_-]\w+)?|password)$|^lmao_secret_",
     re.IGNORECASE,
 )
 _BODY_KEYS = frozenset(
@@ -86,7 +86,7 @@ def redact(logger: object, method_name: str, event_dict: dict) -> dict:
 
 
 class AccessFilter(logging.Filter):
-    """Drops successful `/health` requests and names the fields of the others.
+    """Drops noisy healthy requests and names the fields of the others.
 
     Gunicorn passes its access atoms as the arguments of the record. The query
     string, referrer and user agent are left out on purpose.
@@ -96,8 +96,15 @@ class AccessFilter(logging.Filter):
         atoms = record.args
         if not isinstance(atoms, Mapping):
             return True
+        path = atoms.get("U")
         status = str(atoms.get("s"))
-        if atoms.get("U") == "/health" and status.startswith("2"):
+        if path == "/health" and status.startswith("2"):
+            return False
+        if (
+            isinstance(path, str)
+            and path.startswith("/static/")
+            and status[:1] in ("2", "3")
+        ):
             return False
         record.msg, record.args = "request", None
         record.method = atoms.get("m")

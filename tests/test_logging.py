@@ -79,6 +79,7 @@ def test_redact_masks_secret_keys_and_omits_bodies():
             "access_token": "k3",
             "password": "k4",
             "LMAO_SECRET_X": "k5",
+            "secret_key": "k7",
             "headers": {"x-api-key": "k6"},
             "prompt": "private",
             "response_text": "private",
@@ -86,7 +87,7 @@ def test_redact_masks_secret_keys_and_omits_bodies():
         },
     )
 
-    assert not any(f"k{i}" in str(event) for i in range(1, 7))
+    assert not any(f"k{i}" in str(event) for i in range(1, 8))
     assert "private" not in str(event)
     assert event["output_tokens"] == 7
 
@@ -130,10 +131,14 @@ def test_access_log_drops_healthy_checks_only(capsys, monkeypatch):
     read = _json_lines(capsys, monkeypatch)
 
     _access("/health", "200")
+    _access("/static/css/app.css", "200")
+    _access("/static/css/app.css", "304")
+    _access("/static/missing.js", "404")
     _access("/health", "500")
     _access("/api/runs", "200")
 
-    failed, listed = read()
+    missing, failed, listed = read()
+    assert (missing["path"], missing["status"]) == ("/static/missing.js", 404)
     assert (failed["path"], failed["status"]) == ("/health", 500)
     assert listed["event"] == "request"
     assert listed["method"] == "GET"
