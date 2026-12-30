@@ -47,6 +47,12 @@ Every push to `main` checks `pyproject.toml` for an untagged version. The workfl
 
 The workflow skips without error if the last release run is red, a bump PR is open, or nothing is unreleased. An open `Security workflow failed` issue does not block it. Test it without opening a PR via `workflow_dispatch` with `dry-run`.
 
+### Promoting `rc` to stable
+
+1. Set `version` in `pyproject.toml` to `X.Y.ZrcN` and merge. Publishes prerelease `vX.Y.Z-rc.N` (`latest`, `X`, and `X.Y` do not move).
+2. Test `vX.Y.Z-rc.N` and verify its signature ([SECURITY](../SECURITY.md)).
+3. Set `version` to `X.Y.Z` and merge with no other commits in between. Stable is rebuilt from `main` with a new digest and signature.
+
 ## Settings outside git
 
 | Setting | Value |
