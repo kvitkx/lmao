@@ -283,19 +283,30 @@ jobs:
 
       # Keyless: the certificate names this workflow, so there is no key to store.
       # Verifying here fails the release if the SECURITY.md identity goes stale.
+      # GHCR lacks the Referrers API and shows fallback sha256-* tags as Latest.
+      # Store GHCR signatures in a separate sub-package.
       - name: Sign and verify images
         env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
           IMAGE_REF: ${{ steps.image.outputs.name }}@${{ steps.promote.outputs.digest }}
           DOCKERHUB_REF: ${{ steps.image.outputs.dockerhub }}@${{ steps.promote.outputs.digest }}
         run: |
           for ref in "${IMAGE_REF}" "${DOCKERHUB_REF}"; do
-            cosign sign --yes "${ref}"
+            if [[ "${ref}" == "${REGISTRY}/"* ]]; then
+              COSIGN_REPOSITORY="${IMAGE_NAME}/signatures" cosign sign --yes "${ref}"
+            else
+              cosign sign --yes "${ref}"
+            fi
           done
           for ref in "${IMAGE_REF}" "${DOCKERHUB_REF}"; do
             # Docker Hub's referrers API can lag a few seconds after pushing.
             verified=false
+            verify_env=()
+            if [[ "${ref}" == "${REGISTRY}/"* ]]; then
+              verify_env=(COSIGN_REPOSITORY="${IMAGE_NAME}/signatures")
+            fi
             for attempt in 1 2 3 4 5; do
-              if cosign verify \
+              if env "${verify_env[@]}" cosign verify \
                 --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com \
                 "${ref}" >/dev/null; then
