@@ -263,14 +263,14 @@ jobs:
           upload-release-assets: false
 
       - name: Attest SBOM
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.promote.outputs.digest }}
           sbom-path: sbom.spdx.json
 
       - name: Attest SBOM (Docker Hub)
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: index.docker.io/${{ vars.DOCKERHUB_REPOSITORY }}
           subject-digest: ${{ steps.promote.outputs.digest }}
@@ -279,7 +279,6 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          # The installer's default (v3.1.5) is affected by CVE-2026-154345.
           cosign-release: v3.1.6
 
       # Keyless: the certificate names this workflow, so there is no key to store.
@@ -291,10 +290,25 @@ jobs:
         run: |
           for ref in "${IMAGE_REF}" "${DOCKERHUB_REF}"; do
             cosign sign --yes "${ref}"
-            cosign verify \
-              --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              "${ref}" >/dev/null
+          done
+          for ref in "${IMAGE_REF}" "${DOCKERHUB_REF}"; do
+            # Docker Hub's referrers API can lag a few seconds after pushing.
+            verified=false
+            for attempt in 1 2 3 4 5; do
+              if cosign verify \
+                --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                "${ref}" >/dev/null; then
+                verified=true
+                break
+              fi
+              echo "::warning::cosign verify attempt ${attempt}/5 failed for ${ref}; retrying..."
+              sleep $((attempt * 3))
+            done
+            if [[ "${verified}" != "true" ]]; then
+              echo "::error::cosign verify failed for ${ref} after 5 attempts."
+              exit 1
+            fi
           done
 
       - name: Verify published GHCR manifests
@@ -365,7 +379,6 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          # The installer's default (v3.1.5) is affected by CVE-2026-154345.
           cosign-release: v3.1.6
 
       - name: Sign and verify assets archive
