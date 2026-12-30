@@ -355,6 +355,32 @@ def _candidates_form(candidates: tuple[Candidate, ...], params: list[dict]) -> d
     }
 
 
+def _test_cases(questions: tuple[Question, ...]) -> list[dict]:
+    """The questions as the form shows them; a default tag is left empty."""
+    return [
+        {
+            "id": question.id,
+            "tag": "" if question.tag == f"Q{index}" else question.tag,
+            "question": question.question,
+            "specific_rationale": question.specific_rationale,
+            "reference": question.reference or "",
+        }
+        for index, question in enumerate(questions, 1)
+    ]
+
+
+def _execution_form(execution: Execution) -> tuple[dict, list[str]]:
+    """The execution part of the form, and notes on what it does not take over."""
+    notes = []
+    if execution.workers is not None or execution.timeout_s is not None:
+        notes.append(
+            "workers and call timeout of the file are not used: "
+            "they come from the settings screen"
+        )
+    form = {"retries": execution.retries} if execution.retries is not None else {}
+    return form, notes
+
+
 def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> dict:
     """Converts a `PartialProject` into a partial setup form payload.
 
@@ -406,32 +432,15 @@ def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> d
 
     if partial.questions:
         present.append("questions")
-        form["test_cases"] = [
-            {
-                "id": question.id,
-                "tag": "" if question.tag == f"Q{index}" else question.tag,
-                "question": question.question,
-                "specific_rationale": question.specific_rationale,
-                "reference": question.reference or "",
-            }
-            for index, question in enumerate(partial.questions, 1)
-        ]
+        form["test_cases"] = _test_cases(partial.questions)
 
     if partial.scoring is not None:
         present.append("scoring")
         form["scoring"] = _changed(partial.scoring.as_dict(), thresholds())
 
     if partial.execution is not None:
-        execution = partial.execution
-        if execution.workers is not None or execution.timeout_s is not None:
-            notes.append(
-                "workers and call timeout of the file are not used: "
-                "they come from the settings screen"
-            )
         present.append("execution")
-        form["execution"] = (
-            {"retries": execution.retries} if execution.retries is not None else {}
-        )
+        form["execution"], notes = _execution_form(partial.execution)
 
     return {
         **form,
@@ -465,14 +474,7 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
     Raises:
         ProjectError: If a candidate has `backend_options`.
     """
-    notes: list[str] = []
-    execution = project.execution
-    if execution.workers is not None or execution.timeout_s is not None:
-        notes.append(
-            "workers and call timeout of the file are not used: "
-            "they come from the settings screen"
-        )
-
+    execution_form, notes = _execution_form(project.execution)
     issues = {
         provider.id: _issue(provider, known)
         for provider in (
@@ -488,23 +490,12 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
             [resolved_params(project, c) for c in project.candidates],
         ),
         "base_rationale": project.criteria,
-        "test_cases": [
-            {
-                "id": question.id,
-                "tag": "" if question.tag == f"Q{index}" else question.tag,
-                "question": question.question,
-                "specific_rationale": question.specific_rationale,
-                "reference": question.reference or "",
-            }
-            for index, question in enumerate(project.questions, 1)
-        ],
+        "test_cases": _test_cases(project.questions),
         "judge_params": _changed(
             resolved_params(project, project.judge), scope_defaults(SCOPE_JUDGE)
         ),
         "scoring": _changed(project.scoring.as_dict(), thresholds()),
-        "execution": (
-            {"retries": execution.retries} if execution.retries is not None else {}
-        ),
+        "execution": execution_form,
         "provider_issues": issues,
         "notes": notes,
     }
