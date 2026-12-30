@@ -168,3 +168,9 @@ jobs:
           FLASK_DEBUG: "0"
           OLLAMA_BASE_URL: http://127.0.0.1:11434
         run: uv run --no-sync pytest -p no:cacheprovider
+
+      # Informational: shared runners are too noisy for a timing threshold.
+      - name: Smoke benchmark
+        if: matrix.python-version == '3.14'
+        continue-on-error: true
+        run: uv run --no-sync python scripts/ci/smoke-bench.py

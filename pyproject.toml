@@ -7,6 +7,7 @@ dependencies = [
     "requests==2.34.2",
     "gunicorn==27.0.1",
     "fpdf2==2.9.0",
+    "structlog==26.1.0",
 ]
 
 [dependency-groups]

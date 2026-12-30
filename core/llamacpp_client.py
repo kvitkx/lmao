@@ -16,12 +16,12 @@ What differs from a plain OpenAI-compatible API:
 - A prompt that does not fit the window is reported as `overflow`.
 """
 
-import sys
 import threading
 import time
 from collections.abc import Callable
 
 import requests
+import structlog
 
 from .openai_client import (
     MODELS_TIMEOUT_SEC,
@@ -32,6 +32,8 @@ from .openai_client import (
 )
 from .provider import DEFAULT_TIMEOUT_S, cancelled_result
 from .transport import refuse_redirect
+
+_log = structlog.stdlib.get_logger(__name__)
 
 LOAD_POLL_SEC = 0.5
 UNLOAD_WAIT_SEC = 30
@@ -273,7 +275,7 @@ class LlamaCppProvider(OpenAIClient):
             self._command("/models/unload", model)
             return self._await_state(model, STATE_UNLOADED, UNLOAD_WAIT_SEC)
         except Exception as e:
-            print(f"Error unloading {model}: {self._redact(str(e))}", file=sys.stderr)
+            _log.warning("unload_failed", model=model, error=self._redact(str(e)))
             return False
 
     def get_model_sizes(self) -> dict:
@@ -284,7 +286,7 @@ class LlamaCppProvider(OpenAIClient):
         try:
             entries = self._get("/models").get("data") or []
         except Exception as e:
-            print(f"Error fetching model sizes: {type(e).__name__}", file=sys.stderr)
+            _log.warning("fetch_model_sizes_failed", error_type=type(e).__name__)
             return {}
         sizes = {}
         for entry in entries:
@@ -303,7 +305,9 @@ class LlamaCppProvider(OpenAIClient):
         try:
             entries = self._get("/models").get("data") or []
         except Exception as e:
-            print(f"Error reading the model info: {type(e).__name__}", file=sys.stderr)
+            _log.warning(
+                "read_model_info_failed", model=model, error_type=type(e).__name__
+            )
             return {}
         meta = next(
             (
@@ -326,10 +330,7 @@ class LlamaCppProvider(OpenAIClient):
         try:
             return self._get("/props")
         except Exception as e:
-            print(
-                f"Error reading the server properties: {type(e).__name__}",
-                file=sys.stderr,
-            )
+            _log.warning("read_server_properties_failed", error_type=type(e).__name__)
             return {}
 
     def get_version(self) -> str | None:

@@ -21,6 +21,7 @@ from core.checkpoint import DATA_DIR
 from core.errors import ExportError, LmaoError, UsageError
 from core.events import make_event
 from core.export import FORMATS, Selection, build_export
+from core.logging import configure_logging
 from core.registry import ResolvePolicy
 from core.store import Store, StoreError
 
@@ -573,6 +574,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     try:
+        # Unconfigured, structlog prints to stdout, which carries the results.
+        configure_logging()
         args = parser.parse_args(list(argv) if argv is not None else None)
         return int(args.func(args))
     except SystemExit as exc:

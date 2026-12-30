@@ -5,6 +5,7 @@ Global pytest fixtures for the Local Model Assessment Operator.
 import pytest
 
 from api import create_app
+from core.logging import configure_logging
 from core.project import Provider, build_project
 from core.store import Store, run_path
 
@@ -24,6 +25,8 @@ def isolated_state(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
     monkeypatch.delenv("LLAMACPP_BASE_URL", raising=False)
+    monkeypatch.delenv("LMAO_LOG_FORMAT", raising=False)
+    configure_logging()
 
 
 @pytest.fixture
