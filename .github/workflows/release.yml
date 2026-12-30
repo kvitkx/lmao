@@ -4,7 +4,8 @@ name: Release
 # When publishing, each platform (linux/amd64, linux/arm64) is built and tested
 # natively on its own runner, pushed to GHCR as <version>-<arch>,
 # combined into a single OCI multi-arch index on GHCR and Docker
-# Hub, attested in the GitHub Attestations API, and tagged via GitHub Release.
+# Hub, attested in the GitHub Attestations API, signed with cosign, and
+# tagged via GitHub Release.
 
 on:
   push:
@@ -275,6 +276,27 @@ jobs:
           subject-digest: ${{ steps.promote.outputs.digest }}
           sbom-path: sbom.spdx.json
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # The installer's default (v3.1.5) is affected by CVE-2026-154345.
+          cosign-release: v3.1.6
+
+      # Keyless: the certificate names this workflow, so there is no key to store.
+      # Verifying here fails the release if the SECURITY.md identity goes stale.
+      - name: Sign and verify images
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.name }}@${{ steps.promote.outputs.digest }}
+          DOCKERHUB_REF: ${{ steps.image.outputs.dockerhub }}@${{ steps.promote.outputs.digest }}
+        run: |
+          for ref in "${IMAGE_REF}" "${DOCKERHUB_REF}"; do
+            cosign sign --yes "${ref}"
+            cosign verify \
+              --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "${ref}" >/dev/null
+          done
+
       - name: Verify published GHCR manifests
         env:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
@@ -312,6 +334,7 @@ jobs:
 
     permissions:
       contents: write
+      id-token: write
 
     steps:
       - name: Checkout
@@ -339,6 +362,23 @@ jobs:
             echo "checksum=${checksum}"
           } >> "${GITHUB_OUTPUT}"
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # The installer's default (v3.1.5) is affected by CVE-2026-154345.
+          cosign-release: v3.1.6
+
+      - name: Sign and verify assets archive
+        env:
+          ARCHIVE: ${{ steps.assets.outputs.archive }}
+        run: |
+          cosign sign-blob --yes --bundle "${ARCHIVE}.sigstore.json" "${ARCHIVE}"
+          cosign verify-blob \
+            --bundle "${ARCHIVE}.sigstore.json" \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "${ARCHIVE}"
+
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -346,6 +386,7 @@ jobs:
           RELEASE_ASSETS: |
             ${{ steps.assets.outputs.archive }}
             ${{ steps.assets.outputs.checksum }}
+            ${{ steps.assets.outputs.archive }}.sigstore.json
         run: scripts/release/create-github-release.sh
 
   alert:
