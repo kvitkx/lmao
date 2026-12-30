@@ -105,6 +105,7 @@ Connect at least one provider for the judge and candidate models:
 - [DESIGN](docs/DESIGN.md): UI specification
 - [CONTRIBUTING](CONTRIBUTING.md): development, tests, commits, and releases
 - [SECURITY](SECURITY.md): security model and vulnerability reporting (`lmao` has no authentication; do not expose its port to a network)
+- [OPERATIONS](docs/OPERATIONS.md): backups, recovery, migration, hardware sizing, compatibility, and logging
 - [CLI](docs/cli.md): headless runner, resume, validation, and export
 - [Docker Hub](https://hub.docker.com/r/kvitkx/lmao) · [Releases](https://github.com/kvitkx/lmao/releases)
 
