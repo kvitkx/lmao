@@ -5,8 +5,9 @@ Global pytest fixtures for the Local Model Assessment Operator.
 import pytest
 
 from api import create_app
+from core.form import build_project
 from core.logging import configure_logging
-from core.project import Provider, build_project
+from core.project import Provider
 from core.store import Store, run_path
 
 PROVIDERS = {

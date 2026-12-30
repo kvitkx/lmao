@@ -2,13 +2,12 @@
 
 from flask import Blueprint, jsonify
 
+from core.form import build_project, partial_form_of
 from core.project import (
     MAX_PROJECT_CHARS,
     ProjectError,
-    build_project,
     has_results,
     parse_project_partial,
-    partial_form_of,
     portable,
     to_text,
 )

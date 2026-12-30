@@ -18,9 +18,9 @@ import pytest
 
 from core.checkpoint import replay_events
 from core.evaluator import EvaluationPipeline
+from core.form import build_project
 from core.judge import judge_kwargs
 from core.project import Provider as ProjectProvider
-from core.project import build_project
 from core.prompts import (
     CATEGORIES,
     GRADE_SCHEMA,

@@ -20,6 +20,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from .checkpoint import RUN_COMPLETED, RUN_RUNNING, RUN_STOPPED
+from .form import form_of, partial_form_of
 from .project import (
     MAX_PROJECT_BYTES,
     MAX_PROJECT_CHARS,
@@ -27,10 +28,8 @@ from .project import (
     Project,
     ProjectError,
     Scoring,
-    form_of,
     parse_project,
     parse_project_partial,
-    partial_form_of,
 )
 from .records import (
     TIMINGS,

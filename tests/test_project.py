@@ -8,18 +8,17 @@ from dataclasses import replace
 
 import pytest
 
+from core.form import build_project, partial_form_of
 from core.project import (
     FORMAT,
     ProjectError,
     Provider,
     answer_input_sha256,
-    build_project,
     definition_sha256,
     grading_profile_sha256,
     layer_hashes,
     parse_project,
     parse_project_partial,
-    partial_form_of,
     resolved_params,
     to_records,
     to_text,

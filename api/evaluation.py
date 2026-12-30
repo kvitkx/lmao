@@ -7,8 +7,9 @@ from flask import Blueprint, Response, current_app, jsonify, request
 
 from core.checkpoint import RESUMABLE_RUNS, replay_events
 from core.errors import LockBusy
+from core.form import build_project
 from core.lock import RunnerLock, lock_path
-from core.project import Execution, Project, ProjectError, build_project
+from core.project import Execution, Project, ProjectError
 from core.provider import ProviderResolver
 
 from .clients import (

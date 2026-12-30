@@ -16,8 +16,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from core.export import build_export  # noqa: E402
+from core.form import build_project  # noqa: E402
 from core.logging import configure_logging  # noqa: E402
-from core.project import Provider, build_project  # noqa: E402
+from core.project import Provider  # noqa: E402
 from core.records import Selection  # noqa: E402
 from core.scoring import recommend, summarize_questions  # noqa: E402
 from core.store import CallRecord, Store, run_path  # noqa: E402

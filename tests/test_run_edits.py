@@ -7,8 +7,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from core.edits import with_candidates, with_judge, without_candidate
+from core.form import build_project
 from core.ollama_client import OllamaClient
-from core.project import ProjectError, Provider, build_project
+from core.project import ProjectError, Provider
 from core.store import Store, StoreError
 
 RUN = "run_x_20260101_000000"
