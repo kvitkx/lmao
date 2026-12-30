@@ -63,6 +63,7 @@ The workflow skips without error if the last release run is red, a bump PR is op
 | Secrets `MAINTENANCE_APP_ID`, `MAINTENANCE_APP_PRIVATE_KEY` | GitHub App (`Contents` and `Pull requests` read/write), installed on `kvitkx/lmao` |
 | Secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | Docker Hub push credentials |
 | Variable `DOCKERHUB_REPOSITORY` | `namespace/name` of the Docker Hub image |
+| Package `ghcr.io/kvitkx/lmao/signatures` | Public visibility, so `cosign verify` works without auth |
 | Label `maintenance` | Created by the alert script if missing |
 
 - Store `MAINTENANCE_APP_ID` and `MAINTENANCE_APP_PRIVATE_KEY` in both **Actions secrets** (`auto-bump.yml`) and **Dependabot secrets** (`dependabot-automerge.yml`). Without them, PRs created by `GITHUB_TOKEN` will not trigger required workflows.
