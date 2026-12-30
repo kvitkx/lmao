@@ -9,15 +9,17 @@ decode speed is known only when the server reports it (`timings` of llama.cpp).
 """
 
 import json
-import sys
 import threading
 import time
 from collections.abc import Callable
 
 import requests
+import structlog
 
 from .provider import DEFAULT_TIMEOUT_S, Provider, cancelled_result
 from .transport import refuse_redirect
+
+_log = structlog.stdlib.get_logger(__name__)
 
 MODELS_TIMEOUT_SEC = 10
 # A parameter the server rejects is fixed and the request is sent again, at
@@ -211,7 +213,7 @@ class OpenAIClient(Provider):
             # Only the type: the text of an exception is not ours to trust.
             status = getattr(getattr(e, "response", None), "status_code", None)
             self.last_error = f"HTTP {status}" if status else type(e).__name__
-            print(f"Error fetching models: {type(e).__name__}", file=sys.stderr)
+            _log.warning("fetch_models_failed", error_type=type(e).__name__)
             return []
 
     def generate(

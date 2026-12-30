@@ -7,16 +7,18 @@ when the client was allowed to send cloud models.
 """
 
 import json
-import sys
 import threading
 import time
 from collections.abc import Callable
 
 import requests
+import structlog
 
 from .kinds import is_cloud_model
 from .provider import DEFAULT_TIMEOUT_S, Provider, cancelled_result
 from .transport import refuse_redirect
+
+_log = structlog.stdlib.get_logger(__name__)
 
 NS_PER_SEC = 1e9
 UNLOAD_TIMEOUT_SEC = 30
@@ -98,7 +100,7 @@ class OllamaClient(Provider):
             models = [model["name"] for model in response.json().get("models", [])]
             return models
         except Exception as e:
-            print(f"Error fetching models: {e}", file=sys.stderr)
+            _log.warning("fetch_models_failed", error_type=type(e).__name__)
             return []
 
     def get_model_sizes(self) -> dict:
@@ -120,7 +122,7 @@ class OllamaClient(Provider):
                 for model in response.json().get("models", [])
             }
         except Exception as e:
-            print(f"Error fetching model sizes: {e}", file=sys.stderr)
+            _log.warning("fetch_model_sizes_failed", error_type=type(e).__name__)
             return {}
 
     def get_loaded(self, model: str) -> dict | None:
@@ -151,7 +153,7 @@ class OllamaClient(Provider):
                         "size_vram": item.get("size_vram", 0),
                     }
         except requests.RequestException as e:
-            print(f"Error reading loaded models: {e}", file=sys.stderr)
+            _log.warning("read_loaded_models_failed", error_type=type(e).__name__)
         return None
 
     def generate(
@@ -345,15 +347,14 @@ class OllamaClient(Provider):
             refuse_redirect(response)
             response.raise_for_status()
         except requests.RequestException as e:
-            print(f"Error unloading {model}: {e}", file=sys.stderr)
+            _log.warning("unload_failed", model=model, error_type=type(e).__name__)
             return False
         for _ in range(UNLOAD_POLLS):
             if self.get_loaded(model) is None:
                 return True
             time.sleep(UNLOAD_POLL_SEC)
-        print(
-            f"{model} is still loaded after {UNLOAD_POLLS * UNLOAD_POLL_SEC:g} s.",
-            file=sys.stderr,
+        _log.warning(
+            "unload_timeout", model=model, waited_sec=UNLOAD_POLLS * UNLOAD_POLL_SEC
         )
         return False
 
@@ -373,6 +374,6 @@ class OllamaClient(Provider):
             response.raise_for_status()
             version = response.json().get("version")
         except requests.RequestException as e:
-            print(f"Error reading the Ollama version: {e}", file=sys.stderr)
+            _log.warning("read_version_failed", error_type=type(e).__name__)
             return None
         return version if isinstance(version, str) else None

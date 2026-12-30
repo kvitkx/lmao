@@ -5,6 +5,8 @@ services:
     init: true
     stop_grace_period: 30s
     restart: unless-stopped
+    environment:
+      - LMAO_LOG_FORMAT=${LMAO_LOG_FORMAT:-}
     extra_hosts:
       # A runtime on the host is reached as host.docker.internal (Linux needs this line).
       - "host.docker.internal:host-gateway"

@@ -59,7 +59,7 @@ run_report = scripts/ci/report.sh begin '$(1)'; \
 
 .PHONY: check ci security \
         check-workflows check-parity check-code check-image test-image \
-        check-python check-playwright lint-python lint-shell lint-docker audit audit-npm test-py test-js typecheck-js test-dom \
+        check-python check-playwright lint-python lint-shell lint-docker audit audit-npm test-py test-js typecheck-js test-dom smoke-bench \
         build-dev build-prod smoke-test scan-image \
         scan-published zizmor-sarif
 
@@ -80,7 +80,7 @@ security: # Exactly what the daily Security workflow runs (uses your gh login).
 check-workflows: check-parity # Lint GitHub workflows (parity, actionlint, zizmor).
 	scripts/ci/lint-workflows.sh
 
-check-code: check-python check-playwright lint-shell lint-python audit audit-npm typecheck-js test-py test-js # Check Python and Playwright versions, lint, audit, type-check the front end, run Python and JS tests.
+check-code: check-python check-playwright lint-shell lint-python audit audit-npm typecheck-js test-py test-js smoke-bench # Check Python and Playwright versions, lint, audit, type-check the front end, run Python and JS tests, and run the smoke benchmark.
 
 check-python: # The Dockerfile Python version must satisfy requires-python.
 	scripts/ci/check-python.sh
@@ -99,7 +99,7 @@ test-image: smoke-test test-dom scan-image # Smoke-test, browser-test and scan e
 check-parity: # Workflows run exactly the targets in CI_JOBS, SECURITY_JOBS, RELEASE_JOBS.
 	scripts/ci/check-parity.sh
 
-lint-python audit test-py: build-dev
+lint-python audit test-py smoke-bench: build-dev
 
 lint-python: # Ruff lint and format check.
 	scripts/ci/lint-python.sh
@@ -118,6 +118,9 @@ audit-npm: # Audit the npm lockfile (fails only on findings that have a fix).
 
 test-py: # Tests with coverage (coverage.xml, htmlcov/).
 	scripts/ci/test-py.sh
+
+smoke-bench: # CPU-only smoke benchmark (scoring and exports, informational).
+	scripts/ci/smoke-bench.sh
 
 typecheck-js: # Type-check the front end and its tests (tsc).
 	scripts/ci/typecheck-js.sh

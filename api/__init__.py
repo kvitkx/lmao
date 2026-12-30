@@ -9,6 +9,8 @@ import os
 
 from flask import Flask
 
+from core.logging import configure_logging
+
 from . import (
     estimate,
     evaluation,
@@ -41,6 +43,8 @@ def create_app(services: Services | None = None) -> Flask:
     Returns:
         Flask: The app. The services are in `app.extensions["lmao"]`.
     """
+    # First: Flask adds its own handler if `app.logger` is used before this.
+    configure_logging()
     app = Flask(__name__, root_path=ROOT)
     app.config["HEARTBEAT_SEC"] = HEARTBEAT_SEC
     app.extensions["lmao"] = services or build_services()
