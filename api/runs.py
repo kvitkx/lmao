@@ -5,8 +5,9 @@ from datetime import datetime
 from flask import Blueprint, Response, jsonify, request
 
 from core.checkpoint import RUN_RUNNING, RUN_STOPPED
-from core.export import FORMATS, build_export, preview_export
-from core.records import ExportError, Selection, parse_selection
+from core.errors import ExportError
+from core.export import EXTENSIONS, FORMATS, build_export, preview_export
+from core.records import Selection, parse_selection
 from core.store import Store
 
 from .errors import ApiError
@@ -146,7 +147,9 @@ def export_results(task_id: str):
 
     response = Response(export.content, mimetype=FORMATS[fmt])
     # task_id is a valid run id, so it is safe in a header.
-    response.headers["Content-Disposition"] = f'attachment; filename="{task_id}.{fmt}"'
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="{task_id}.{EXTENSIONS[fmt]}"'
+    )
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
@@ -168,7 +171,7 @@ def preview_results_export(task_id: str):
         raise ApiError(str(e)) from e
     finally:
         store.close()
-    return jsonify({**preview, "filename": f"{task_id}.{fmt}"}), 200
+    return jsonify({**preview, "filename": f"{task_id}.{EXTENSIONS[fmt]}"}), 200
 
 
 @bp.delete("/api/results/<task_id>")

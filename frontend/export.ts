@@ -4,6 +4,15 @@
 export const FORMATS = ["json", "jsonl", "csv", "markdown", "sqlite", "pdf"] as const;
 export type ExportFormat = (typeof FORMATS)[number];
 
+export const EXTENSIONS: Record<ExportFormat, string> = {
+    json: "json",
+    jsonl: "jsonl",
+    csv: "csv",
+    markdown: "md",
+    sqlite: "sqlite",
+    pdf: "pdf",
+};
+
 export type Flag =
     | "judge"
     | "criteria"

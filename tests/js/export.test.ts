@@ -207,6 +207,12 @@ test("summaryLine counts what is in the file and says how big it is", () => {
     );
 });
 
+test("EXTENSIONS uses md for markdown exports", () => {
+    assert.equal(lib.EXTENSIONS.markdown, "md");
+    assert.equal(lib.EXTENSIONS.jsonl, "jsonl");
+    assert.equal(lib.EXTENSIONS.pdf, "pdf");
+});
+
 test("summaryLine leaves out a size that is not known", () => {
     assert.equal(lib.summaryLine(preview({ bytes: null })), "1 question · 2 candidates");
 });

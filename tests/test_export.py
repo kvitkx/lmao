@@ -11,6 +11,7 @@ import sqlite3
 import pytest
 
 from core.edits import without_candidate
+from core.errors import ExportError
 from core.export import (
     PRESETS,
     _csv_cell,
@@ -19,7 +20,7 @@ from core.export import (
     preview_export,
 )
 from core.project import parse_project, resolved_params
-from core.records import ExportError, Selection, parse_selection
+from core.records import Selection, parse_selection
 from core.store import CallRecord, Store
 
 RUN = "run_x_20260101_000000"
@@ -530,8 +531,8 @@ def test_pdf_preview_does_not_render_and_still_checks_ids(store, monkeypatch):
         ("x" * 500, 0),
         (" " + "x" * 300, 0),
         ("Привіт, світе: ґ є ї ё " * 20, 0),
-        ("\tindented", 1),
-        ("\t", 1),
+        ("\tindented", 0),
+        ("\t", 0),
         ("漢字テキスト " * 40, 1),
         ("done 🎉\nplain\n👍", 2),
     ],
@@ -621,6 +622,36 @@ def test_a_judge_text_only_pdf_has_no_verdict(monkeypatch, text):
     assert ("01 summary (judge text)" in manifest) == bool(text)
 
 
+def test_a_pdf_keeps_literal_nb_and_expands_tabs(monkeypatch):
+    from core.pdf import LIGHT, _draw_code_box, _ReportPDF
+
+    pdf = _ReportPDF("t", LIGHT)
+    pdf.add_page()
+    texts = []
+    cell = pdf.cell
+
+    def spy(w=None, h=None, text="", *args, **kwargs):
+        texts.append(text)
+        return cell(w, h, text, *args, **kwargs)
+
+    monkeypatch.setattr(pdf, "cell", spy)
+    _draw_code_box(pdf, "\tvalue = '{nb}'")
+
+    assert "    value = '{nb}'" in texts
+    assert pdf.str_alias_nb_pages != "{nb}"
+
+
+def test_pdf_manifest_omits_empty_sections():
+    from core.pdf import pdf_manifest
+
+    summary = {"type": "summary", "partial": False, "models": [], "recommendation": {}}
+    manifest = pdf_manifest([summary], Selection(), "t")
+    assert "01 summary" in manifest
+    assert "02 models" not in manifest
+    assert "03 speed vs quality" not in manifest
+    assert "05 hardest questions" not in manifest
+
+
 def test_a_pdf_summary_without_a_recommended_model_says_so(monkeypatch):
     record = {
         "type": "summary",
@@ -644,7 +675,7 @@ def test_pdf_export_is_valid_binary_and_preview_is_manifest(store):
     assert preview["check"] is None
     assert "01 summary" in preview["preview"]
     assert "02 models" in preview["preview"]
-    assert "03 speed vs quality" in preview["preview"]
+    assert "03 speed vs quality" not in preview["preview"]
     assert "04 details" in preview["preview"]
     assert "05 hardest questions" in preview["preview"]
     assert "06 run" in preview["preview"]
