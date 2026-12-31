@@ -19,6 +19,7 @@ import pytest
 from api import evaluation
 from api.clients import RunFacts
 from api.validation import sanitize_tag, validate_payload
+from core.export import EXTENSIONS
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
 from core.prompts import GRADE_SCHEMA
@@ -629,7 +630,7 @@ def test_export_sends_an_attachment(client, make_run, fmt, mimetype):
     assert response.status_code == 200
     assert response.mimetype == mimetype
     assert response.headers["Content-Disposition"] == (
-        f'attachment; filename="{task_id}.{fmt}"'
+        f'attachment; filename="{task_id}.{EXTENSIONS[fmt]}"'
     )
     assert response.headers["X-Content-Type-Options"] == "nosniff"
 

@@ -11,6 +11,7 @@ from dataclasses import dataclass, fields, replace
 
 from .checkpoint import RUN_RUNNING, RUN_STOPPED
 from .edits import with_candidates
+from .errors import ExportError
 from .project import (
     Execution,
     Project,
@@ -26,10 +27,6 @@ PARAMETERS = tuple(param_specs())
 TIMINGS = ("tps", "cps", "time_sec", "tokens", "chars")
 _ANSWER_TEXT_FIELDS = ("answer", "truncated", "done_reason", "error")
 _GRADE_FIELDS = ("category", "score", "comment", "judge_provider", "judge_model")
-
-
-class ExportError(ValueError):
-    """Raised when a selection cannot be exported. The text is for the user."""
 
 
 @dataclass(frozen=True)

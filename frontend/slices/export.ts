@@ -7,6 +7,7 @@ import {
     applyPreset,
     type Available,
     candidateRows,
+    EXTENSIONS,
     type ExportFormat,
     type ExportRequest,
     FORMAT_HINTS,
@@ -291,7 +292,7 @@ export function exportSlice() {
                 const response = await post(this.exportUrl, this.exportBody);
                 if (!response.ok) throw await failure(response);
                 const blob = await response.blob();
-                const name = `${this.activeRunId}.${this.exportFormat}`;
+                const name = `${this.activeRunId}.${EXTENSIONS[this.exportFormat]}`;
                 download(blob, name, blob.type);
                 this.announce(`exported ${name}`);
             });

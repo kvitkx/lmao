@@ -43,6 +43,7 @@ _PAGE_W = 210.0
 _MARGIN = 11.0
 _CONTENT_W = _PAGE_W - 2 * _MARGIN
 _MISSING = "–"
+_NB_ALIAS = "{__NB__}"
 
 # A code box starts 2 mm right of the margin. Its text is 2.5 mm inside it.
 _CODE_X = _MARGIN + 2.0
@@ -210,7 +211,7 @@ class _ReportPDF(FPDF):
         self.palette = palette
         self.set_margins(_MARGIN, 14.0, _MARGIN)
         self.set_auto_page_break(auto=True, margin=13.0)
-        self.alias_nb_pages()
+        self.alias_nb_pages(_NB_ALIAS)
         self.add_font("Sans", "", str(_font_path(_FONT_REGULAR)))
         self.add_font("Sans", "B", str(_font_path(_FONT_BOLD)))
         self.add_font("Mono", "", str(_font_path(_FONT_MONO)))
@@ -258,7 +259,7 @@ class _ReportPDF(FPDF):
         self.cell(
             _CONTENT_W * 0.3,
             4.0,
-            f"page {self.page_no()} / {{nb}}",
+            f"page {self.page_no()} / {_NB_ALIAS}",
             align="R",
         )
 
@@ -329,16 +330,24 @@ def _judge_text(summary_record: dict) -> str:
 def _section_titles(selection: Selection, groups: dict[str, list[dict]]) -> list[str]:
     """Human-readable names of the sections that will be rendered into the PDF."""
     sections: list[str] = []
+    models = groups["summary"][0].get("models") or [] if groups["summary"] else []
     if selection.summary and groups["summary"]:
-        sections.extend(["01 summary", "02 models", "03 speed vs quality"])
+        sections.append("01 summary")
+        if models:
+            sections.append("02 models")
+        if any(
+            m.get("mean") is not None and m.get("median_cps") is not None
+            for m in models
+        ):
+            sections.append("03 speed vs quality")
     elif groups["summary"] and _judge_text(groups["summary"][0]):
         sections.append("01 summary (judge text)")
     slots = merge_slots(groups)
-    has_models = bool(groups["summary"] and groups["summary"][0].get("models"))
+    has_models = bool(models)
     has_slots = bool(slots)
     if has_models or has_slots:
         sections.append("04 details")
-    if selection.grades and has_slots:
+    if selection.grades and any(s.get("score") is not None for s in slots.values()):
         sections.append("05 hardest questions")
     if groups["run"]:
         sections.append("06 run")
@@ -1349,7 +1358,7 @@ def _draw_code_box(pdf: _ReportPDF, text: str) -> None:
     pdf._fill(p.surface)
     known = _mono_chars()
     columns = int((_CODE_W - 2 * _CODE_PAD) / pdf.get_string_width(" "))
-    for line in _safe_text(text).split("\n"):
+    for line in _safe_text(text).expandtabs(4).split("\n"):
         if not known.issuperset(line):
             pdf.ensure_space(4.2)
             pdf.set_x(_CODE_X)
