@@ -153,8 +153,8 @@ def export_results(task_id: str):
 
 @bp.post("/api/results/<task_id>/export/preview")
 def preview_results_export(task_id: str):
-    """Describes an export: its first lines, size, counts and whether a jsonl
-    file can be run. Takes the body of the POST export.
+    """Describes an export: its first lines, size (none for pdf), counts and
+    whether a jsonl file can be run. Takes the body of the POST export.
 
     Returns:
         Response: `core.export.preview_export` plus `filename`; errors as for

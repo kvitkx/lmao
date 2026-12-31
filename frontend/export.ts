@@ -85,7 +85,7 @@ interface Check {
 export interface Preview {
     format: ExportFormat;
     filename: string;
-    bytes: number;
+    bytes: number | null; // null for pdf: the preview does not render it
     preview: string | null; // the first lines; null for sqlite
     truncated: boolean;
     tables: Record<string, number> | null; // sqlite only
@@ -330,7 +330,7 @@ export function summaryLine(preview: Preview): string {
     const { questions = 0, candidates = 0, answers = 0 } = preview.counts;
     const parts = [plural(questions, "question"), plural(candidates, "candidate")];
     if (answers > 0) parts.push(plural(answers, "answer"));
-    parts.push(fmtBytes(preview.bytes));
+    if (preview.bytes !== null) parts.push(fmtBytes(preview.bytes));
     return parts.join(" · ");
 }
 

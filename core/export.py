@@ -504,43 +504,61 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
     }
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    """A validated selection and the records it keeps, before any rendering."""
+
+    records: list[dict]  # empty for SQLite
+    title: str
+    candidate_ids: set
+    question_ids: set
+
+
+def _prepare(store: Store, snapshot: dict, fmt: str, selection: Selection) -> _Prepared:
+    """Checks the format and the selection, then builds the records.
+
+    Raises:
+        ExportError: For an unknown format, id or parameter.
+    """
+    if fmt not in FORMATS:
+        raise ExportError(f"Unknown format. Use {', '.join(FORMATS)}.")
+    project = store.project
+    candidate_ids, question_ids = check_selection(project, selection)
+    title = store.status()["title"] or project.title
+    records = []
+    if fmt != "sqlite":
+        records = build_records(
+            project, snapshot, selection, title, candidate_ids, question_ids
+        )
+    return _Prepared(records, title or snapshot["task_id"], candidate_ids, question_ids)
+
+
 def _render(
     store: Store,
     snapshot: dict,
     fmt: str,
     selection: Selection,
+    prepared: _Prepared,
     *,
     theme: str = "light",
-) -> Export:
-    if fmt not in FORMATS:
-        raise ExportError(f"Unknown format. Use {', '.join(FORMATS)}.")
-    project = store.project
-    candidate_ids, question_ids = check_selection(project, selection)
+) -> bytes:
     if fmt == "sqlite":
-        return Export(store.dump(), [])
-
-    title = store.status()["title"] or project.title
-    records = build_records(
-        project, snapshot, selection, title, candidate_ids, question_ids
-    )
-
-    report_title = title or snapshot["task_id"]
+        return store.dump()
+    records = prepared.records
     if fmt == "pdf":
         from .pdf import render_pdf
 
-        return Export(
-            render_pdf(records, selection, report_title, theme=theme), records
-        )
+        return render_pdf(records, selection, prepared.title, theme=theme)
     if fmt == "json":
         text = json.dumps(build_report(store, snapshot=snapshot), ensure_ascii=False)
-        return Export((text + "\n").encode("utf-8"), records)
+        return (text + "\n").encode("utf-8")
     if fmt == "jsonl":
         text = _to_jsonl(records)
     elif fmt == "csv":
         text = _to_csv(records, selection)
     else:
-        text = _to_markdown(records, selection, report_title)
-    return Export(text.encode("utf-8"), records)
+        text = _to_markdown(records, selection, prepared.title)
+    return text.encode("utf-8")
 
 
 def build_export(
@@ -551,7 +569,10 @@ def build_export(
     Raises:
         ExportError: For an unknown format, id or parameter.
     """
-    return _render(store, store.snapshot(), fmt, selection, theme=theme)
+    snapshot = store.snapshot()
+    prepared = _prepare(store, snapshot, fmt, selection)
+    content = _render(store, snapshot, fmt, selection, prepared, theme=theme)
+    return Export(content, prepared.records)
 
 
 # --- the preview ------------------------------------------------------------
@@ -678,17 +699,22 @@ def _notes(
 def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
     """Describes an export without sending it.
 
+    A PDF is not rendered: its preview is a manifest of the sections.
+
     Returns:
-        dict: format, bytes (exact size), preview (the first lines, None for
-            sqlite), truncated, tables (row counts, sqlite only), counts,
-            check (runnable, importable and reason; jsonl only), omitted, notes,
-            available and presets.
+        dict: format, bytes (exact size, None for pdf), preview (the first
+            lines, None for sqlite), truncated, tables (row counts, sqlite only),
+            counts, check (runnable, importable and reason; jsonl only), omitted,
+            notes, available and presets.
 
     Raises:
         ExportError: As `build_export`.
     """
     snapshot = store.snapshot()
-    export = _render(store, snapshot, fmt, selection)
+    prepared = _prepare(store, snapshot, fmt, selection)
+    content = (
+        None if fmt == "pdf" else _render(store, snapshot, fmt, selection, prepared)
+    )
     project = store.project
     available = _available(project, snapshot, store.removed_candidates())
 
@@ -701,35 +727,33 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
     elif fmt == "pdf":
         from .pdf import pdf_manifest
 
-        report_title = store.status()["title"] or project.title or snapshot["task_id"]
-        head = pdf_manifest(export.records, selection, report_title)
+        head = pdf_manifest(prepared.records, selection, prepared.title)
         truncated = False
         tables = None
-        groups = group_records(export.records)
+        groups = group_records(prepared.records)
         counts = {
             f"{kind}s": len(groups[kind])
             for kind in ("question", "candidate", "answer", "grade")
         }
     else:
-        head, truncated = _head(export.content.decode("utf-8"))
+        head, truncated = _head(content.decode("utf-8"))
         tables = None
-        groups = group_records(export.records)
+        groups = group_records(prepared.records)
         counts = {
             f"{kind}s": len(groups[kind])
             for kind in ("question", "candidate", "answer", "grade")
         }
 
-    candidate_ids, question_ids = check_selection(project, selection)
     return {
         "format": fmt,
-        "bytes": len(export.content),
+        "bytes": None if content is None else len(content),
         "preview": head,
         "truncated": truncated,
         "tables": tables,
         "counts": counts,
-        "check": _check_runnable(export.content) if fmt == "jsonl" else None,
+        "check": _check_runnable(content) if fmt == "jsonl" else None,
         "omitted": [] if fmt == "sqlite" else _omitted(available, project, selection),
-        "notes": _notes(fmt, selection, candidate_ids, question_ids),
+        "notes": _notes(fmt, selection, prepared.candidate_ids, prepared.question_ids),
         "available": available,
         "presets": PRESETS,
     }

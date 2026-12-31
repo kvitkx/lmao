@@ -207,6 +207,10 @@ test("summaryLine counts what is in the file and says how big it is", () => {
     );
 });
 
+test("summaryLine leaves out a size that is not known", () => {
+    assert.equal(lib.summaryLine(preview({ bytes: null })), "1 question · 2 candidates");
+});
+
 test("verdictOf: runnable and complete, runnable with parts left out, too large, not runnable, none", () => {
     assert.deepEqual(lib.verdictOf(preview()), {
         text: "runnable",

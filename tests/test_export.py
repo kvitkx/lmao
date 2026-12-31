@@ -503,6 +503,22 @@ def test_the_json_report_says_when_the_run_started(store):
 # --- PDF --------------------------------------------------------------------
 
 
+def test_pdf_preview_does_not_render_and_still_checks_ids(store, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("the preview rendered the PDF")
+
+    monkeypatch.setattr("core.pdf.render_pdf", fail)
+
+    assert preview_export(store, "pdf", Selection())["bytes"] is None
+    for selection in (
+        Selection(candidates=("c9",)),
+        Selection(questions=("q9",)),
+        Selection(parameters=("top_z",)),
+    ):
+        with pytest.raises(ExportError):
+            preview_export(store, "pdf", selection)
+
+
 def test_pdf_export_is_valid_binary_and_preview_is_manifest(store):
     export = build_export(store, "pdf", Selection())
     preview = preview_export(store, "pdf", Selection())
