@@ -24,6 +24,7 @@ from core.logging import configure_logging  # noqa: E402
 from core.project import Provider  # noqa: E402
 from core.records import Selection  # noqa: E402
 from core.scoring import recommend, summarize_questions  # noqa: E402
+from core.snapshot import build_snapshot  # noqa: E402
 from core.store import CallRecord, Store, run_path  # noqa: E402
 
 MODELS = 5
@@ -104,7 +105,7 @@ def run_benchmark() -> str:
     with tempfile.TemporaryDirectory() as directory:
         store = _build_run(directory)
         try:
-            snapshot = store.snapshot()
+            snapshot = build_snapshot(store)
             footprints = store.footprints()
 
             def score() -> None:

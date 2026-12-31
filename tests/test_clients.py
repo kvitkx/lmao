@@ -14,9 +14,9 @@ from api.clients import (
     leaves_machine,
     record_of,
     resolve_clients,
-    run_mode,
 )
 from api.errors import ApiError
+from core.evaluator import run_mode
 from core.form import build_project
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient

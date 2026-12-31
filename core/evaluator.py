@@ -23,7 +23,7 @@ and every answer is graded as soon as it is ready.
 
 import os
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from .candidate import answer_candidate
@@ -35,8 +35,11 @@ from .judging import (
     make_references,
     summarize,
 )
+from .kinds import EXCLUSIVE, placement
+from .locality import locate
 from .project import Project
 from .provider import ProviderResolver, UnloadFailed, loaded
+from .registry import ProviderRecord
 from .run import PHASE_GRADING, Run, RunCancelled
 from .scoring import STATUS_GENERATION_ERROR
 from .store import Store, run_path
@@ -44,6 +47,32 @@ from .version import lmao_version
 
 MODE_LOCAL = "local"
 MODE_CLOUD = "cloud"
+
+
+def run_mode(
+    judge: ProviderRecord, model: str, candidates: Iterable[ProviderRecord]
+) -> str:
+    """`local` when the judge shares the hardware of any candidate, else `cloud`.
+
+    A judge on hardware of its own (an API, a cloud model, another machine)
+    grades while the candidates still answer. One that shares their hardware
+    waits its turn, one model in memory at a time. A snapshot for the report,
+    and what picks the runner of the run.
+    """
+    judged = placement(
+        judge.kind, locate(judge.base_url, judge.url_source), model, judge.lane
+    )
+    if judged.lane != EXCLUSIVE:
+        return MODE_CLOUD
+    for record in candidates:
+        answering = placement(
+            record.kind,
+            locate(record.base_url, record.url_source),
+            lane=record.lane,
+        )
+        if judged.group == answering.group:
+            return MODE_LOCAL
+    return MODE_CLOUD
 
 
 class EvaluationPipeline:

@@ -44,6 +44,7 @@ from .records import (
     summary_record,
 )
 from .scoring import memory_parts
+from .snapshot import build_snapshot
 from .store import Store
 
 # format -> MIME type
@@ -423,7 +424,7 @@ def build_report(
     Raises:
         ExportError: For an unknown id or parameter.
     """
-    snap = snapshot if snapshot is not None else store.snapshot()
+    snap = snapshot if snapshot is not None else build_snapshot(store)
     status_row = store.status()
     raw_status = snap["status"]
     run_status = RUN_STOPPED if raw_status == RUN_RUNNING else raw_status
@@ -593,7 +594,7 @@ def build_export(
     Raises:
         ExportError: For an unknown format, id or parameter.
     """
-    snapshot = store.snapshot()
+    snapshot = build_snapshot(store)
     prepared = _prepare(store, snapshot, fmt, selection)
     content = _render(store, snapshot, fmt, selection, prepared, theme=theme)
     return Export(content, prepared.records)
@@ -734,7 +735,7 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
     Raises:
         ExportError: As `build_export`.
     """
-    snapshot = store.snapshot()
+    snapshot = build_snapshot(store)
     prepared = _prepare(store, snapshot, fmt, selection)
     content = (
         None if fmt == "pdf" else _render(store, snapshot, fmt, selection, prepared)

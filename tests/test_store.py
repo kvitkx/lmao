@@ -10,6 +10,7 @@ import pytest
 
 from core.project import parse_project, to_text
 from core.scoring import thresholds
+from core.snapshot import build_snapshot
 from core.store import (
     KIND_ANSWER,
     KIND_GRADE,
@@ -279,7 +280,7 @@ def test_a_new_answer_replaces_the_old_one_and_its_grade(store):
     steps = store.finished_steps()
     assert "answer:a:q1" in steps
     assert "grading:a:q1" not in steps
-    entry = store.snapshot()["questions_results"][0]["results"][0]
+    entry = build_snapshot(store)["questions_results"][0]["results"][0]
     assert (entry["answer_id"], entry["answer"], entry["score"]) == (
         second,
         "four",
@@ -331,7 +332,7 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
     )
     store.set_runtime("local", "ollama", "0.21.0")
 
-    data = store.snapshot()
+    data = build_snapshot(store)
 
     assert data["schema_version"] == 8
     assert data["task_id"] == RUN_ID
@@ -418,7 +419,7 @@ def test_without_a_stored_analysis_the_summary_is_computed_from_the_grades(store
     store.add_reference("q1", "Four.", "provided")
     _grade(store, _answer(store, "q1", "c1", "a"))
 
-    summary = store.snapshot()["summary"]
+    summary = build_snapshot(store)["summary"]
 
     assert [m["model"] for m in summary["models"]] == ["a", "b"]
     assert summary["models"][0]["mean"] == 90
@@ -438,7 +439,7 @@ def test_a_stored_analysis_is_what_the_snapshot_shows(store):
     }
     store.add_analysis(final)
 
-    assert store.snapshot()["summary"] == final
+    assert build_snapshot(store)["summary"] == final
 
 
 def test_the_project_scoring_decides_what_passes(tmp_path):
@@ -447,10 +448,10 @@ def test_the_project_scoring_decides_what_passes(tmp_path):
     store.add_reference("q1", "Four.", "provided")
     _grade(store, _answer(store, "q1", "c1", "a"), score=90)
 
-    stats = store.snapshot()["summary"]["models"][0]
+    stats = build_snapshot(store)["summary"]["models"][0]
 
     assert (stats["pass_rate"], stats["fails"]) == (0.0, 1)
-    assert store.snapshot()["thresholds"]["pass_min_score"] == 95
+    assert build_snapshot(store)["thresholds"]["pass_min_score"] == 95
     store.close()
 
 
@@ -460,7 +461,7 @@ def test_what_is_known_about_a_model_is_kept_and_reaches_the_summary(store):
         "local", "a", memory_bytes=3_000_000_000, vram_bytes=2_000_000_000
     )
 
-    stats = store.snapshot()["summary"]["models"][0]
+    stats = build_snapshot(store)["summary"]["models"][0]
 
     assert (stats["size_bytes"], stats["memory_bytes"], stats["vram_bytes"]) == (
         2_000_000_000,
@@ -497,7 +498,7 @@ def test_the_judge_is_a_candidate_only_when_it_is_a_local_model(
     )
     store = _create(tmp_path / "run", project)
 
-    assert store.snapshot()["judge_is_candidate"] is expected
+    assert build_snapshot(store)["judge_is_candidate"] is expected
     store.close()
 
 
@@ -571,7 +572,7 @@ def test_a_run_of_thousands_of_answers_assembles(tmp_path):
         for index, model in enumerate(models, 1):
             _grade(store, _answer(store, f"q{question}", f"c{index}", model))
 
-    data = store.snapshot()
+    data = build_snapshot(store)
 
     assert sum(len(q["results"]) for q in data["questions_results"]) == 2400
     assert data["progress"] == {"done": 4800, "total": total_steps(project)}
@@ -674,7 +675,7 @@ def test_scoring_rows_match_summarize_questions(tmp_path):
         error="bad json",
     )
 
-    snap = store.snapshot()
+    snap = build_snapshot(store)
     labels = snap["candidates"]
     footprints = store.footprints()
     limits = store.project.scoring.as_dict()
@@ -722,28 +723,28 @@ def test_paged_pending_grades_sees_every_row_once_while_writing(tmp_path, monkey
 def test_a_provider_records_where_it_is_and_whether_it_can_unload(tmp_path):
     store = _create(tmp_path / "run", exposures={"local": "host"})
 
-    [provider] = store.snapshot()["run"]["providers"]
+    [provider] = build_snapshot(store)["run"]["providers"]
 
     assert (provider["exposure"], provider["can_unload"]) == ("host", True)
     store.close()
 
 
 def test_the_warnings_of_the_servers_are_kept_and_replaced(store):
-    assert store.snapshot()["run"]["warnings"] == []
+    assert build_snapshot(store)["run"]["warnings"] == []
 
     store.set_warnings(["local: a", "local: b"])
-    assert store.snapshot()["run"]["warnings"] == ["local: a", "local: b"]
+    assert build_snapshot(store)["run"]["warnings"] == ["local: a", "local: b"]
 
     store.set_warnings([])
-    assert store.snapshot()["run"]["warnings"] == []
+    assert build_snapshot(store)["run"]["warnings"] == []
 
 
 def test_a_failed_run_says_why_and_a_resumed_one_forgets_it(store):
     store.set_status("error", error="boom", error_kind="unload_failed")
-    assert store.snapshot()["error_kind"] == "unload_failed"
+    assert build_snapshot(store)["error_kind"] == "unload_failed"
 
     store.set_status("running")
-    assert store.snapshot()["error_kind"] is None
+    assert build_snapshot(store)["error_kind"] is None
     with pytest.raises(sqlite3.IntegrityError):
         store.set_status("error", error="x", error_kind="nope")
 
@@ -754,7 +755,7 @@ def test_what_the_server_tells_about_a_model_is_kept_in_the_run(store):
     )
     store.upsert_model("local", "a", n_ctx=None)  # None keeps what is known
 
-    [model] = store.snapshot()["run"]["models"]
+    [model] = build_snapshot(store)["run"]["models"]
 
     assert model == {
         "provider": "local",

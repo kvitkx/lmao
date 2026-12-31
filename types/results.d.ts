@@ -1,5 +1,5 @@
 // Shape of /api/results/<id> (schema_version 8): the snapshot of a run store.
-// Written by core/store.py (Store.snapshot), read by frontend/report.ts.
+// Written by core/snapshot.py (build_snapshot), read by frontend/report.ts.
 // Keep it in step with FORMAT_VERSION in core/store.py.
 
 export type Category =

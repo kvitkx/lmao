@@ -10,6 +10,7 @@ from core.edits import with_candidates, with_judge, without_candidate
 from core.form import build_project
 from core.ollama_client import OllamaClient
 from core.project import ProjectError, Provider
+from core.snapshot import build_snapshot
 from core.store import Store, StoreError
 
 RUN = "run_x_20260101_000000"
@@ -195,11 +196,11 @@ def test_the_summary_is_current_only_while_nothing_is_newer(made):
     _grade(store, ids[("c1", "q1")], score=91)
 
     assert not store.has_analysis()
-    assert store.snapshot()["summary"]["text"] == ""
+    assert build_snapshot(store)["summary"]["text"] == ""
     store.add_analysis(
         {"models": [], "recommendation": {}, "text": "again"},
     )
-    assert store.snapshot()["summary"]["text"] == "again"
+    assert build_snapshot(store)["summary"]["text"] == "again"
 
 
 # --- candidates -------------------------------------------------------------
@@ -233,7 +234,7 @@ def test_a_removed_candidate_keeps_its_rows_and_loses_its_results(made):
 
     store.change_candidates(without_candidate(store.project, "c1"), reason="removed")
 
-    data = store.snapshot()
+    data = build_snapshot(store)
     assert data["candidates"] == ["b"]
     assert [m["model"] for m in data["summary"]["models"]] == ["b"]
     assert all(len(q["results"]) == 1 for q in data["questions_results"])
@@ -279,7 +280,7 @@ def test_regrading_all_keeps_the_answers_and_the_provided_references(made):
     assert list(store.pending_answers("c1")) == []
     assert store.status()["status"] == "stopped"
     _grade(store, ids[("c1", "q1")])
-    data = store.snapshot()
+    data = build_snapshot(store)
     assert data["judge_model"] == "j2"
     assert data["questions_results"][0]["results"][0]["judge_model"] == "j2"
     assert data["mixed_judges"] is False
@@ -297,7 +298,7 @@ def test_grading_what_remains_keeps_the_grades_that_were_made(made):
     assert pending == sorted([ids[("c2", "q1")], ids[("c1", "q2")], ids[("c2", "q2")]])
     assert [q.id for q in store.pending_references()] == ["q2"]
     _grade(store, ids[("c2", "q1")])
-    data = store.snapshot()
+    data = build_snapshot(store)
     judges = {e["judge_model"] for q in data["questions_results"] for e in q["results"]}
     assert judges == {"j", "j2", None}
     assert data["mixed_judges"] is True
@@ -441,6 +442,6 @@ def test_the_snapshot_names_the_candidates_by_id_too(made):
     store = made()
     _finish(store)
 
-    assert store.snapshot()["candidate_ids"] == ["c1", "c2"]
+    assert build_snapshot(store)["candidate_ids"] == ["c1", "c2"]
     store.change_candidates(without_candidate(store.project, "c1"), reason="removed")
-    assert store.snapshot()["candidate_ids"] == ["c2"]
+    assert build_snapshot(store)["candidate_ids"] == ["c2"]

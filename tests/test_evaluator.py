@@ -32,6 +32,7 @@ from core.prompts import (
 from core.provider import Provider, ProviderResolver, UnloadFailed
 from core.scoring import thresholds
 from core.settings import SCOPE_JUDGE, default_of
+from core.snapshot import build_snapshot
 from core.store import Store, run_path
 from core.version import lmao_version
 
@@ -316,7 +317,7 @@ def saved(pipeline, task_id=TASK_ID):
     """The snapshot of a saved run, as the results API shows it."""
     store = Store.open(run_path(pipeline.history_dir, task_id), readonly=True)
     try:
-        return store.snapshot()
+        return build_snapshot(store)
     finally:
         store.close()
 
@@ -1416,11 +1417,11 @@ def test_each_phase_uses_its_own_provider_and_unloads_from_it():
 
 
 @pytest.mark.parametrize("judge_provider", ["local", "remote"])
-def test_a_full_run_never_calls_store_snapshot(monkeypatch, judge_provider):
+def test_a_full_run_never_reads_all_results(monkeypatch, judge_provider):
     def forbid(_self):
-        raise AssertionError("Store.snapshot() must not be called during a run")
+        raise AssertionError("Store.read_results() must not be called during a run")
 
-    monkeypatch.setattr(Store, "snapshot", forbid)
+    monkeypatch.setattr(Store, "read_results", forbid)
     pipeline = Pipeline(FakeOllama())
     events = run_with(pipeline, make_payload(judge_provider=judge_provider))
 

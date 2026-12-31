@@ -5,11 +5,10 @@ asks it for every client before its worker starts, so a destination nobody
 confirmed is a 409 at the request and never a failed run.
 """
 
-from collections.abc import Iterable
 from typing import NamedTuple
 
 from core.errors import ValidationError
-from core.evaluator import MODE_CLOUD, MODE_LOCAL
+from core.evaluator import run_mode
 from core.kinds import EXCLUSIVE, PROVIDER_KINDS, is_cloud_model, placement
 from core.locality import NETWORK, locate
 from core.project import Project
@@ -54,7 +53,7 @@ class RunFacts(NamedTuple):
     """What the registry knows about a run when it starts.
 
     Attributes:
-        mode (str): `local` or `cloud`, see `run_mode`.
+        mode (str): `local` or `cloud`, see `core.evaluator.run_mode`.
         exposures (dict): Where each provider is reachable, by provider id.
         notes (list): What the run cannot do on its own, saved as warnings.
     """
@@ -62,32 +61,6 @@ class RunFacts(NamedTuple):
     mode: str
     exposures: dict[str, str]
     notes: list[str]
-
-
-def run_mode(
-    judge: ProviderRecord, model: str, candidates: Iterable[ProviderRecord]
-) -> str:
-    """`local` when the judge shares the hardware of any candidate, else `cloud`.
-
-    A judge on hardware of its own (an API, a cloud model, another machine)
-    grades while the candidates still answer. One that shares their hardware
-    waits its turn, one model in memory at a time. A snapshot for the report,
-    and what picks the runner of the run.
-    """
-    judged = placement(
-        judge.kind, locate(judge.base_url, judge.url_source), model, judge.lane
-    )
-    if judged.lane != EXCLUSIVE:
-        return MODE_CLOUD
-    for record in candidates:
-        answering = placement(
-            record.kind,
-            locate(record.base_url, record.url_source),
-            lane=record.lane,
-        )
-        if judged.group == answering.group:
-            return MODE_LOCAL
-    return MODE_CLOUD
 
 
 def _unload_notes(records: dict[str, ProviderRecord], project: Project) -> list[str]:

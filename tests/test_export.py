@@ -21,6 +21,7 @@ from core.export import (
 )
 from core.project import parse_project, resolved_params
 from core.records import Selection, parse_selection
+from core.snapshot import build_snapshot
 from core.store import CallRecord, Store
 
 RUN = "run_x_20260101_000000"
@@ -312,7 +313,7 @@ def test_sqlite_is_the_whole_run_as_one_file(store, tmp_path):
 
     copy = Store.open(str(path), readonly=True)
     try:
-        assert copy.snapshot() == store.snapshot()
+        assert build_snapshot(copy) == build_snapshot(store)
     finally:
         copy.close()
     database = sqlite3.connect(path)

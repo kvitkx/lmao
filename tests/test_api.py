@@ -24,6 +24,7 @@ from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
 from core.prompts import GRADE_SCHEMA
 from core.provider import ProviderResolver
+from core.snapshot import build_snapshot
 from core.store import KIND_ANSWER, CallRecord
 
 FACTS = RunFacts("local", {"local": "loopback"}, [])
@@ -553,7 +554,7 @@ def test_results_returns_the_run_with_its_metrics(client, make_run):
 
     assert response.status_code == 200
     body = response.get_json()
-    assert body == json.loads(json.dumps(store.snapshot()))
+    assert body == json.loads(json.dumps(build_snapshot(store)))
     assert "finished_steps" not in body
     assert body["candidates"] == ["m1"]
     assert body["metrics"]["m1"]["tokens_generated"] == 0

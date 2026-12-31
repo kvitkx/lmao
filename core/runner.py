@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from .errors import ExportError, RunError, ValidationError
-from .evaluator import MODE_CLOUD, MODE_LOCAL, EvaluationPipeline
+from .evaluator import MODE_LOCAL, EvaluationPipeline, run_mode
 from .events import make_event, new_run_id
 from .export import (
     EXTENSIONS,
@@ -14,7 +14,7 @@ from .export import (
     atomic_write_bytes,
     build_export,
 )
-from .kinds import EXCLUSIVE, PROVIDER_KINDS, is_cloud_model, placement
+from .kinds import PROVIDER_KINDS, is_cloud_model
 from .locality import NETWORK, locate
 from .lock import RunnerLock, lock_path
 from .project import Project, ProjectError, parse_project
@@ -110,19 +110,7 @@ def _run_mode_for_project(registry: Registry, project: Project) -> tuple[str, di
     cand_recs = [records.get(c.provider) for c in project.candidates]
     if judge_rec is None or None in cand_recs:
         return MODE_LOCAL, exposures
-    j_place = placement(
-        judge_rec.kind,
-        locate(judge_rec.base_url, judge_rec.url_source),
-        project.judge.model,
-        judge_rec.lane,
-    )
-    # One candidate on the judge's hardware is enough: they must take turns.
-    shared = j_place.lane == EXCLUSIVE and any(
-        placement(rec.kind, locate(rec.base_url, rec.url_source), lane=rec.lane).group
-        == j_place.group
-        for rec in cand_recs
-    )
-    return (MODE_LOCAL if shared else MODE_CLOUD), exposures
+    return run_mode(judge_rec, project.judge.model, cand_recs), exposures
 
 
 def _validate_project(

@@ -7,6 +7,7 @@ is. A run is one self-contained file, `<id>.sqlite`, read through its `Store`.
 import os
 import re
 
+from core.snapshot import build_snapshot
 from core.store import DB_SUFFIX, Store, StoreError, run_path
 
 from .errors import ApiError
@@ -106,12 +107,12 @@ class RunStore:
             store.close()
 
     def read(self, task_id) -> dict | None:
-        """The snapshot of a run (see `Store.snapshot`), or None."""
+        """The snapshot of a run (see `build_snapshot`), or None."""
         store = self.open(task_id)
         if store is None:
             return None
         try:
-            return store.snapshot()
+            return build_snapshot(store)
         finally:
             store.close()
 
