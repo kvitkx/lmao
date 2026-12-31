@@ -519,6 +519,49 @@ def test_pdf_preview_does_not_render_and_still_checks_ids(store, monkeypatch):
             preview_export(store, "pdf", selection)
 
 
+def _pdf_texts(monkeypatch, record, selection):
+    """The texts of the cells of a PDF that holds one summary record."""
+    from core.pdf import _ReportPDF, render_pdf
+
+    texts = []
+    cell = _ReportPDF.cell
+
+    def spy(self, w=None, h=None, text="", *args, **kwargs):
+        texts.append(text)
+        return cell(self, w, h, text, *args, **kwargs)
+
+    monkeypatch.setattr(_ReportPDF, "cell", spy)
+    render_pdf([record], selection, "t")
+    return texts
+
+
+@pytest.mark.parametrize("text", ["The judge says so.", ""])
+def test_a_judge_text_only_pdf_has_no_verdict(monkeypatch, text):
+    from core.pdf import pdf_manifest
+
+    record = {"type": "summary", "partial": False, "text": text}
+    selection = Selection(summary=False)
+
+    texts = _pdf_texts(monkeypatch, record, selection)
+    manifest = pdf_manifest([record], selection, "t")
+
+    assert "no recommendation" not in texts
+    assert "mean score" not in texts
+    assert ("01 summary" in texts) == bool(text)
+    assert ("01 summary (judge text)" in manifest) == bool(text)
+
+
+def test_a_pdf_summary_without_a_recommended_model_says_so(monkeypatch):
+    record = {
+        "type": "summary",
+        "partial": False,
+        "models": [],
+        "recommendation": {"model": None},
+    }
+
+    assert "no recommendation" in _pdf_texts(monkeypatch, record, Selection())
+
+
 def test_pdf_export_is_valid_binary_and_preview_is_manifest(store):
     export = build_export(store, "pdf", Selection())
     preview = preview_export(store, "pdf", Selection())

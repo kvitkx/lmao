@@ -313,12 +313,16 @@ class _ReportPDF(FPDF):
         self.cell(size, size, text, align="C")
 
 
+def _judge_text(summary_record: dict) -> str:
+    return (summary_record.get("text") or "").strip()
+
+
 def _section_titles(selection: Selection, groups: dict[str, list[dict]]) -> list[str]:
     """Human-readable names of the sections that will be rendered into the PDF."""
     sections: list[str] = []
     if selection.summary and groups["summary"]:
         sections.extend(["01 summary", "02 models", "03 speed vs quality"])
-    elif selection.judge_summary and groups["summary"]:
+    elif groups["summary"] and _judge_text(groups["summary"][0]):
         sections.append("01 summary (judge text)")
     slots = merge_slots(groups)
     has_models = bool(groups["summary"] and groups["summary"][0].get("models"))
@@ -355,7 +359,8 @@ def pdf_manifest(
         lines.extend(f"  - {name}" for name in sections)
     else:
         lines.append("  - (empty selection: title header only)")
-    if groups["summary"] and groups["summary"][0].get("partial"):
+    summary = groups["summary"][0] if groups["summary"] else {}
+    if summary.get("partial") and "recommendation" in summary:
         lines.append("")
         lines.append("note: summary stats computed over the selected subset only.")
     return "\n".join(lines)
@@ -381,6 +386,13 @@ def _draw_summary(
     ranked: list[dict],
 ) -> None:
     p = pdf.palette
+    judge_text = _judge_text(summary_record)
+    # Without stats there is no verdict to show, only the text of the judge.
+    if "recommendation" not in summary_record:
+        if judge_text:
+            pdf.section_head("01 summary")
+            _draw_judge_text(pdf, judge_text)
+        return
     pdf.section_head(
         "01 summary",
         "subset only" if summary_record.get("partial") else "",
@@ -485,21 +497,25 @@ def _draw_summary(
 
     pdf.set_y(top_y + cell_h * 2 + 4.0)
 
-    judge_text = (summary_record.get("text") or "").strip()
     if judge_text:
-        pdf.ensure_space(14.0)
-        pdf.set_font("Sans", "", 7.2)
-        pdf._ink(p.muted)
-        pdf.cell(_CONTENT_W, 4.0, "judge summary", new_x="LMARGIN", new_y="NEXT")
-        y0 = pdf.get_y()
-        pdf._draw(p.line)
-        pdf.set_line_width(0.35)
-        pdf.set_x(_MARGIN + 3.0)
-        pdf.set_font("Sans", "", 8.0)
-        pdf._ink(p.fg)
-        pdf.multi_cell(_CONTENT_W - 4.0, 3.9, _safe_text(judge_text))
-        pdf.line(_MARGIN + 1.0, y0, _MARGIN + 1.0, pdf.get_y())
-        pdf.ln(3.5)
+        _draw_judge_text(pdf, judge_text)
+
+
+def _draw_judge_text(pdf: _ReportPDF, judge_text: str) -> None:
+    p = pdf.palette
+    pdf.ensure_space(14.0)
+    pdf.set_font("Sans", "", 7.2)
+    pdf._ink(p.muted)
+    pdf.cell(_CONTENT_W, 4.0, "judge summary", new_x="LMARGIN", new_y="NEXT")
+    y0 = pdf.get_y()
+    pdf._draw(p.line)
+    pdf.set_line_width(0.35)
+    pdf.set_x(_MARGIN + 3.0)
+    pdf.set_font("Sans", "", 8.0)
+    pdf._ink(p.fg)
+    pdf.multi_cell(_CONTENT_W - 4.0, 3.9, _safe_text(judge_text))
+    pdf.line(_MARGIN + 1.0, y0, _MARGIN + 1.0, pdf.get_y())
+    pdf.ln(3.5)
 
 
 def _draw_models_table(
