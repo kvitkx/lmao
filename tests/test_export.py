@@ -5,6 +5,7 @@ Unit tests for the export of a saved run.
 import csv
 import io
 import json
+import re
 import sqlite3
 
 import pytest
@@ -517,6 +518,75 @@ def test_pdf_preview_does_not_render_and_still_checks_ids(store, monkeypatch):
     ):
         with pytest.raises(ExportError):
             preview_export(store, "pdf", selection)
+
+
+@pytest.mark.parametrize(
+    ("text", "fallbacks"),
+    [
+        ("", 0),
+        ("a\n\nb", 0),
+        ("a\n\n", 0),
+        ("wrapped words " * 40, 0),
+        ("x" * 500, 0),
+        (" " + "x" * 300, 0),
+        ("Привіт, світе: ґ є ї ё " * 20, 0),
+        ("\tindented", 1),
+        ("\t", 1),
+        ("漢字テキスト " * 40, 1),
+        ("done 🎉\nplain\n👍", 2),
+    ],
+)
+def test_a_code_box_fills_every_line_it_takes(monkeypatch, text, fallbacks):
+    from core.pdf import LIGHT, _draw_code_box, _ReportPDF
+
+    pdf = _ReportPDF("t", LIGHT)
+    pdf.add_page()
+    calls = []
+    multi_cell = pdf.multi_cell
+
+    def spy(*args, **kwargs):
+        calls.append(args)
+        return multi_cell(*args, **kwargs)
+
+    monkeypatch.setattr(pdf, "multi_cell", spy)
+    top, start = pdf.get_y(), len(pdf.pages[1].contents)
+
+    _draw_code_box(pdf, text)
+
+    drawn = bytes(pdf.pages[1].contents[start:])
+    heights = [float(h) for h in re.findall(rb"([\d.]+) re f", drawn)]
+    assert heights
+    assert sum(heights) == pytest.approx((pdf.get_y() - top) * pdf.k, abs=0.1)
+    # Both ways of drawing start the text at the same inset.
+    insets = {float(x) / pdf.k for x in re.findall(rb"BT ([\d.]+) ", drawn)}
+    assert all(x == pytest.approx(15.5, abs=0.01) for x in insets)
+    assert len(calls) == fallbacks
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "a" * 125 + " b",
+        "a" * 10 + " " + "a" * 140,
+        "a" * 124 + "     b",
+        " " * 130 + "a",
+        " " + "a" * 300,
+    ],
+)
+def test_the_fast_wrap_breaks_lines_as_multi_cell_does(line):
+    from core.pdf import LIGHT, _ReportPDF, _wrap_mono
+
+    pdf = _ReportPDF("t", LIGHT)
+    pdf.add_page()
+    pdf.set_font("Mono", "", 6.8)
+    columns = 125
+    # A cell this wide holds `columns` characters between its two margins.
+    width = (columns + 0.5) * pdf.get_string_width(" ") + 2 * pdf.c_margin
+
+    expected = pdf.multi_cell(width, 3.4, line, dry_run=True, output="LINES")
+
+    ours = [part.rstrip() for part in _wrap_mono(line, columns)]
+    assert ours == [part.rstrip() for part in expected]
 
 
 def _pdf_texts(monkeypatch, record, selection):
