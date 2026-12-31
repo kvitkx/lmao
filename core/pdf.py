@@ -6,14 +6,17 @@ plus optional setup and question/answer details) directly as vector PDF using
 filtered `records` produced by `core.records`.
 """
 
+import functools
 import math
 import statistics
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from fontTools.ttLib import TTFont
 from fpdf import FPDF
 
 from .checkpoint import RUN_COMPLETED
@@ -40,6 +43,12 @@ _PAGE_W = 210.0
 _MARGIN = 11.0
 _CONTENT_W = _PAGE_W - 2 * _MARGIN
 _MISSING = "–"
+
+# A code box starts 2 mm right of the margin. Its text is 2.5 mm inside it.
+_CODE_X = _MARGIN + 2.0
+_CODE_W = _CONTENT_W - 2.0
+_CODE_PAD = 2.5
+_CODE_LINE_H = 3.4
 
 
 @dataclass(frozen=True)
@@ -313,12 +322,16 @@ class _ReportPDF(FPDF):
         self.cell(size, size, text, align="C")
 
 
+def _judge_text(summary_record: dict) -> str:
+    return (summary_record.get("text") or "").strip()
+
+
 def _section_titles(selection: Selection, groups: dict[str, list[dict]]) -> list[str]:
     """Human-readable names of the sections that will be rendered into the PDF."""
     sections: list[str] = []
     if selection.summary and groups["summary"]:
         sections.extend(["01 summary", "02 models", "03 speed vs quality"])
-    elif selection.judge_summary and groups["summary"]:
+    elif groups["summary"] and _judge_text(groups["summary"][0]):
         sections.append("01 summary (judge text)")
     slots = merge_slots(groups)
     has_models = bool(groups["summary"] and groups["summary"][0].get("models"))
@@ -355,7 +368,8 @@ def pdf_manifest(
         lines.extend(f"  - {name}" for name in sections)
     else:
         lines.append("  - (empty selection: title header only)")
-    if groups["summary"] and groups["summary"][0].get("partial"):
+    summary = groups["summary"][0] if groups["summary"] else {}
+    if summary.get("partial") and "recommendation" in summary:
         lines.append("")
         lines.append("note: summary stats computed over the selected subset only.")
     return "\n".join(lines)
@@ -381,6 +395,13 @@ def _draw_summary(
     ranked: list[dict],
 ) -> None:
     p = pdf.palette
+    judge_text = _judge_text(summary_record)
+    # Without stats there is no verdict to show, only the text of the judge.
+    if "recommendation" not in summary_record:
+        if judge_text:
+            pdf.section_head("01 summary")
+            _draw_judge_text(pdf, judge_text)
+        return
     pdf.section_head(
         "01 summary",
         "subset only" if summary_record.get("partial") else "",
@@ -485,21 +506,25 @@ def _draw_summary(
 
     pdf.set_y(top_y + cell_h * 2 + 4.0)
 
-    judge_text = (summary_record.get("text") or "").strip()
     if judge_text:
-        pdf.ensure_space(14.0)
-        pdf.set_font("Sans", "", 7.2)
-        pdf._ink(p.muted)
-        pdf.cell(_CONTENT_W, 4.0, "judge summary", new_x="LMARGIN", new_y="NEXT")
-        y0 = pdf.get_y()
-        pdf._draw(p.line)
-        pdf.set_line_width(0.35)
-        pdf.set_x(_MARGIN + 3.0)
-        pdf.set_font("Sans", "", 8.0)
-        pdf._ink(p.fg)
-        pdf.multi_cell(_CONTENT_W - 4.0, 3.9, _safe_text(judge_text))
-        pdf.line(_MARGIN + 1.0, y0, _MARGIN + 1.0, pdf.get_y())
-        pdf.ln(3.5)
+        _draw_judge_text(pdf, judge_text)
+
+
+def _draw_judge_text(pdf: _ReportPDF, judge_text: str) -> None:
+    p = pdf.palette
+    pdf.ensure_space(14.0)
+    pdf.set_font("Sans", "", 7.2)
+    pdf._ink(p.muted)
+    pdf.cell(_CONTENT_W, 4.0, "judge summary", new_x="LMARGIN", new_y="NEXT")
+    y0 = pdf.get_y()
+    pdf._draw(p.line)
+    pdf.set_line_width(0.35)
+    pdf.set_x(_MARGIN + 3.0)
+    pdf.set_font("Sans", "", 8.0)
+    pdf._ink(p.fg)
+    pdf.multi_cell(_CONTENT_W - 4.0, 3.9, _safe_text(judge_text))
+    pdf.line(_MARGIN + 1.0, y0, _MARGIN + 1.0, pdf.get_y())
+    pdf.ln(3.5)
 
 
 def _draw_models_table(
@@ -1280,19 +1305,79 @@ def _draw_setup(pdf: _ReportPDF, groups: dict[str, list[dict]]) -> None:
     pdf.ln(3.5)
 
 
+@functools.cache
+def _mono_chars() -> frozenset[str]:
+    """Characters that the mono font draws with the width of a space.
+
+    A missing glyph has the same width, so the width alone proves nothing.
+    """
+    with TTFont(_font_path(_FONT_MONO)) as font:
+        cmap, metrics = font.getBestCmap(), font["hmtx"]
+        width = metrics[cmap[ord(" ")]][0]
+        return frozenset(
+            chr(code)
+            for code, glyph in cmap.items()
+            if chr(code).isprintable() and metrics[glyph][0] == width
+        )
+
+
+def _wrap_mono(line: str, columns: int) -> Iterator[str]:
+    """Breaks a line as `multi_cell` does: at the last space that fits, or
+    inside a longer word."""
+    start = 0
+    while len(line) - start > columns:
+        cut = line.rfind(" ", start, start + columns + 1)
+        if cut >= start:
+            yield line[start:cut]
+            start = cut + 1
+        else:
+            yield line[start : start + columns]
+            start += columns
+    if start < len(line) or not line:
+        yield line[start:]
+
+
 def _draw_code_box(pdf: _ReportPDF, text: str) -> None:
+    """Draws monospace text on a surface, one source line after the other.
+
+    `multi_cell` measures a line again for each character, which is slow. A
+    line of known characters is wrapped by count and drawn with `cell`.
+    """
     p = pdf.palette
     pdf.set_font("Mono", "", 6.8)
     pdf._ink(p.fg)
+    pdf._fill(p.surface)
+    known = _mono_chars()
+    columns = int((_CODE_W - 2 * _CODE_PAD) / pdf.get_string_width(" "))
     for line in _safe_text(text).split("\n"):
-        pdf.ensure_space(4.2)
-        y = pdf.get_y()
-        pdf._fill(p.surface)
-        pdf.rect(_MARGIN + 2.0, y, _CONTENT_W - 2.0, 3.5, style="F")
-        pdf.set_x(_MARGIN + 3.5)
-        pdf.multi_cell(
-            _CONTENT_W - 5.0, 3.4, line if line else " ", new_x="LMARGIN", new_y="NEXT"
-        )
+        if not known.issuperset(line):
+            pdf.ensure_space(4.2)
+            pdf.set_x(_CODE_X)
+            pdf.multi_cell(
+                _CODE_W,
+                _CODE_LINE_H,
+                line,
+                fill=True,
+                align="L",
+                padding=(0.0, _CODE_PAD),
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+            continue
+        for part in _wrap_mono(line, columns):
+            # A page break here keeps the header clear of the wider cell margin.
+            pdf.ensure_space(4.2)
+            pdf.set_x(_CODE_X)
+            margin, pdf.c_margin = pdf.c_margin, _CODE_PAD
+            pdf.cell(
+                _CODE_W,
+                _CODE_LINE_H,
+                part,
+                fill=True,
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+            pdf.c_margin = margin
 
 
 def _draw_questions(

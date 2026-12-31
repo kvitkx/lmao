@@ -3,6 +3,9 @@
 
 No network and no model: the run is written to a temporary directory. The
 timings are informational, so a slow run never fails.
+
+The first PDF export is cold: it includes the import of `fpdf2`. This is true
+only in a new process, and only while no earlier step imports `core.pdf`.
 """
 
 import os
@@ -15,7 +18,7 @@ from pathlib import Path
 # Run as a file, so the repository root is not on the path by itself.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from core.export import build_export  # noqa: E402
+from core.export import build_export, preview_export  # noqa: E402
 from core.form import build_project  # noqa: E402
 from core.logging import configure_logging  # noqa: E402
 from core.project import Provider  # noqa: E402
@@ -110,13 +113,32 @@ def run_benchmark() -> str:
                 )
                 recommend(stats)
 
-            rows = [("scoring", _timed(score)[0], "–")]
-            for fmt in ("json", "csv", "pdf"):
-                seconds, export = _timed(lambda: build_export(store, fmt, Selection()))
-                size = f"{len(export.content) / 1024:.1f} KiB"
-                rows.append((f"export {fmt}", seconds, size))
+            def export(name: str, fmt: str) -> tuple[str, float, str]:
+                seconds, result = _timed(lambda: build_export(store, fmt, Selection()))
+                return name, seconds, f"{len(result.content) / 1024:.1f} KiB"
+
+            rows = [
+                ("scoring", _timed(score)[0], "–"),
+                export("export json", "json"),
+                export("export csv", "csv"),
+                export("export pdf (cold)", "pdf"),
+            ]
+            # Not in the total: the total counts each kind of work once.
+            warm = export("export pdf (warm)", "pdf")
+            preview = _timed(lambda: preview_export(store, "pdf", Selection()))[0]
+            extra_rows = [warm, ("preview pdf", preview, "–")]
         finally:
             store.close()
+
+    def table(entries: list[tuple[str, float, str]]) -> list[str]:
+        return [
+            "| Step | Time | Output |",
+            "|---|---|---|",
+            *(
+                f"| {name} | {sec * 1000:.1f} ms | {size} |"
+                for name, sec, size in entries
+            ),
+        ]
 
     total = sum(seconds for _, seconds, _ in rows)
     lines = [
@@ -124,10 +146,12 @@ def run_benchmark() -> str:
         "",
         f"{MODELS} models × {QUESTIONS} questions, synthetic data",
         "",
-        "| Step | Time | Output |",
-        "|---|---|---|",
-        *(f"| {name} | {sec * 1000:.1f} ms | {size} |" for name, sec, size in rows),
+        *table(rows),
         f"| total | {total * 1000:.1f} ms | |",
+        "",
+        "Not in the total:",
+        "",
+        *table(extra_rows),
         "",
     ]
     if total > SOFT_LIMIT_SEC:

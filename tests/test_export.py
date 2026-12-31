@@ -5,6 +5,7 @@ Unit tests for the export of a saved run.
 import csv
 import io
 import json
+import re
 import sqlite3
 
 import pytest
@@ -501,6 +502,134 @@ def test_the_json_report_says_when_the_run_started(store):
 
 
 # --- PDF --------------------------------------------------------------------
+
+
+def test_pdf_preview_does_not_render_and_still_checks_ids(store, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("the preview rendered the PDF")
+
+    monkeypatch.setattr("core.pdf.render_pdf", fail)
+
+    assert preview_export(store, "pdf", Selection())["bytes"] is None
+    for selection in (
+        Selection(candidates=("c9",)),
+        Selection(questions=("q9",)),
+        Selection(parameters=("top_z",)),
+    ):
+        with pytest.raises(ExportError):
+            preview_export(store, "pdf", selection)
+
+
+@pytest.mark.parametrize(
+    ("text", "fallbacks"),
+    [
+        ("", 0),
+        ("a\n\nb", 0),
+        ("a\n\n", 0),
+        ("wrapped words " * 40, 0),
+        ("x" * 500, 0),
+        (" " + "x" * 300, 0),
+        ("Привіт, світе: ґ є ї ё " * 20, 0),
+        ("\tindented", 1),
+        ("\t", 1),
+        ("漢字テキスト " * 40, 1),
+        ("done 🎉\nplain\n👍", 2),
+    ],
+)
+def test_a_code_box_fills_every_line_it_takes(monkeypatch, text, fallbacks):
+    from core.pdf import LIGHT, _draw_code_box, _ReportPDF
+
+    pdf = _ReportPDF("t", LIGHT)
+    pdf.add_page()
+    calls = []
+    multi_cell = pdf.multi_cell
+
+    def spy(*args, **kwargs):
+        calls.append(args)
+        return multi_cell(*args, **kwargs)
+
+    monkeypatch.setattr(pdf, "multi_cell", spy)
+    top, start = pdf.get_y(), len(pdf.pages[1].contents)
+
+    _draw_code_box(pdf, text)
+
+    drawn = bytes(pdf.pages[1].contents[start:])
+    heights = [float(h) for h in re.findall(rb"([\d.]+) re f", drawn)]
+    assert heights
+    assert sum(heights) == pytest.approx((pdf.get_y() - top) * pdf.k, abs=0.1)
+    # Both ways of drawing start the text at the same inset.
+    insets = {float(x) / pdf.k for x in re.findall(rb"BT ([\d.]+) ", drawn)}
+    assert all(x == pytest.approx(15.5, abs=0.01) for x in insets)
+    assert len(calls) == fallbacks
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "a" * 125 + " b",
+        "a" * 10 + " " + "a" * 140,
+        "a" * 124 + "     b",
+        " " * 130 + "a",
+        " " + "a" * 300,
+    ],
+)
+def test_the_fast_wrap_breaks_lines_as_multi_cell_does(line):
+    from core.pdf import LIGHT, _ReportPDF, _wrap_mono
+
+    pdf = _ReportPDF("t", LIGHT)
+    pdf.add_page()
+    pdf.set_font("Mono", "", 6.8)
+    columns = 125
+    # A cell this wide holds `columns` characters between its two margins.
+    width = (columns + 0.5) * pdf.get_string_width(" ") + 2 * pdf.c_margin
+
+    expected = pdf.multi_cell(width, 3.4, line, dry_run=True, output="LINES")
+
+    ours = [part.rstrip() for part in _wrap_mono(line, columns)]
+    assert ours == [part.rstrip() for part in expected]
+
+
+def _pdf_texts(monkeypatch, record, selection):
+    """The texts of the cells of a PDF that holds one summary record."""
+    from core.pdf import _ReportPDF, render_pdf
+
+    texts = []
+    cell = _ReportPDF.cell
+
+    def spy(self, w=None, h=None, text="", *args, **kwargs):
+        texts.append(text)
+        return cell(self, w, h, text, *args, **kwargs)
+
+    monkeypatch.setattr(_ReportPDF, "cell", spy)
+    render_pdf([record], selection, "t")
+    return texts
+
+
+@pytest.mark.parametrize("text", ["The judge says so.", ""])
+def test_a_judge_text_only_pdf_has_no_verdict(monkeypatch, text):
+    from core.pdf import pdf_manifest
+
+    record = {"type": "summary", "partial": False, "text": text}
+    selection = Selection(summary=False)
+
+    texts = _pdf_texts(monkeypatch, record, selection)
+    manifest = pdf_manifest([record], selection, "t")
+
+    assert "no recommendation" not in texts
+    assert "mean score" not in texts
+    assert ("01 summary" in texts) == bool(text)
+    assert ("01 summary (judge text)" in manifest) == bool(text)
+
+
+def test_a_pdf_summary_without_a_recommended_model_says_so(monkeypatch):
+    record = {
+        "type": "summary",
+        "partial": False,
+        "models": [],
+        "recommendation": {"model": None},
+    }
+
+    assert "no recommendation" in _pdf_texts(monkeypatch, record, Selection())
 
 
 def test_pdf_export_is_valid_binary_and_preview_is_manifest(store):
