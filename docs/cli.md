@@ -85,6 +85,8 @@ validate <project.jsonl> [--data-dir DIR] [--allow-cloud]
 
 ## Report Schema (`lmao.report/1`)
 
+An export selection (web UI or API) also limits this report. Models and questions outside the selection are absent. The keys of an excluded part stay, with a `null` or empty value.
+
 ```json
 {
   "schema": "lmao.report/1",

@@ -821,3 +821,43 @@ def test_report_preset_builds_compact_pdf_without_raw_answers(store):
     assert "05 hardest questions" in preview["preview"]
     assert "06 run" in preview["preview"]
     assert "questions & answers" not in preview["preview"]
+
+
+def test_json_report_keeps_only_the_selected_scope(store):
+    report = json.loads(_text(store, "json", candidates=("c2",), questions=("q2",)))
+
+    assert [m["model"] for m in report["models"]] == ["b"]
+    assert report["models"][0]["summary"]["n"] == 0
+    assert [i["id"] for i in report["items"]] == ["q2"]
+    assert [a["model"] for a in report["items"][0]["answers"]] == ["b"]
+
+
+def test_json_report_empties_excluded_parts(store):
+    report = json.loads(
+        _text(
+            store,
+            "json",
+            run_meta=False,
+            timings=False,
+            answers=False,
+            summary=False,
+            references=False,
+        )
+    )
+
+    assert report["run"]["status"] is None
+    assert report["run"]["started_at"] is None
+    assert report["models"][0]["summary"] is None
+    assert report["items"][0]["reference"] is None
+    answer = report["items"][0]["answers"][0]
+    assert answer["text"] is None
+    assert answer["latency_ms"] is None
+    assert answer["judgments"]
+
+
+def test_json_report_without_results_has_no_answers(store):
+    report = json.loads(
+        _text(store, "json", answers=False, timings=False, grades=False)
+    )
+
+    assert all(item["answers"] == [] for item in report["items"])

@@ -206,7 +206,23 @@ def _recipe_records(
     return [record for record in records if record["type"] not in skipped]
 
 
-def _summary_record(
+def select_results(snapshot: dict, candidate_ids: set, question_ids: set) -> list[dict]:
+    """The selected questions, each with the results of the selected candidates."""
+    return [
+        {
+            **question,
+            "results": [
+                entry
+                for entry in question["results"]
+                if entry["candidate_id"] in candidate_ids
+            ],
+        }
+        for question in snapshot["questions_results"]
+        if question["id"] in question_ids
+    ]
+
+
+def summary_record(
     snapshot: dict, questions: list, candidate_ids: set, selection: Selection
 ) -> dict:
     """The stored summary. For a part of the run the numbers are counted again
@@ -265,18 +281,7 @@ def _result_records(
     )
     if not has_any:
         return []
-    questions = [
-        {
-            **question,
-            "results": [
-                entry
-                for entry in question["results"]
-                if entry["candidate_id"] in candidate_ids
-            ],
-        }
-        for question in snapshot["questions_results"]
-        if question["id"] in question_ids
-    ]
+    questions = select_results(snapshot, candidate_ids, question_ids)
     models = {
         (c.provider, c.model) for c in project.candidates if c.id in candidate_ids
     }
@@ -331,7 +336,7 @@ def _result_records(
 
     records += answers + grades
     if selection.summary or selection.judge_summary:
-        records.append(_summary_record(snapshot, questions, candidate_ids, selection))
+        records.append(summary_record(snapshot, questions, candidate_ids, selection))
     return records
 
 

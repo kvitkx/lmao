@@ -40,6 +40,8 @@ from .records import (
     group_records,
     merge_slots,
     run_parameters,
+    select_results,
+    summary_record,
 )
 from .scoring import memory_parts
 from .store import Store
@@ -407,11 +409,19 @@ def atomic_write_bytes(path: str, content: bytes) -> None:
         raise
 
 
-def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
+def build_report(
+    store: Store, selection: Selection = Selection(), *, snapshot: dict | None = None
+) -> dict:
     """Builds the versioned `lmao.report/1` JSON report for a saved run.
 
-    `judgments` is always a list so multi-judge (`feat/multi-judge`) and human
-    control reviews can append entries without breaking the schema.
+    Models and questions outside the selection are absent. The keys of an
+    excluded part stay, with a null or empty value.
+
+    `judgments` is always a list, so more judges and human reviews can append
+    entries without breaking the schema.
+
+    Raises:
+        ExportError: For an unknown id or parameter.
     """
     snap = snapshot if snapshot is not None else store.snapshot()
     status_row = store.status()
@@ -419,11 +429,19 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
     run_status = RUN_STOPPED if raw_status == RUN_RUNNING else raw_status
     project = store.project
     candidates_by_id = {c.id: c for c in project.candidates}
-    summary = snap.get("summary") or {}
-    summary_models = {m["model"]: m for m in summary.get("models", [])}
+    candidate_ids, question_ids = check_selection(project, selection)
+    questions = select_results(snap, candidate_ids, question_ids)
+    summary_models = {}
+    if selection.summary:
+        record = summary_record(snap, questions, candidate_ids, selection)
+        summary_models = {m["model"]: m for m in record["models"]}
+    with_answers = selection.answers or selection.timings or selection.grades
+    run_meta = selection.run_meta
 
     models: list[dict] = []
     for candidate in project.candidates:
+        if candidate.id not in candidate_ids:
+            continue
         stats = summary_models.get(candidate.label) or summary_models.get(
             candidate.model
         )
@@ -440,14 +458,16 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
                     "mean": stats.get("mean") if stats else None,
                     "n": stats.get("n", 0) if stats else 0,
                     "errors": errors,
-                },
+                }
+                if selection.summary
+                else None,
             }
         )
 
     items: list[dict] = []
-    for question in snap["questions_results"]:
+    for question in questions:
         answers: list[dict] = []
-        for entry in question["results"]:
+        for entry in question["results"] if with_answers else ():
             candidate = candidates_by_id.get(entry["candidate_id"])
             time_sec = entry.get("time_sec")
             latency_ms = round(time_sec * 1000) if time_sec is not None else None
@@ -461,7 +481,7 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
             else:
                 state = "answer_ready"
             judgments: list[dict] = []
-            if entry.get("judge_model") is not None:
+            if selection.grades and entry.get("judge_model") is not None:
                 judgments.append(
                     {
                         "judge": entry["judge_model"],
@@ -473,10 +493,10 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
                 {
                     "label": candidate.label if candidate else entry["model_name"],
                     "model": candidate.model if candidate else entry["model_name"],
-                    "text": entry.get("answer"),
-                    "latency_ms": latency_ms,
-                    "tokens": entry.get("tokens"),
-                    "tok_s": entry.get("tps"),
+                    "text": entry.get("answer") if selection.answers else None,
+                    "latency_ms": latency_ms if selection.timings else None,
+                    "tokens": entry.get("tokens") if selection.timings else None,
+                    "tok_s": entry.get("tps") if selection.timings else None,
                     "state": state,
                     "judgments": judgments,
                 }
@@ -485,7 +505,9 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
             {
                 "id": question["id"],
                 "prompt": question.get("question"),
-                "reference": (question.get("reference") or {}).get("text"),
+                "reference": (question.get("reference") or {}).get("text")
+                if selection.references
+                else None,
                 "answers": answers,
             }
         )
@@ -494,10 +516,10 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
         "schema": REPORT_SCHEMA,
         "run": {
             "id": snap["task_id"],
-            "status": run_status,
+            "status": run_status if run_meta else None,
             "project": status_row["title"] or project.title,
-            "started_at": snap["run"]["started_at"],
-            "finished_at": snap.get("finished_at"),
+            "started_at": snap["run"]["started_at"] if run_meta else None,
+            "finished_at": snap.get("finished_at") if run_meta else None,
         },
         "models": models,
         "items": items,
@@ -550,7 +572,9 @@ def _render(
 
         return render_pdf(records, selection, prepared.title, theme=theme)
     if fmt == "json":
-        text = json.dumps(build_report(store, snapshot=snapshot), ensure_ascii=False)
+        text = json.dumps(
+            build_report(store, selection, snapshot=snapshot), ensure_ascii=False
+        )
         return (text + "\n").encode("utf-8")
     if fmt == "jsonl":
         text = _to_jsonl(records)
