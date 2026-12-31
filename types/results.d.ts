@@ -162,6 +162,8 @@ export interface RunInfo {
     lmao_version: string | null;
     /** What was wrong with the way the servers were set up; the run went on. */
     warnings: string[];
+    /** The machines that made calls, in the order of their first call. */
+    hosts: string[];
     providers: ProviderInfo[];
     models: ModelInfo[];
 }

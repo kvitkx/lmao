@@ -132,6 +132,7 @@ def build_snapshot(store: Store) -> dict:
             "started_at": rows.run["created_at"],
             "lmao_version": rows.run["lmao_version"],
             "warnings": json.loads(rows.run["warnings"]),
+            "hosts": rows.hosts,
             "providers": [
                 {
                     "id": row["id"],

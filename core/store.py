@@ -36,6 +36,7 @@ from typing import Self
 from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
 from .edits import GRADE_MODES, REGRADE_ALL
 from .events import PERSISTENT_EVENT_TYPES
+from .host import host_label
 from .kinds import PROVIDER_KINDS
 from .project import (
     Project,
@@ -446,6 +447,8 @@ class Results:
     Attributes:
         references (dict): Question id to (text, source) of its latest reference.
         grades (dict): Answer id to the row of its latest grade.
+        hosts (list[str]): The labels of the machines that made calls, in the
+            order of their first call.
         footprints (dict): See `Store.footprints`.
         summary (dict | None): The stored analysis, if it still describes the
             results.
@@ -459,6 +462,7 @@ class Results:
     grades: dict[str, sqlite3.Row]
     models: list[sqlite3.Row]
     providers: list[sqlite3.Row]
+    hosts: list[str]
     footprints: dict[str, dict]
     summary: dict | None
     done: int
@@ -780,8 +784,13 @@ class Store:
         return row_id
 
     def add_call(self, kind: str, call: CallRecord) -> str:
-        """Records one attempt. Returns its id."""
+        """Records one attempt and the host that made it. Returns its id."""
+        host = host_label()
         with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO hosts (id, label, at) VALUES (?, ?, ?)",
+                (host, host, _now()),
+            )
             return self._insert(
                 "calls",
                 kind=kind,
@@ -799,6 +808,7 @@ class Store:
                 tokens_per_second=call.tokens_per_second,
                 concurrency=call.concurrency,
                 params=json.dumps(call.params, sort_keys=True),
+                host_id=host,
             )
 
     def add_reference(
@@ -1491,6 +1501,12 @@ class Store:
                     "SELECT * FROM models ORDER BY provider_id, model"
                 ).fetchall(),
                 providers=self._conn.execute("SELECT * FROM providers").fetchall(),
+                hosts=[
+                    row["label"]
+                    for row in self._conn.execute(
+                        "SELECT label FROM hosts ORDER BY rowid"
+                    )
+                ],
                 footprints=self.footprints(),
                 summary=None if analysis is None else json.loads(analysis["summary"]),
                 done=self.done_count(),

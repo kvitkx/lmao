@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from core.host import host_label
 from core.project import parse_project, to_text
 from core.scoring import thresholds
 from core.snapshot import build_snapshot
@@ -767,3 +768,22 @@ def test_what_the_server_tells_about_a_model_is_kept_in_the_run(store):
         "vram_bytes": None,
         "n_ctx": 2048,
     }
+
+
+def test_every_call_records_the_host_that_made_it(tmp_path, monkeypatch):
+    store = _create(tmp_path / "hosts")
+
+    monkeypatch.setenv("LMAO_HOST_LABEL", "bench-a")
+    store.add_call("answer", CallRecord("local", "m"))
+    monkeypatch.setenv("LMAO_HOST_LABEL", "bench-b")
+    store.add_call("answer", CallRecord("local", "m"))
+    store.add_call("answer", CallRecord("local", "m"))
+
+    assert build_snapshot(store)["run"]["hosts"] == ["bench-a", "bench-b"]
+
+
+def test_the_host_label_falls_back_to_the_network_name(monkeypatch):
+    monkeypatch.delenv("LMAO_HOST_LABEL", raising=False)
+    monkeypatch.setattr("platform.node", lambda: "box")
+
+    assert host_label() == "box"

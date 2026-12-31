@@ -59,6 +59,16 @@ docker stats
 
 Model memory and disk needs depend on the model and its quantization. Choose your hardware based on the models you want to test.
 
+## Host label
+
+Each run records the machine that made its model calls. You can then compare runs from different machines. The label is the network name of the machine. A container has a random name, so set your own:
+
+```bash
+LMAO_HOST_LABEL=gpu-box make up
+```
+
+A run file and an export with run metadata show this label.
+
 ## Logging
 
 Logs go to `stderr`. Read them with `make logs`.

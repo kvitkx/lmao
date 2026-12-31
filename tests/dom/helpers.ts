@@ -300,6 +300,7 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         run: {
             started_at: "2026-01-01T12:00:00",
             warnings: [],
+            hosts: [],
             models: [],
             lmao_version: "3.2.0",
             providers: [

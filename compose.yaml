@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     environment:
       - LMAO_LOG_FORMAT=${LMAO_LOG_FORMAT:-}
+      - LMAO_HOST_LABEL=${LMAO_HOST_LABEL:-}
     extra_hosts:
       # A runtime on the host is reached as host.docker.internal (Linux needs this line).
       - "host.docker.internal:host-gateway"

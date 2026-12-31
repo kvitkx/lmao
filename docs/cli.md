@@ -90,7 +90,7 @@ An export selection (web UI or API) also limits this report. Models and question
 ```json
 {
   "schema": "lmao.report/1",
-  "run": {"id": "...", "status": "completed", "project": "...", "started_at": "...", "finished_at": "..."},
+  "run": {"id": "...", "status": "completed", "project": "...", "started_at": "...", "finished_at": "...", "hosts": ["gpu-box"]},
   "models": [{"label": "A", "model": "...", "provider": "...", "summary": {"median": 84, "mean": 81.7, "n": 10, "errors": 0}}],
   "items": [{"id": "q1", "prompt": "...", "reference": "...", "answers": [{"label": "A", "model": "...", "text": "...", "latency_ms": 812, "tokens": 341, "tok_s": 42.3, "state": "graded", "judgments": [{"judge": "...", "score": 84, "rationale": "..."}]}]}]
 }

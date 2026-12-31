@@ -521,6 +521,7 @@ def build_report(
             "project": status_row["title"] or project.title,
             "started_at": snap["run"]["started_at"] if run_meta else None,
             "finished_at": snap.get("finished_at") if run_meta else None,
+            "hosts": snap["run"]["hosts"] if run_meta else [],
         },
         "models": models,
         "items": items,
