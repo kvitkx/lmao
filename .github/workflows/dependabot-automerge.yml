@@ -12,7 +12,7 @@ name: Dependabot auto-merge
 #
 # Tokens: arming the merge with the workflow GITHUB_TOKEN swallows the
 # push event, so release.yml never sees the merge. Use the GitHub App
-# secrets (MAINTENANCE_APP_ID and MAINTENANCE_APP_PRIVATE_KEY, stored as
+# secrets (MAINTENANCE_APP_CLIENT_ID and MAINTENANCE_APP_PRIVATE_KEY, stored as
 # Dependabot secrets too: runs that Dependabot starts read only those;
 # see docs/MAINTENANCE.md).
 
@@ -54,7 +54,7 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ secrets.MAINTENANCE_APP_ID }}
+          client-id: ${{ secrets.MAINTENANCE_APP_CLIENT_ID }}
           private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
