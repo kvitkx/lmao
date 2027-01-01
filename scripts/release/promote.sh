@@ -28,14 +28,14 @@ while IFS= read -r tag; do
 done <<< "$IMAGE_TAGS"
 [[ ${#tags[@]} -gt 0 ]] || die "No release tags provided."
 
-docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+retry 5 3 docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
 
-index_digest="$(docker buildx imagetools inspect "${tags[0]}" | awk '/^Digest:/{print $2; exit}')"
+index_digest="$(retry 5 3 docker buildx imagetools inspect "${tags[0]}" | awk '/^Digest:/{print $2; exit}')"
 [[ "$index_digest" =~ ^sha256:[0-9a-f]{64}$ ]] \
     || die "${tags[0]} resolved to invalid digest '${index_digest:-nothing}'."
 
 for tag in "${tags[@]}"; do
-    got="$(docker buildx imagetools inspect "$tag" | awk '/^Digest:/{print $2; exit}')"
+    got="$(retry 5 3 docker buildx imagetools inspect "$tag" | awk '/^Digest:/{print $2; exit}')"
     [[ "$got" == "$index_digest" ]] \
         || die "$tag resolves to ${got:-nothing}, expected $index_digest."
     log "$tag -> $got"

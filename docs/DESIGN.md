@@ -290,6 +290,4 @@ The export tab (5.3) downloads `jsonl`, `csv`, `md` and `sqlite` through `POST /
 
 - A queue of runs.
 - A filter field for the models of a provider that lists hundreds.
-- A light theme.
 - Responsive behaviour. Proposal: below ~1024px the panels become overlays (`absolute inset-y-0 z-10`) instead of columns.
-**Setup panel.** Resizable from 280 to 560px at its right edge (320px by default, remembered) and scrolls as one column. Judge extra criteria sit folded under `01 judge`. A selected model shows `params` or `N overridden` on its row; its card has `reset`, blank fields show the inherited value, overridden fields have a 2px left border, and fields form two columns from 400px.
