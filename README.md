@@ -7,15 +7,16 @@
 Benchmark local and API LLMs: a judge model grades answers blind against a reference, measures speed, and recommends the best fit.
 
 [![Release](https://img.shields.io/github/v/release/kvitkx/lmao?style=flat-square&logo=github&logoColor=f6f8f7&labelColor=000000&color=2a292e)](https://github.com/kvitkx/lmao/releases)
-[![Python](https://img.shields.io/badge/python-3.12%E2%80%933.15-2a292e?style=flat-square&logo=python&logoColor=f6f8f7&labelColor=000000)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/github/license/kvitkx/lmao?style=flat-square&logo=opensourceinitiative&logoColor=f6f8f7&labelColor=000000&color=2a292e)](https://raw.githubusercontent.com/kvitkx/lmao/refs/heads/main/LICENSE)
-[![CI](https://img.shields.io/github/actions/workflow/status/kvitkx/lmao/ci.yml?branch=main&style=flat-square&label=ci&logo=githubactions&logoColor=f6f8f7&labelColor=000000)](.github/workflows/ci.yml)
-[![Security](https://img.shields.io/github/actions/workflow/status/kvitkx/lmao/security.yml?branch=main&style=flat-square&label=security&logo=githubactions&logoColor=f6f8f7&labelColor=000000)](https://github.com/kvitkx/lmao/actions/workflows/security.yml)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json&style=flat-square&logo=ruff&logoColor=f6f8f7&labelColor=000000&color=2a292e)](https://docs.astral.sh/ruff/)
+[![CI](https://img.shields.io/github/actions/workflow/status/kvitkx/lmao/ci.yml?branch=main&style=flat-square&label=ci&logo=githubactions&logoColor=f6f8f7&labelColor=000000)](https://github.com/kvitkx/lmao/actions/workflows/ci.yml)
 [![Release build](https://img.shields.io/github/actions/workflow/status/kvitkx/lmao/release.yml?branch=main&style=flat-square&label=build&logo=githubactions&logoColor=f6f8f7&labelColor=000000)](https://github.com/kvitkx/lmao/actions/workflows/release.yml)
+[![Security](https://img.shields.io/github/actions/workflow/status/kvitkx/lmao/security.yml?branch=main&style=flat-square&label=security&logo=githubactions&logoColor=f6f8f7&labelColor=000000)](https://github.com/kvitkx/lmao/actions/workflows/security.yml)
+
+[![Python](https://img.shields.io/badge/python-3.12%2B-2a292e?style=flat-square&logo=python&logoColor=f6f8f7&labelColor=000000)](https://www.python.org/)
+[![Ollama](https://img.shields.io/badge/ollama-0.18.0%2B-2a292e?style=flat-square&logo=ollama&logoColor=f6f8f7&labelColor=000000)](https://github.com/ollama/ollama/releases)
+[![llama.cpp](https://img.shields.io/badge/llama.cpp-1.1.0%2B-2a292e?style=flat-square&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIj48cGF0aCBkPSJtNTEyIDMzNC41LTgxLjcgMTQxLjctLjEtLjFDNDE1LjggNDk4LjQgMzkxIDUxMiAzNjQuMyA1MTJIMTAyLjRsMTAyLjQtMTc3LjV6bS0zMDcuMiAwSDBMMTcwLjMgMzkuM2MxNC0yNC4zIDQwLTM5LjMgNjgtMzkuM2gxNTkuNXoiIGZpbGw9IiNmNmY4ZjciLz48L3N2Zz4%3D&logoColor=f6f8f7&labelColor=000000)](https://github.com/ggml-org/llama.cpp/releases)
 [![ghcr.io](https://img.shields.io/badge/ghcr.io-kvitkx%2Flmao-2a292e?style=flat-square&logo=docker&logoColor=f6f8f7&labelColor=000000)](https://github.com/kvitkx/lmao/pkgs/container/lmao)
 [![Docker Hub](https://img.shields.io/badge/docker%20hub-kvitkx%2Flmao-2a292e?style=flat-square&logo=docker&logoColor=f6f8f7&labelColor=000000)](https://hub.docker.com/r/kvitkx/lmao)
-[![Ollama](https://img.shields.io/badge/llm%20runtime-Ollama-2a292e?style=flat-square&logo=ollama&logoColor=f6f8f7&labelColor=000000)](https://ollama.com)
 
 <!-- TODO: add a short screen recording (setup -> run -> results) as docs/assets/demo.gif
      and put it above the screenshot:

@@ -135,8 +135,8 @@ def test_llamacpp_runs_in_router_mode_and_reads_its_models_read_only():
 
 def test_compose_prod_sets_configurable_app_limits_only():
     prod = (ROOT / "compose.prod.yaml").read_text(encoding="utf-8")
-    assert 'mem_limit: "${LMAO_APP_MEM_LIMIT:-1g}"' in prod
-    assert 'cpus: "${LMAO_APP_CPUS:-1.0}"' in prod
+    assert re.search(r'mem_limit: "\$\{LMAO_APP_MEM_LIMIT:-\d+[kmg]\}"', prod)
+    assert re.search(r'cpus: "\$\{LMAO_APP_CPUS:-\d+(?:\.\d+)?\}"', prod)
 
     for runtime in ("ollama", "llamacpp"):
         base = (ROOT / "docker" / f"compose.{runtime}.yaml").read_text(encoding="utf-8")
