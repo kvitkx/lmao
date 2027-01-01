@@ -41,7 +41,7 @@ For forks, run `make PUBLISHED_IMAGE=<image> scan-published`.
 
 ## Releases
 
-A push to `main` that changes `pyproject.toml` checks for an untagged version. You can also run the workflow manually (`workflow_dispatch`) to retry a failed release. The workflow builds and verifies the image only when it publishes a release. Each platform (`linux/amd64` and `linux/arm64`) builds and tests on its own runner. Dependabot merges do not publish.
+A push to `main` that changes `pyproject.toml` checks for an untagged version. You can also run the workflow manually from `main` (`workflow_dispatch`) to retry a failed release. The workflow builds and verifies the image only when it publishes a release. Each platform (`linux/amd64` and `linux/arm64`) builds and tests on its own runner. Dependabot merges do not publish.
 
 `auto-bump.yml` runs Mondays at 05:46 UTC and opens a patch release PR (`make bump PART=patch`) when every commit since the newest tag is `fix`, `ci`, `docs`, `chore(deps)`, or `chore(ci)`. Any `feat`, `!`, `refactor`, `test`, `perf`, or other `chore` requires a manual release.
 

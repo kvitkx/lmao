@@ -13,6 +13,9 @@ emit() {
     fi
 }
 
+[[ -z "${GITHUB_REF:-}" || "${GITHUB_REF}" == refs/heads/main ]] \
+    || die "Release runs from main only."
+
 version="$(project_version)"
 
 # PEP 440 -> semver tag: 1.2.3 -> v1.2.3, 1.2.3rc1 -> v1.2.3-rc.1

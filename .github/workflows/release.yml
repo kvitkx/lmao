@@ -1,7 +1,7 @@
 name: Release
 
 # A push to main that changes pyproject.toml checks for an untagged version.
-# You can also start this workflow manually to retry a failed release.
+# You can also start this workflow manually from main to retry a failed release.
 # When publishing, each platform (linux/amd64, linux/arm64) is built and tested
 # natively on its own runner, pushed to GHCR as <version>-<arch>,
 # combined into a single OCI multi-arch index on GHCR and Docker
@@ -29,6 +29,7 @@ env:
 jobs:
   plan:
     name: Plan release
+    if: github.ref == 'refs/heads/main'
     # Protect main requires Check workflows, Check code and Check image on
     # every PR, so skip re-running CI here and only build when publishing.
     runs-on: ubuntu-24.04
