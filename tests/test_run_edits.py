@@ -5,11 +5,12 @@ Unit tests for the edits of a saved run: resets, candidates and the judge.
 from unittest.mock import MagicMock, patch
 
 import pytest
+from payloads import judged
 
-from core.edits import with_candidates, with_judge, without_candidate
+from core.edits import with_candidates, with_judges, without_candidate
 from core.form import build_project
 from core.ollama_client import OllamaClient
-from core.project import ProjectError, Provider
+from core.project import Judge, ProjectError, Provider
 from core.snapshot import build_snapshot
 from core.store import Store, StoreError
 
@@ -24,13 +25,15 @@ def _project(models=("a", "b"), provided=False, judge_provider="local"):
     if provided:
         cases[0]["reference"] = "Four."
     return build_project(
-        {
-            "judge_provider": judge_provider,
-            "judge": "j",
-            "candidate_provider": "local",
-            "candidates": list(models),
-            "test_cases": cases,
-        },
+        judged(
+            {
+                "judge_provider": judge_provider,
+                "judge": "j",
+                "candidate_provider": "local",
+                "candidates": list(models),
+                "test_cases": cases,
+            }
+        ),
         PROVIDERS,
     )
 
@@ -267,66 +270,100 @@ def test_the_candidates_of_a_project_are_edited_without_surprises():
 # --- the judge --------------------------------------------------------------
 
 
-def test_regrading_all_keeps_the_answers_and_the_provided_references(made):
+def _changed(project, model, provider=LOCAL, judge_id="judge", keep=()):
+    """The project with one other judge, after the kept ones. The first judge of
+    the result has both roles."""
+    judge = Judge(id=judge_id, provider=provider.id, model=model)
+    first = (*keep, judge)[0].id
+    return with_judges(project, (*keep, judge), first, first, PROVIDERS)
+
+
+def test_a_judge_that_grades_differently_grades_again(made):
     store = made(provided=True)
-    ids = _finish(store)
-    old = store.profiles["judge"]
+    _finish(store)
 
-    store.change_judge(
-        with_judge(store.project, LOCAL, "j2", {}), grade_mode="regrade_all"
-    )
+    store.change_judges(_changed(store.project, "j2"))
 
-    assert store.profiles["judge"] != old
     assert [q.id for q in store.pending_references()] == ["q2"]
     assert len(list(store.pending_grades())) == 4
     assert list(store.pending_answers("c1")) == []
     assert store.status()["status"] == "stopped"
-    _grade(store, ids[("c1", "q1")])
-    data = build_snapshot(store)
-    assert data["judge_model"] == "j2"
-    assert data["questions_results"][0]["results"][0]["judge_model"] == "j2"
-    assert data["mixed_judges"] is False
+    assert build_snapshot(store)["judge_model"] == "j2"
 
 
-def test_grading_what_remains_keeps_the_grades_that_were_made(made):
+def test_an_added_judge_grades_and_the_kept_one_keeps_its_grades(made):
     store = made()
-    ids = _finish(store, errors={("c2", "q1")}, no_reference={"q2"})
+    _finish(store)
 
-    store.change_judge(
-        with_judge(store.project, LOCAL, "j2", {}), grade_mode="grade_remaining"
+    store.change_judges(
+        _changed(store.project, "j2", judge_id="j2", keep=store.project.judges)
     )
 
-    pending = sorted(g["answer_id"] for g in store.pending_grades())
-    assert pending == sorted([ids[("c2", "q1")], ids[("c1", "q2")], ids[("c2", "q2")]])
-    assert [q.id for q in store.pending_references()] == ["q2"]
-    _grade(store, ids[("c2", "q1")])
-    data = build_snapshot(store)
-    judges = {e["judge_model"] for q in data["questions_results"] for e in q["results"]}
-    assert judges == {"j", "j2", None}
-    assert data["mixed_judges"] is True
+    assert {item["judge_id"] for item in store.pending_grades()} == {"j2"}
+    entry = build_snapshot(store)["questions_results"][0]["results"][0]
+    assert [j["judge"] for j in entry["judgments"]] == ["judge"]
+
+
+def test_one_grade_of_one_judge_can_be_reset(made):
+    store = made()
+    _finish(store)
+    store.change_judges(
+        _changed(store.project, "j2", judge_id="j2", keep=store.project.judges)
+    )
+    for item in list(store.pending_grades()):
+        store.add_grade(
+            item["answer_id"],
+            "j2",
+            status="ok",
+            category="acceptable",
+            score=70,
+            comment="",
+            error=None,
+            call_id=None,
+        )
+    entry = build_snapshot(store)["questions_results"][0]["results"][0]
+    slot = (
+        build_snapshot(store)["questions_results"][0]["id"],
+        entry["candidate_id"],
+    )
+
+    store.reset("grade", *slot, judge_id="j2", reason="test")
+
+    assert [item["judge_id"] for item in store.pending_grades()] == ["j2"]
+    with pytest.raises(StoreError, match="unknown judge"):
+        store.reset("grade", *slot, judge_id="x", reason="test")
 
 
 def test_a_judge_on_another_provider_replaces_the_providers_nobody_uses(made):
-    project = _project(judge_provider="remote")
-    assert [p.id for p in project.providers] == ["local", "remote"]
+    project = made().project
 
-    local = with_judge(project, LOCAL, "j", {})
-    remote = with_judge(local, REMOTE, "gpt", {})
+    local = _changed(project, "j")
+    remote = _changed(local, "gpt", REMOTE)
 
     assert [p.id for p in local.providers] == ["local"]
-    assert [p.id for p in remote.providers] == ["local", "remote"]
-    with pytest.raises(ProjectError):
-        with_judge(project, LOCAL, "  ", {})
+    assert sorted(p.id for p in remote.providers) == ["local", "remote"]
+    with pytest.raises(ProjectError, match="unknown provider"):
+        with_judges(
+            project,
+            (Judge(id="judge", provider="nope", model="m"),),
+            None,
+            None,
+            PROVIDERS,
+        )
 
 
-def test_an_unknown_grade_mode_is_refused(made):
-    store = made()
+def test_the_judge_of_a_finished_run_is_changed_and_the_run_resumes(
+    client, services, installed, spawn, make_run
+):
+    make_run(RUN, judge="j", models=("m",), status="completed")
 
-    with pytest.raises(ValueError):
-        store.change_judge(store.project, grade_mode="nope")
+    response = client.put(f"/api/results/{RUN}/judges", json=_judges("j2"))
 
-
-# --- the API ----------------------------------------------------------------
+    assert response.status_code == 200
+    assert response.get_json() == {"task_id": RUN, "status": "stopped"}
+    summary = services.runs.summary(RUN)
+    assert (summary["judge_model"], summary["status"]) == ("j2", "stopped")
+    assert client.post(f"/api/evaluate/{RUN}/resume").status_code == 202
 
 
 @pytest.fixture
@@ -341,40 +378,24 @@ def spawn(services):
     return services.spawn
 
 
-def test_the_judge_of_a_finished_run_is_changed_and_the_run_resumes(
-    client, services, installed, spawn, make_run
-):
-    make_run(RUN, judge="j", models=("m",), status="completed")
-
-    response = client.post(
-        f"/api/results/{RUN}/judge",
-        json={"judge_provider": "local", "judge": "j2", "mode": "grade_remaining"},
-    )
-
-    assert response.status_code == 200
-    assert response.get_json() == {
-        "task_id": RUN,
-        "status": "stopped",
-        "grade_mode": "grade_remaining",
-    }
-    summary = services.runs.summary(RUN)
-    assert (summary["judge_model"], summary["status"]) == ("j2", "stopped")
-    assert client.post(f"/api/evaluate/{RUN}/resume").status_code == 202
+def _judges(model, provider="local", **entry):
+    return judged({"judge": model, "judge_provider": provider, **entry})
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        {"judge_provider": "local", "judge": "j2", "mode": "nope"},
-        {"judge_provider": "local", "judge": " "},
-        {"judge_provider": "Bad Id", "judge": "j2"},
-        {"judge_provider": "local", "judge": "j2", "judge_params": {"top_z": 1}},
+        {},
+        _judges(" "),
+        _judges("j2", "Bad Id"),
+        _judges("j2", judge_params={"top_z": 1}),
+        {**_judges("j2"), "summary_judge": "x"},
     ],
 )
 def test_a_bad_judge_request_is_refused(client, installed, make_run, body):
     make_run(RUN, status="completed")
 
-    response = client.post(f"/api/results/{RUN}/judge", json=body)
+    response = client.put(f"/api/results/{RUN}/judges", json=body)
 
     assert response.status_code == 400
     assert response.get_json()["error"]
@@ -385,10 +406,10 @@ def test_a_run_in_progress_and_a_missing_run_cannot_be_edited(
 ):
     make_run(RUN, status="completed")
     registry.add(RUN)
-    body = {"judge_provider": "local", "judge": "j2"}
+    body = _judges("j2")
 
-    busy = client.post(f"/api/results/{RUN}/judge", json=body)
-    missing = client.post("/api/results/run_y_20260101_000000/judge", json=body)
+    busy = client.put(f"/api/results/{RUN}/judges", json=body)
+    missing = client.put("/api/results/run_y_20260101_000000/judges", json=body)
 
     assert busy.status_code == 409
     assert missing.status_code == 404
@@ -398,9 +419,7 @@ def test_a_destination_nobody_confirmed_is_a_409(client, services, make_run):
     services.providers.add("remote", "openai_compat", "https://api.example.com/v1")
     make_run(RUN, status="completed")
 
-    response = client.post(
-        f"/api/results/{RUN}/judge", json={"judge_provider": "remote", "judge": "gpt"}
-    )
+    response = client.put(f"/api/results/{RUN}/judges", json=_judges("gpt", "remote"))
 
     assert response.status_code == 409
     assert response.get_json()["code"] == "confirmation_required"

@@ -6,6 +6,7 @@ the checks before a run starts. No Flask, no HTTP.
 from unittest.mock import patch
 
 import pytest
+from payloads import judged
 
 from api.clients import (
     check_unchanged,
@@ -41,13 +42,15 @@ def _mode(judge, model, candidates):
 
 def _project(registry, judge_provider="local", judge="j", candidates=("m",)):
     return build_project(
-        {
-            "judge_provider": judge_provider,
-            "judge": judge,
-            "candidate_provider": "local",
-            "candidates": list(candidates),
-            "test_cases": [{"question": "Q?"}],
-        },
+        judged(
+            {
+                "judge_provider": judge_provider,
+                "judge": judge,
+                "candidate_provider": "local",
+                "candidates": list(candidates),
+                "test_cases": [{"question": "Q?"}],
+            }
+        ),
         known_providers(registry),
     )
 
@@ -180,13 +183,15 @@ def test_a_provider_that_cannot_free_memory_is_noted_when_it_serves_several_mode
 
     def project(candidates):
         return build_project(
-            {
-                "judge_provider": "local",
-                "judge": "j",
-                "candidate_provider": "vllm",
-                "candidates": candidates,
-                "test_cases": [{"question": "Q?"}],
-            },
+            judged(
+                {
+                    "judge_provider": "local",
+                    "judge": "j",
+                    "candidate_provider": "vllm",
+                    "candidates": candidates,
+                    "test_cases": [{"question": "Q?"}],
+                }
+            ),
             known,
         )
 

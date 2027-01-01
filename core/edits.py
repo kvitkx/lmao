@@ -1,11 +1,11 @@
 """Edits of the project of a run that already has results: another judge, more or
 fewer candidates.
 
-Pure module: no I/O. Each function returns a new `Project`; `Store.change_judge`
+Pure module: no I/O. Each function returns a new `Project`; `Store.change_judges`
 and `Store.change_candidates` write it and decide what has to be done again.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 
 from .project import (
@@ -18,51 +18,53 @@ from .project import (
     Provider,
 )
 
-REGRADE_ALL = "regrade_all"
-GRADE_REMAINING = "grade_remaining"
-GRADE_MODES = (REGRADE_ALL, GRADE_REMAINING)
-
 
 def _providers(
     project: Project,
     candidates: Sequence[Candidate],
     judges: Sequence[Judge],
-    extra: Provider | None = None,
+    extra: Sequence[Provider] = (),
 ) -> tuple[Provider, ...]:
     """The providers that the judge and the candidates name, and no others."""
     known = {provider.id: provider for provider in project.providers}
-    if extra is not None:
-        known.setdefault(extra.id, extra)
+    for provider in extra:
+        known.setdefault(provider.id, provider)
     used = {*(j.provider for j in judges), *(c.provider for c in candidates)}
     return tuple(provider for provider in known.values() if provider.id in used)
 
 
-def with_judge(
-    project: Project, provider: Provider, model: str, params: dict
+def with_judges(
+    project: Project,
+    judges: Sequence[Judge],
+    reference_judge: str | None,
+    summary_judge: str | None,
+    known: Mapping[str, Provider],
 ) -> Project:
-    """The project with another judge.
+    """The project with other judges.
 
     Args:
-        provider (Provider): The connected provider that serves the new judge.
-        model (str): The judge model.
-        params (dict): The parameters of the judge, all of them.
+        judges (Sequence[Judge]): All judges of the new project.
+        reference_judge, summary_judge (str | None): Ids of judges, or off.
+        known (Mapping): The connected providers by id, as project records.
 
     Raises:
-        ProjectError: If the model name is empty or too long, or the run does
-            not have exactly one judge.
+        ProjectError: If a provider of a judge is not connected.
     """
-    if len(project.judges) != 1:
-        raise ProjectError("only the judge of a run with one judge can change.")
-    name = model.strip()
-    if not name or len(name) > MAX_NAME_CHARS:
-        raise ProjectError(f"the judge model must be 1 to {MAX_NAME_CHARS} characters.")
-    judge = Judge(
-        id=project.judges[0].id, provider=provider.id, model=name, params=dict(params)
-    )
+    saved = {provider.id for provider in project.providers}
+    extra = {}
+    for judge in judges:
+        if judge.provider not in saved:
+            if judge.provider not in known:
+                raise ProjectError(f"unknown provider '{judge.provider}'.")
+            extra[judge.provider] = known[judge.provider]
     return replace(
         project,
-        judges=(judge,),
-        providers=_providers(project, project.candidates, (judge,), provider),
+        judges=tuple(judges),
+        reference_judge=reference_judge,
+        summary_judge=summary_judge,
+        providers=_providers(
+            project, project.candidates, judges, tuple(extra.values())
+        ),
     )
 
 

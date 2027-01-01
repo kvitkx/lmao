@@ -285,14 +285,15 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
     };
     return {
         schema_version: 9,
-        judges: [],
+        judges: [{ id: "judge", provider: "local", model: JUDGE }],
+        reference_judge: "judge",
+        summary_judge: "judge",
         human: null,
         task_id: taskId,
         judge_model: JUDGE,
         judge_provider: "local",
         mode: "local",
         judge_is_candidate: false,
-        mixed_judges: false,
         status: "completed",
         error: null,
         error_kind: null,

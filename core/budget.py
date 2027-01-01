@@ -8,6 +8,7 @@ so the estimate follows them when they change.
 
 import math
 
+from .form import judges_of
 from .prompts import (
     GRADER_SYSTEM,
     MAX_ANSWER_WORDS,
@@ -66,17 +67,49 @@ def _summary_chars(candidates: list) -> int:
 
 
 def estimate(payload: dict) -> dict:
-    """Estimates what the judge will do in a run.
+    """Estimates what the judges will do in a run.
 
     Args:
         payload (dict): The same payload as /api/evaluate, already validated:
-            candidates, test_cases and an optional base_rationale.
+            judges, reference_judge, summary_judge, candidates, test_cases and
+            an optional base_rationale.
 
     Returns:
         dict: judge_calls (references, grades, summary, total), tokens (input,
             output and total, each a low/high range) and sent_chars (the
-            characters of all judge prompts, a low/high range).
+            characters of all judge prompts, a low/high range), for all judges
+            together; and `judges`, the same for each judge with its `id`.
     """
+    ids = [judge.id for judge in judges_of(payload)]
+    shares = [_share(payload, judge_id) for judge_id in ids]
+    judges = [
+        {"id": judge_id, **_totals([share])} for judge_id, share in zip(ids, shares)
+    ]
+    return {**_totals(shares), "judges": judges}
+
+
+def _totals(shares: list[dict]) -> dict:
+    """The sum of the shares of some judges, in the shape of `estimate`."""
+
+    def sums(name: str, size: int = 2) -> list[int]:
+        return [sum(share[name][i] for share in shares) for i in range(size)]
+
+    calls = dict(zip(("references", "grades", "summary"), sums("calls", 3)))
+    chars, output = sums("chars"), sums("output")
+    tokens_in = [math.ceil(size / CHARS_PER_TOKEN) for size in chars]
+    return {
+        "judge_calls": {**calls, "total": sum(calls.values())},
+        "tokens": {
+            "input": _range(*tokens_in),
+            "output": _range(*output),
+            "total": _range(*(tokens_in[side] + output[side] for side in _SIDES)),
+        },
+        "sent_chars": _range(*chars),
+    }
+
+
+def _share(payload: dict, judge_id: str) -> dict:
+    """The calls, prompt characters and output tokens of one judge."""
     cases = payload["test_cases"]
     given = payload["candidates"]
     # Entries are all measured, even two on one model; plain names only once.
@@ -88,10 +121,8 @@ def estimate(payload: dict) -> dict:
     generated = [
         case
         for case in cases
-        if payload.get("references", True) and not _reference_of(case)
+        if payload.get("reference_judge") == judge_id and not _reference_of(case)
     ]
-    grades = len(cases) * len(candidates)
-
     chars = [0, 0]
     output = [0, 0]
 
@@ -115,25 +146,17 @@ def estimate(payload: dict) -> dict:
             chars[side] += (len(GRADER_SYSTEM) + len(prompt)) * len(candidates)
             output[side] += GRADE_OUTPUT_TOKENS[side] * len(candidates)
 
-    summary = _summary_chars(candidates)
-    for side in _SIDES:
-        chars[side] += summary
-        output[side] += SUMMARY_OUTPUT_TOKENS[side]
+    writes_summary = payload.get("summary_judge") == judge_id
+    if writes_summary:
+        summary = _summary_chars(candidates)
+        for side in _SIDES:
+            chars[side] += summary
+            output[side] += SUMMARY_OUTPUT_TOKENS[side]
 
-    tokens_in = [math.ceil(size / CHARS_PER_TOKEN) for size in chars]
     return {
-        "judge_calls": {
-            "references": len(generated),
-            "grades": grades,
-            "summary": 1,
-            "total": len(generated) + grades + 1,
-        },
-        "tokens": {
-            "input": _range(*tokens_in),
-            "output": _range(*output),
-            "total": _range(*(tokens_in[side] + output[side] for side in _SIDES)),
-        },
-        "sent_chars": _range(*chars),
+        "calls": [len(generated), len(cases) * len(candidates), int(writes_summary)],
+        "chars": chars,
+        "output": output,
     }
 
 

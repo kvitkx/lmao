@@ -15,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from payloads import judged
 
 from core.checkpoint import replay_events
 from core.evaluator import EvaluationPipeline, JudgeQueue
@@ -299,7 +300,7 @@ def make_payload(**overrides):
         ],
     }
     payload.update(overrides)
-    return payload
+    return judged(payload)
 
 
 def run(pipeline, payload=None, judge_provider=None, task_id=TASK_ID):
@@ -1533,7 +1534,7 @@ def test_the_error_of_a_call_is_not_hidden_by_a_failed_unload():
 def test_without_reference_and_summary_the_judge_only_grades():
     pipeline = Pipeline(FakeOllama(grades=[ok(grade_json(90)), ok(grade_json(40))]))
 
-    events = run(pipeline, make_payload(references=False, summary=False))
+    events = run(pipeline, make_payload(reference_judge=None, summary_judge=None))
 
     types = [event["type"] for event in events]
     assert "summary_start" not in types

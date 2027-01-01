@@ -5,6 +5,7 @@ import sqlite3
 import threading
 
 import pytest
+from payloads import judged
 
 from core.evaluator import EvaluationPipeline
 from core.form import build_project
@@ -42,13 +43,15 @@ PROVIDERS = {
 
 
 def _payload(judge_provider="local", candidates=("cand-a",), questions=1):
-    return {
-        "judge_provider": judge_provider,
-        "judge": "judge",
-        "candidate_provider": "local",
-        "candidates": list(candidates),
-        "test_cases": [{"question": f"Q{i}?"} for i in range(1, questions + 1)],
-    }
+    return judged(
+        {
+            "judge_provider": judge_provider,
+            "judge": "judge",
+            "candidate_provider": "local",
+            "candidates": list(candidates),
+            "test_cases": [{"question": f"Q{i}?"} for i in range(1, questions + 1)],
+        }
+    )
 
 
 class _RecordingProvider(Provider):

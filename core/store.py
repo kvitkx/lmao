@@ -41,7 +41,6 @@ from .checkpoint import (
     RUN_RUNNING,
     RUN_STOPPED,
 )
-from .edits import GRADE_MODES, REGRADE_ALL
 from .events import PERSISTENT_EVENT_TYPES
 from .host import host_label
 from .kinds import PROVIDER_KINDS
@@ -259,6 +258,8 @@ CREATE TABLE resets (
     kind TEXT NOT NULL CHECK (kind IN ('reference', 'answer', 'grade', 'analysis')),
     question_id TEXT,
     candidate_id TEXT,
+    -- The judge of a grade reset. NULL resets the grades of every judge.
+    judge_id TEXT,
     reason TEXT,
     at TEXT NOT NULL
 );
@@ -324,6 +325,7 @@ CREATE VIEW latest_grades AS
         SELECT 1 FROM resets x JOIN answers a ON a.id = g.answer_id
         WHERE x.kind = 'grade' AND x.candidate_id = a.candidate_id
           AND x.question_id = a.question_id AND x.id > g.id
+          AND (x.judge_id IS NULL OR x.judge_id = g.judge_id)
     );
 """
 
@@ -503,7 +505,6 @@ class Results:
         summary (dict | None): The stored analysis, if it still describes the
             results.
         done (int): The number of finished steps.
-        mixed_judges (bool): Whether one judge id graded in two different ways.
         human_scores (dict): Answer id to its human score.
         sampled_questions (list): The questions of the human sample.
         review (dict): See `Store.review_progress`.
@@ -519,7 +520,6 @@ class Results:
     footprints: dict[str, dict]
     summary: dict | None
     done: int
-    mixed_judges: bool
     human_scores: dict[str, int]
     sampled_questions: list[str]
     review: dict[str, int]
@@ -1530,17 +1530,20 @@ class Store:
         question_id: str,
         candidate_id: str | None = None,
         *,
+        judge_id: str | None = None,
         reason: str | None = None,
     ) -> None:
         """Makes a step to be done again on the next resume.
 
         `answer`: the answer of the slot and its grade. `grade`: only the grade.
         `reference`: the reference of the question and the grades made against
-        it. The summary is made again in every case.
+        it. The summary is made again in every case. With `judge_id`, a `grade`
+        reset takes only the grade of that judge.
 
         Raises:
-            ValueError: For an unknown kind, or a candidate given for a reference.
-            StoreError: For an unknown question or candidate.
+            ValueError: For an unknown kind, a candidate given for a reference,
+                or a judge given for another kind than `grade`.
+            StoreError: For an unknown question, candidate or judge.
         """
         if kind not in RESET_KINDS:
             raise ValueError(f"kind must be one of {RESET_KINDS}.")
@@ -1552,6 +1555,11 @@ class Store:
                 )
         elif candidate_id not in self._candidate_ids:
             raise StoreError(f"unknown candidate '{candidate_id}'.")
+        if judge_id is not None:
+            if kind != "grade":
+                raise ValueError("only a grade belongs to a judge.")
+            if judge_id not in self.profiles:
+                raise StoreError(f"unknown judge '{judge_id}'.")
         with self._lock, self._conn:
             if kind == "reference":
                 self._reset_question(question_id, reason)
@@ -1561,6 +1569,7 @@ class Store:
                     kind=kind,
                     question_id=question_id,
                     candidate_id=candidate_id,
+                    judge_id=judge_id,
                     reason=reason,
                 )
             self._reopen()
@@ -1603,68 +1612,66 @@ class Store:
                 )
         _insert_profiles(self._conn, project)
 
-    def change_judge(
+    def change_judges(
         self,
         project: Project,
         *,
-        grade_mode: str,
         mode: str | None = None,
         exposures: Mapping[str, str] | None = None,
     ) -> None:
-        """Puts another judge on the run.
+        """Gives the run another set of judges (see `core.edits`).
 
-        `regrade_all`: every grade is made again, and so is every reference that
-        was not provided. `grade_remaining`: the grades that were made stay;
-        only the grades that failed and the references the old judge could not
-        write are made again, besides what was never done. The answers are kept
-        in both cases.
+        A grade stays while its judge grades the same way. The grades of a judge
+        that changed its model or parameters are made again; a new judge grades
+        every answer; a removed one keeps its rows, but they no longer count.
+        When the reference judge grades differently, the generated references
+        are written again. Else only the failed ones are. The answers are kept.
 
         Args:
-            project (Project): The project with the new judge (see
-                `core.edits.with_judge`).
-            grade_mode (str): `regrade_all` or `grade_remaining`.
+            project (Project): The project with the new judges.
             mode (str, optional): The new `local` or `cloud` mode of the run.
             exposures (Mapping, optional): Where each provider is reachable.
         """
-        if grade_mode not in GRADE_MODES:
-            raise ValueError(f"grade_mode must be one of {GRADE_MODES}.")
-        models = ", ".join(judge.model for judge in project.judges)
-        reason = f"judge changed to {models} ({grade_mode})"
+
+        def writer(of: Project) -> str | None:
+            judge_id = of.reference_judge
+            if judge_id is None:
+                return None
+            return grading_profile_sha256(of, of.judge_by_id(judge_id))
+
+        reason = "judges changed"
+        rewrite = writer(project) not in (None, writer(self.project))
         with self._lock, self._conn:
             self._apply(project, mode, exposures)
-            if grade_mode == REGRADE_ALL:
-                slots = self._conn.execute(
-                    f"SELECT a.candidate_id, a.question_id FROM latest_answers a "
-                    f"WHERE {_ACTIVE}",
-                    (self._active,),
-                ).fetchall()
+            stale = []
+            for judge in project.judges:
+                profile = grading_profile_sha256(project, judge)
+                stale += [
+                    (row["candidate_id"], row["question_id"], judge.id)
+                    for row in self._conn.execute(
+                        "SELECT a.candidate_id, a.question_id FROM latest_grades g "
+                        "JOIN latest_answers a ON a.id = g.answer_id "
+                        "WHERE g.judge_id = ? AND g.profile_id != ?",
+                        (judge.id, profile),
+                    )
+                ]
+            if project.reference_judge is not None:
+                sources = dict(
+                    self._conn.execute(
+                        "SELECT question_id, source FROM latest_references"
+                    )
+                )
+                due = ("generated", "none", "off") if rewrite else ("none",)
                 for question in project.questions:
-                    if project.reference_judge and not question.reference:
-                        self._insert(
-                            "resets",
-                            kind="reference",
-                            question_id=question.id,
-                            candidate_id=None,
-                            reason=reason,
-                        )
-            else:
-                slots = self._conn.execute(
-                    "SELECT DISTINCT a.candidate_id, a.question_id FROM latest_answers a "
-                    "JOIN latest_grades g ON g.answer_id = a.id "
-                    f"WHERE g.status = ? AND {_ACTIVE}",
-                    (STATUS_JUDGE_ERROR, self._active),
-                ).fetchall()
-                unwritten = self._conn.execute(
-                    "SELECT question_id FROM latest_references WHERE source = 'none'"
-                ).fetchall()
-                for (question_id,) in unwritten:
-                    self._reset_question(question_id, reason)
-            for candidate_id, question_id in slots:
+                    if not question.reference and sources.get(question.id) in due:
+                        self._reset_question(question.id, reason)
+            for candidate_id, question_id, judge_id in stale:
                 self._insert(
                     "resets",
                     kind="grade",
                     question_id=question_id,
                     candidate_id=candidate_id,
+                    judge_id=judge_id,
                     reason=reason,
                 )
             self._insert(
@@ -1773,12 +1780,4 @@ class Store:
                 human_scores=self._human_scores(),
                 sampled_questions=self._sampled_questions(),
                 review=self.review_progress(),
-                mixed_judges=self._conn.execute(
-                    "SELECT 1 FROM latest_grades g "
-                    "JOIN latest_answers a ON a.id = g.answer_id "
-                    f"WHERE {_ACTIVE} GROUP BY g.judge_id "
-                    "HAVING COUNT(DISTINCT g.profile_id) > 1",
-                    (self._active,),
-                ).fetchone()
-                is not None,
             )

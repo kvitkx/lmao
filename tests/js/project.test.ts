@@ -5,14 +5,14 @@ import * as lib from "../../frontend/project.ts";
 import type { ModelEntry, Provider } from "../../frontend/providers.ts";
 
 const project = (fields: Partial<lib.ImportedProject> = {}): lib.ImportedProject => ({
-    judge_provider: "local",
-    judge: "j",
+    judges: [{ id: "judge", provider: "local", model: "j", params: {} }],
+    reference_judge: "judge",
+    summary_judge: "judge",
     candidate_provider: "local",
     candidates: ["a", "b"],
     base_rationale: "",
     test_cases: [],
     candidate_params: {},
-    judge_params: {},
     scoring: {},
     execution: {},
     provider_issues: { local: "bound" },
@@ -81,8 +81,7 @@ test("planImport names a provider that is missing or in conflict once and select
 test("planImport: an api judge is named by hand, so its list does not decide", () => {
     const plan = lib.planImport(
         project({
-            judge_provider: "openai",
-            judge: "gpt-4.1-mini",
+            judges: [{ id: "judge", provider: "openai", model: "gpt-4.1-mini", params: {} }],
             provider_issues: { openai: "bound", local: "bound" },
         }),
         [host("local"), host("openai", "openai_compat")],

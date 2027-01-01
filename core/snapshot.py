@@ -144,7 +144,8 @@ def build_snapshot(store: Store) -> dict:
             for c in project.candidates
             for j in project.judges
         ),
-        "mixed_judges": rows.mixed_judges,
+        "reference_judge": project.reference_judge,
+        "summary_judge": project.summary_judge,
         "human": {
             "percent": project.human.percent,
             "mode": project.human.mode,

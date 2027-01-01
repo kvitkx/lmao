@@ -204,14 +204,15 @@ export interface Results {
     schema_version: 9;
     /** Every judge of the run. Empty for a run that only measures speed. */
     judges: { id: string; provider: string; model: string }[];
+    /** The ids of the judges with a role. Null turns the role off. */
+    reference_judge: string | null;
+    summary_judge: string | null;
     task_id: string;
     judge_model: string;
     /** The id of the provider that served the judge. */
     judge_provider: string;
     mode: Mode;
     judge_is_candidate: boolean;
-    /** The current grades come from more than one grading profile (judge). */
-    mixed_judges: boolean;
     /** The human control sample, its questions and how far the review is. */
     human: {
         percent: number;

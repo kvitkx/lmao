@@ -58,8 +58,9 @@ export function payloadCandidates(
 // Reply of POST /api/project/import: the setup form, in the shape of the
 // /api/evaluate payload, and how the providers of the file stand.
 export interface ImportedProject {
-    judge_provider?: string;
-    judge?: string;
+    judges?: { id: string; provider: string; model: string; params: Record<string, ParamValue> }[];
+    reference_judge?: string | null;
+    summary_judge?: string | null;
     candidate_provider?: string;
     candidates?: string[];
     candidate_entries?: CandidateEntry[];
@@ -114,16 +115,20 @@ export function planImport(
 
     let judgeProvider: string | null = null;
     let judge: string | null = null;
-    const judgeId = project.judge_provider;
-    if (judgeId !== undefined && project.judge !== undefined) {
+    const first = project.judges?.[0];
+    const judgeId = first?.provider;
+    if ((project.judges?.length ?? 0) > 1) {
+        notes.push("the setup form takes one judge: the first one is used");
+    }
+    if (judgeId !== undefined && first !== undefined) {
         if (usable(judgeId)) {
             judgeProvider = judgeId;
             const list = lists[judgeId];
             const host = byId.get(judgeId) as Provider;
-            if (namesByHand(host) || list === undefined || list.some((m) => m.name === project.judge)) {
-                judge = project.judge;
+            if (namesByHand(host) || list === undefined || list.some((m) => m.name === first.model)) {
+                judge = first.model;
             } else {
-                notes.push(`judge ${project.judge} is not installed`);
+                notes.push(`judge ${first.model} is not installed`);
             }
         } else {
             notes.push(unusable(judgeId, project.provider_issues[judgeId]));

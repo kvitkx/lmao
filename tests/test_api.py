@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from payloads import judged
 
 from api import evaluation
 from api.clients import RunFacts
@@ -54,7 +55,7 @@ def _payload(**overrides):
         "test_cases": [{"tag": "My Tag!", "question": "Q"}],
     }
     payload.update(overrides)
-    return payload
+    return judged(payload)
 
 
 @pytest.fixture
@@ -1396,7 +1397,7 @@ def test_validation_of_both_candidate_formats(changes, fragment):
         **changes,
     }
 
-    error = validate_payload(payload)
+    error = validate_payload(judged(payload))
 
     assert error is None if fragment is None else fragment in error
 
@@ -1411,7 +1412,7 @@ def test_a_null_candidate_field_is_an_omitted_one(key):
         "test_cases": [{"question": "q"}],
     }
 
-    assert validate_payload(payload) is None
+    assert validate_payload(judged(payload)) is None
 
 
 def test_an_unknown_export_theme_is_refused(client):

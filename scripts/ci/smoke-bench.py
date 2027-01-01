@@ -36,8 +36,9 @@ def _build_run(directory: str) -> Store:
     providers = {"local": Provider("local", "ollama", "http://localhost:11434")}
     project = build_project(
         {
-            "judge_provider": "local",
-            "judge": "judge",
+            "judges": [{"provider": "local", "model": "judge"}],
+            "reference_judge": "judge",
+            "summary_judge": "judge",
             "candidate_provider": "local",
             "candidates": [f"model-{i}" for i in range(1, MODELS + 1)],
             "test_cases": [

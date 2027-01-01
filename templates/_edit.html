@@ -11,7 +11,6 @@
         {{ ui.section_label("01 judge") }}
         <div class="flex flex-wrap items-center gap-12">
             <span class="break-words" x-text="judgeLine"></span>
-            <span x-show="results?.mixed_judges" x-cloak>{{ ui.badge("'graded by more than one judge'", "'warn'") }}</span>
         </div>
         <p class="text-fg-muted break-words">the answers are kept. the run is left stopped: resume does the work.</p>
 
@@ -30,18 +29,7 @@
             </template>
         </datalist>
 
-        <div class="flex flex-col gap-8">
-            <span class="text-fg-muted">grades</span>
-            <div class="flex" role="radiogroup" aria-label="grading mode">
-                <template x-for="o in gradeModes" :key="o.value">
-                    <button type="button" role="radio" :aria-checked="editMode === o.value"
-                            @click="editMode = o.value" class="px-15 py-9 border"
-                            :class="editMode === o.value ? 'bg-fg text-bg border-fg' : 'border-line text-fg-muted hover:text-fg'"
-                            x-text="o.label"></button>
-                </template>
-            </div>
-            <p class="text-fg-muted break-words" x-text="gradeModeHint"></p>
-        </div>
+        <p class="text-fg-muted break-words">the grades of the old judge are made again, and so are the references it generated. the answers are kept.</p>
 
         {{ ui.confirm_notice("editNotice", "confirmEdit()") }}
         <button type="button" @click="changeJudge()" :disabled="editBusy"

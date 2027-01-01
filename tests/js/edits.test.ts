@@ -33,10 +33,3 @@ test("addableModels leaves out the models that are candidates", () => {
     assert.deepEqual(lib.addableModels(models, []), models);
 });
 
-test("the two grading modes are the ones the server knows, the default first", () => {
-    assert.deepEqual(
-        lib.GRADE_MODES.map((option) => option.value),
-        ["regrade_all", "grade_remaining"],
-    );
-    assert.ok(lib.GRADE_MODES.every((option) => option.hint));
-});

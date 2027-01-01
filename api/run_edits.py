@@ -9,22 +9,19 @@ from flask import Blueprint, jsonify
 
 from core.checkpoint import RUN_AWAITING_REVIEW, RUN_COMPLETED
 from core.edits import (
-    GRADE_MODES,
-    REGRADE_ALL,
     with_candidates,
-    with_judge,
+    with_judges,
     without_candidate,
 )
-from core.form import judge_params_of
+from core.form import judges_of, role_of
 from core.kinds import PROVIDER_KINDS
 from core.project import Project, ProjectError
-from core.registry import ID_RE
 from core.store import RESET_KINDS, Store, StoreError
 
 from .clients import RunFacts, describe_run, known_providers, record_of
 from .errors import ApiError
 from .services import Services, get_services
-from .validation import json_object
+from .validation import json_object, judges_error
 
 bp = Blueprint("run_edits", __name__)
 
@@ -65,50 +62,49 @@ def _reply(store: Store, task_id: str, **extra):
     ), 200
 
 
-@bp.post("/api/results/<task_id>/judge")
-def change_judge(task_id: str):
-    """Puts another judge on a saved run.
+@bp.put("/api/results/<task_id>/judges")
+def change_judges(task_id: str):
+    """Replaces the judges of a saved run.
 
-    Expects judge_provider and judge, optionally judge_params and `mode`:
-    `regrade_all` (the default: every grade, and every reference that was not
-    provided, is made again) or `grade_remaining` (the grades that were made
-    stay; failed grades and references that could not be written are made
-    again). The answers are kept. A destination or a cloud route nobody
-    confirmed is a 409 `confirmation_required`.
+    Expects judges, reference_judge and summary_judge as /api/evaluate takes
+    them. A grade stays while its judge grades the same way (see
+    `Store.change_judges`). The answers are kept. A destination or a cloud route
+    nobody confirmed is a 409 `confirmation_required`.
 
     Returns:
-        Response: task_id, status (`stopped`: resume does the work) and
-            grade_mode; or 400, 404 or 409 with the reason.
+        Response: task_id and status (`stopped`: resume does the work); or 400,
+        404 or 409 with the reason.
     """
     svc = get_services()
     data = json_object()
-    grade_mode = data.get("mode", REGRADE_ALL)
-    if grade_mode not in GRADE_MODES:
-        raise ApiError("Field 'mode' must be 'regrade_all' or 'grade_remaining'.")
-    provider_id = data.get("judge_provider")
-    model = data.get("judge")
-    if not isinstance(provider_id, str) or not ID_RE.fullmatch(provider_id):
-        raise ApiError("Field 'judge_provider' must be the id of a connected provider.")
-    if not isinstance(model, str) or not model.strip():
-        raise ApiError("Field 'judge' must be a model name.")
+    error = judges_error(data)
+    if error:
+        raise ApiError(error)
     try:
-        params = judge_params_of({"judge_params": data.get("judge_params")})
+        judges = judges_of(data)
+        reference = role_of(data, "reference_judge", judges)
+        summary = role_of(data, "summary_judge", judges)
     except ProjectError as e:
         raise ApiError(e.message) from e
 
     store = _open(svc, task_id)
     try:
-        _check_models(svc, provider_id, [model.strip()])
-        provider = known_providers(svc.providers)[provider_id]
+        for provider_id in dict.fromkeys(j.provider for j in judges):
+            models = [j.model for j in judges if j.provider == provider_id]
+            _check_models(svc, provider_id, models)
         try:
-            project = with_judge(store.project, provider, model, params)
+            project = with_judges(
+                store.project,
+                judges,
+                reference,
+                summary,
+                known_providers(svc.providers),
+            )
         except ProjectError as e:
             raise ApiError(e.message) from e
         facts = _describe(svc, project)
-        store.change_judge(
-            project, grade_mode=grade_mode, mode=facts.mode, exposures=facts.exposures
-        )
-        return _reply(store, task_id, grade_mode=grade_mode)
+        store.change_judges(project, mode=facts.mode, exposures=facts.exposures)
+        return _reply(store, task_id)
     finally:
         store.close()
 
@@ -188,7 +184,8 @@ def reset_step(task_id: str):
 
     Expects kind (`answer`, `grade` or `reference`), question_id and, except for
     a reference, candidate_id. An answer takes its grade with it, a reference
-    the grades made against it.
+    the grades made against it. A `grade` reset may name a judge_id to take only
+    the grade of that judge.
 
     Returns:
         Response: task_id and status; or 400, 404 or 409 with the reason.
@@ -198,6 +195,9 @@ def reset_step(task_id: str):
     kind = data.get("kind")
     question_id = data.get("question_id")
     candidate_id = data.get("candidate_id")
+    judge_id = data.get("judge_id")
+    if judge_id is not None and not isinstance(judge_id, str):
+        raise ApiError("Field 'judge_id' must be a judge id.")
     if kind not in RESET_KINDS:
         raise ApiError("Field 'kind' must be 'reference', 'answer' or 'grade'.")
     if not isinstance(question_id, str):
@@ -208,7 +208,9 @@ def reset_step(task_id: str):
     store = _open(svc, task_id)
     try:
         try:
-            store.reset(kind, question_id, candidate_id, reason="requested")
+            store.reset(
+                kind, question_id, candidate_id, judge_id=judge_id, reason="requested"
+            )
         except (StoreError, ValueError) as e:
             raise ApiError(str(e)) from e
         return _reply(store, task_id)

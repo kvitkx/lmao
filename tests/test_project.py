@@ -7,6 +7,7 @@ import re
 from dataclasses import replace
 
 import pytest
+from payloads import judged
 
 from core.form import build_project, partial_form_of
 from core.project import (
@@ -595,7 +596,7 @@ def _payload(**overrides):
         ],
     }
     payload.update(overrides)
-    return payload
+    return judged(payload)
 
 
 def test_a_payload_becomes_a_project_with_the_parameters_of_today():
@@ -698,14 +699,16 @@ _CONNECTED = {
 
 
 def _entries_payload(**changes):
-    return {
-        "judge_provider": "local",
-        "judge": "m",
-        "candidate_provider": "local",
-        "candidates": ["m"],
-        "test_cases": [{"question": "Why?"}],
-        **changes,
-    }
+    return judged(
+        {
+            "judge_provider": "local",
+            "judge": "m",
+            "candidate_provider": "local",
+            "candidates": ["m"],
+            "test_cases": [{"question": "Why?"}],
+            **changes,
+        }
+    )
 
 
 def test_legacy_names_are_deduplicated_and_share_the_parameters():

@@ -365,7 +365,6 @@ def test_a_complete_recipe_is_runnable_and_leaves_nothing_out(store):
 @pytest.mark.parametrize(
     "include, reason",
     [
-        ({"judge": False}, "the file has no judge record."),
         ({"candidates": ()}, "the file has no candidate record."),
         ({"questions": ()}, "the file has no question record."),
     ],
@@ -378,6 +377,10 @@ def test_a_recipe_without_a_required_part_is_not_runnable_but_importable(
     assert preview["check"]["runnable"] is False
     assert preview["check"]["importable"] is True
     assert preview["check"]["reason"] == reason
+
+
+def test_a_recipe_without_judges_is_a_speed_run(store):
+    assert _preview(store, judge=False)["check"]["runnable"] is True
 
 
 def test_a_file_too_large_to_import_is_still_runnable(store, monkeypatch):

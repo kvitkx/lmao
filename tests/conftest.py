@@ -3,6 +3,7 @@ Global pytest fixtures for the Local Model Assessment Operator.
 """
 
 import pytest
+from payloads import judged
 
 from api import create_app
 from core.form import build_project
@@ -103,13 +104,15 @@ def make_run():
         if tag is not None:
             cases[0]["tag"] = tag
         project = build_project(
-            {
-                "judge_provider": judge_provider,
-                "judge": judge,
-                "candidate_provider": "local",
-                "candidates": list(models),
-                "test_cases": cases,
-            },
+            judged(
+                {
+                    "judge_provider": judge_provider,
+                    "judge": judge,
+                    "candidate_provider": "local",
+                    "candidates": list(models),
+                    "test_cases": cases,
+                }
+            ),
             PROVIDERS,
         )
         store = Store.create(

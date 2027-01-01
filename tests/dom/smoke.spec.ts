@@ -102,8 +102,9 @@ test("a run is stopped, then resumed to its results", async ({ page }) => {
     await fillForm(page, candidate);
     await page.getByRole("button", { name: "run evaluation" }).click();
     expect(started).toEqual({
-        judge: JUDGE,
-        judge_provider: "local",
+        judges: [{ id: "judge", provider: "local", model: JUDGE }],
+        reference_judge: "judge",
+        summary_judge: "judge",
         candidate_provider: "local",
         candidates: [candidate],
         base_rationale: "",
@@ -180,8 +181,9 @@ test("a remote judge shows the budget and the request preview", async ({ page })
         page.locator("pre").filter({ hasText: "Authorization: Bearer ***" }),
     ).toBeVisible();
     expect(sent).toEqual({
-        judge: "gpt-4.1-mini",
-        judge_provider: "openai",
+        judges: [{ id: "judge", provider: "openai", model: "gpt-4.1-mini" }],
+        reference_judge: "judge",
+        summary_judge: "judge",
         candidate_provider: "local",
         candidates: [candidate],
         base_rationale: "",
