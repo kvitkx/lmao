@@ -49,7 +49,29 @@ Open the UI. Confirm that your run history and provider settings load.
    curl -sf http://127.0.0.1:2866/health
    ```
 
+## Compatibility
+
+`lmao` tests standalone provider runtimes against its real client contract (`get_version`, model listing, sizes, JSON schema output, streaming, metadata, and unload).
+
+| Provider | Supported | Verified versions | Requirements |
+| --- | --- | --- | --- |
+| Ollama | `0.18.0+` | `0.18.0`, `0.40.25` | Standalone server with `/api/tags`, `/api/ps`, `/api/version`, and `/api/generate` |
+| llama.cpp | `1.1.0+` | `server-v1.1.0` (`b12774`), `server-v1.2.0` (`b13368`) | Router mode: `--models-dir`, `--no-models-autoload`, `--models-max 1` |
+
+- `ghcr.io/ggml-org/llama.cpp:server-v1.0.0` is not published in GHCR, so `1.1.0` is the verified lower bound.
+- Older Ollama releases (`0.5.0+` for JSON schema, `0.9.0+` for `think`) are not tested in this matrix.
+
 ## Resource usage
+
+Measured on the production `app` container (`compose.prod.yaml`) across 287 one-second `docker stats` samples during startup, evaluation, and PDF export:
+
+| Metric | Min | Avg | Max | cgroup peak |
+| --- | --- | --- | --- | --- |
+| CPU | `0.01%` | `0.82%` | `36.72%` | — |
+| RAM | `41.32 MiB` | `78.52 MiB` | `104.20 MiB` | `145.7 MiB` |
+| PIDs | `5` | — | `9` | — |
+
+`OOMKilled` was `false`. The default production limits in `compose.prod.yaml` are `mem_limit: 512m` (~3.5× above the measured peak) and `cpus: 1.0`. Override them with `LMAO_APP_MEM_LIMIT` and `LMAO_APP_CPUS`.
 
 Check actual consumption during a run with:
 
