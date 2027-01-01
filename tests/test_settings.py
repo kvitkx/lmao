@@ -140,14 +140,14 @@ def test_registry_covers_every_project_param_and_keeps_old_defaults():
 def test_think_is_boolean_in_hash_and_excluded_from_options():
     assert _is_int(True) is False
     project = build_project(_payload(), PROVIDERS)
-    assert project.judge.params["think"] is False
+    assert project.judges[0].params["think"] is False
     assert project.candidates[0].params["think"] is False
 
     cand_think, cand_opts = split_params(project.candidates[0].params)
     assert cand_think is False
     assert cand_opts == {"num_predict": 1000}
 
-    judge_think, judge_opts = split_params(project.judge.params)
+    judge_think, judge_opts = split_params(project.judges[0].params)
     assert judge_think is False
     assert judge_opts == judge_options()
 

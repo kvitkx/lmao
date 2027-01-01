@@ -251,7 +251,7 @@ class Pipeline(EvaluationPipeline):
             p.id: (self.candidate if p.id == "local" else judge_client)
             for p in project.providers
         }
-        if project.judge.provider == "local" and judge is not None:
+        if project.judges[0].provider == "local" and judge is not None:
             clients["local"] = judge
         return ProviderResolver(clients)
 
@@ -265,7 +265,7 @@ class Pipeline(EvaluationPipeline):
             update_status_cb,
             self._resolver(project, judge),
             cancel=cancel,
-            mode="local" if project.judge.provider == "local" else "cloud",
+            mode="local" if project.judges[0].provider == "local" else "cloud",
         )
 
     def resume_evaluation(self, task_id, update_status_cb, judge=None, cancel=None):
@@ -829,8 +829,9 @@ def test_cloud_mode_gives_the_same_results_as_local_mode():
     cloud_results = saved(cloud, cloud_id)
 
     assert (local_results["mode"], cloud_results["mode"]) == ("local", "cloud")
-    assert stable(cloud_results["questions_results"], "judge_provider") == stable(
-        local_results["questions_results"], "judge_provider"
+    drop = ("judge_provider", "judgments")
+    assert stable(cloud_results["questions_results"], *drop) == stable(
+        local_results["questions_results"], *drop
     )
     assert cloud_results["summary"] == local_results["summary"]
     assert cloud_results["metrics"] == local_results["metrics"]
@@ -1389,7 +1390,7 @@ def test_each_phase_uses_its_own_provider_and_unloads_from_it():
             ProjectProvider("local", "ollama", None),
             ProjectProvider("judge", "ollama", None),
         ),
-        judge=dataclasses.replace(base.judge, provider="judge"),
+        judges=(dataclasses.replace(base.judges[0], provider="judge"),),
     )
     EvaluationPipeline(durable=False).run_evaluation(
         TASK_ID,
@@ -1542,3 +1543,56 @@ def test_without_reference_and_summary_the_judge_only_grades():
     assert question["no_reference"] is False
     assert results["summary"]["text"] == ""
     assert [m["n"] for m in results["summary"]["models"]] == [1, 1]
+
+
+def _with_judges(payload, *models):
+    base = build_project(payload, PROVIDERS)
+    judges = tuple(
+        dataclasses.replace(base.judges[0], id=f"j{i}", model=model)
+        for i, model in enumerate(models, 1)
+    )
+    return dataclasses.replace(
+        base,
+        judges=judges,
+        reference_judge="j1" if judges else None,
+        summary_judge="j1" if judges else None,
+    )
+
+
+@pytest.mark.parametrize("mode", ["local", "cloud"])
+def test_every_judge_grades_every_answer(mode):
+    ollama = FakeOllama()
+    events = []
+
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        _with_judges(make_payload(), "judge-a", "judge-b"),
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode=mode,
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert events[-2]["progress"] == {"done": 8, "total": 8}
+    assert len(ollama.grading_calls) == 4
+    graded = [e["judge"] for e in events if e["type"] == "grading_done"]
+    assert sorted(graded) == ["j1", "j1", "j2", "j2"]
+
+
+def test_a_run_without_a_judge_only_measures():
+    ollama = FakeOllama()
+    events = []
+
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        _with_judges(make_payload()),
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode="local",
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert events[-2]["progress"] == {"done": 3, "total": 3}
+    assert ollama.grading_calls == []
+    assert ollama.reference_calls == []
+    assert ollama.summary_calls == []

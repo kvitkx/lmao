@@ -270,7 +270,7 @@ def test_evaluate_starts_background_task(
     args = spawn.call_args.args
     assert args[:3] == (evaluation.run_task, services, task_id)
     project, providers, facts = args[3:]
-    assert (project.judge.provider, project.judge.model) == ("local", "j")
+    assert (project.judges[0].provider, project.judges[0].model) == ("local", "j")
     assert [(c.provider, c.model) for c in project.candidates] == [("local", "m")]
     assert project.provider("local").base_url == "http://localhost:11434"
     assert isinstance(providers, ProviderResolver)
@@ -288,7 +288,10 @@ def test_evaluate_lets_the_judge_live_on_another_provider(
 
     assert response.status_code == 202
     project, providers, facts = spawn.call_args.args[3:]
-    assert (project.judge.provider, project.judge.model) == ("remote", "gpt-4.1-mini")
+    assert (project.judges[0].provider, project.judges[0].model) == (
+        "remote",
+        "gpt-4.1-mini",
+    )
     assert project.provider("remote").kind == "openai_compat"
     assert providers.get("local").base_url == "http://localhost:11434"
     judge = providers.get("remote")
@@ -604,6 +607,7 @@ def _save_run(make_run, task_id="run_x_20260101_000000"):
     )
     store.add_grade(
         answer_id,
+        "judge",
         status="ok",
         category="perfect",
         score=95,

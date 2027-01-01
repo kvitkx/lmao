@@ -110,8 +110,8 @@ def test_changed_parameters_go_on_top_of_the_defaults():
         "think": False,
         "temperature": 0.2,
     }
-    assert project.judge.params["seed"] == 7
-    assert project.judge.params["temperature"] == 0
+    assert project.judges[0].params["seed"] == 7
+    assert project.judges[0].params["temperature"] == 0
 
 
 @pytest.mark.parametrize(

@@ -83,6 +83,7 @@ def _build_run(directory: str) -> Store:
             score = (q * 7 + c * 13) % 101
             store.add_grade(
                 answer_id,
+                "judge",
                 status="ok",
                 category="perfect",
                 score=score,

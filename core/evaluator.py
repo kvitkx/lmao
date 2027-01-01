@@ -37,7 +37,7 @@ from .judging import (
 )
 from .kinds import EXCLUSIVE, placement
 from .locality import locate
-from .project import Project
+from .project import Judge, Project
 from .provider import ProviderResolver, UnloadFailed, loaded
 from .registry import ProviderRecord
 from .run import PHASE_GRADING, Run, RunCancelled
@@ -50,28 +50,32 @@ MODE_CLOUD = "cloud"
 
 
 def run_mode(
-    judge: ProviderRecord, model: str, candidates: Iterable[ProviderRecord]
+    judges: Sequence[tuple[ProviderRecord, str]],
+    candidates: Iterable[ProviderRecord],
 ) -> str:
-    """`local` when the judge shares the hardware of any candidate, else `cloud`.
+    """`local` when the judges have to take turns, else `cloud`.
 
     A judge on hardware of its own (an API, a cloud model, another machine)
     grades while the candidates still answer. One that shares their hardware
-    waits its turn, one model in memory at a time. A snapshot for the report,
+    waits its turn, one model in memory at a time. Several judges also take turns
+    as soon as one of them needs hardware of its own. A snapshot for the report,
     and what picks the runner of the run.
+
+    Args:
+        judges (Sequence): The provider record and the model of every judge.
     """
-    judged = placement(
-        judge.kind, locate(judge.base_url, judge.url_source), model, judge.lane
+    placed = [
+        placement(j.kind, locate(j.base_url, j.url_source), model, j.lane)
+        for j, model in judges
+    ]
+    exclusive = {p.group for p in placed if p.lane == EXCLUSIVE}
+    shared = any(
+        placement(r.kind, locate(r.base_url, r.url_source), lane=r.lane).group
+        in exclusive
+        for r in candidates
     )
-    if judged.lane != EXCLUSIVE:
-        return MODE_CLOUD
-    for record in candidates:
-        answering = placement(
-            record.kind,
-            locate(record.base_url, record.url_source),
-            lane=record.lane,
-        )
-        if judged.group == answering.group:
-            return MODE_LOCAL
+    if not placed or shared or (len(placed) > 1 and exclusive):
+        return MODE_LOCAL
     return MODE_CLOUD
 
 
@@ -262,13 +266,18 @@ class EvaluationPipeline:
                 ),
             )
 
-        # Grading and the summary share one load of the judge.
-        judge = run.project.judge
-        with loaded(run.client(judge.provider), judge.model):
-            grade_answers(run)
-            for label, qid in skipped:
-                run.advance(PHASE_GRADING, label, qid)
-            summarize(run)
+        # One load per judge. The summary judge goes last: grading and the
+        # summary share its load.
+        judges = sorted(
+            run.project.judges, key=lambda j: j.id == run.project.summary_judge
+        )
+        for position, judge in enumerate(judges, 1):
+            with loaded(run.client(judge.provider), judge.model):
+                grade_answers(run, judge)
+                if position == len(judges):
+                    for label, qid in skipped * len(judges):
+                        run.advance(PHASE_GRADING, label, qid)
+                    summarize(run)
 
     def _run_cloud(self, run: Run) -> None:
         """Judge calls run in a pool while the candidates generate one by one."""
@@ -280,14 +289,20 @@ class EvaluationPipeline:
             }
             gradings = []
 
-            def submit_grade(reference: Future | None, answer_id: str) -> None:
+            def submit_grade(
+                reference: Future | None, judge: Judge, answer_id: str
+            ) -> None:
                 gradings.append(
-                    pool.submit(self._grade_after, reference, run, answer_id)
+                    pool.submit(self._grade_after, reference, run, judge, answer_id)
                 )
 
             # Answers saved before a stop: grade what is still ungraded.
             for item in run.store.pending_grades():
-                submit_grade(references.get(item["question_id"]), item["answer_id"])
+                submit_grade(
+                    references.get(item["question_id"]),
+                    run.project.judge_by_id(item["judge_id"]),
+                    item["answer_id"],
+                )
 
             for candidate in run.project.candidates:
 
@@ -299,11 +314,13 @@ class EvaluationPipeline:
                 ) -> None:
                     ref = references.get(question_id)
                     if status == STATUS_GENERATION_ERROR:
-                        gradings.append(
+                        gradings.extend(
                             pool.submit(self._skip_after, ref, run, label, question_id)
+                            for _ in run.project.judges
                         )
                     else:
-                        submit_grade(ref, answer_id)
+                        for judge in run.project.judges:
+                            submit_grade(ref, judge, answer_id)
 
                 answer_candidate(run, candidate, on_answer=on_answer)
 
@@ -318,11 +335,13 @@ class EvaluationPipeline:
         summarize(run)
 
     @staticmethod
-    def _grade_after(reference: Future | None, run: Run, answer_id: str) -> None:
+    def _grade_after(
+        reference: Future | None, run: Run, judge: Judge, answer_id: str
+    ) -> None:
         """Waits for the question's reference, then grades (cloud mode)."""
         if reference is not None:
             reference.result()
-        grade_answer(run, answer_id)
+        grade_answer(run, judge, answer_id)
 
     @staticmethod
     def _skip_after(

@@ -10,6 +10,7 @@ from .project import resolved_params
 from .scoring import (
     STATUS_GENERATION_ERROR,
     STATUS_JUDGE_ERROR,
+    combine_grades,
     recommend,
     summarize_questions,
 )
@@ -68,7 +69,8 @@ def build_snapshot(store: Store) -> dict:
         for candidate in project.candidates:
             answer = slots.get((question.id, candidate.id))
             if answer is not None:
-                results.append(_entry(candidate, answer, rows.grades.get(answer["id"])))
+                grades = rows.grades.get(answer["id"], ())
+                results.append(_entry(candidate, answer, grades))
         questions.append(
             {
                 "id": question.id,
@@ -102,25 +104,33 @@ def build_snapshot(store: Store) -> dict:
     limits = project.scoring.as_dict()
     summary = rows.summary
     if summary is None:
-        stats = summarize_questions(questions, labels, rows.footprints, limits)
+        stats = summarize_questions(
+            questions, labels, rows.footprints, limits, bool(project.judges)
+        )
         summary = {
             "models": stats,
             "recommendation": recommend(stats, limits),
             "text": "",
         }
 
-    judge = project.judge
+    # The first judge stands for the run where the UI shows one judge.
+    first = project.judges[0] if project.judges else None
     return {
         "schema_version": FORMAT_VERSION,
         "task_id": rows.run["run_id"],
-        "judge_model": judge.model,
-        "judge_provider": judge.provider,
+        "judges": [
+            {"id": j.id, "provider": j.provider, "model": j.model}
+            for j in project.judges
+        ],
+        "judge_model": first.model if first else "",
+        "judge_provider": first.provider if first else "",
         "mode": rows.run["mode"],
         "judge_is_candidate": any(
-            c.provider == judge.provider and c.model == judge.model
+            c.provider == j.provider and c.model == j.model
             for c in project.candidates
+            for j in project.judges
         ),
-        "mixed_judges": rows.judge_count > 1,
+        "mixed_judges": rows.mixed_judges,
         "status": rows.run["status"],
         "error": rows.run["error"],
         "error_kind": rows.run["error_kind"],
@@ -163,7 +173,7 @@ def build_snapshot(store: Store) -> dict:
             ],
         },
         "settings": {
-            "judge": resolved_params(project, judge),
+            "judge": resolved_params(project, first) if first else {},
             "candidates": {
                 c.label: resolved_params(project, c) for c in project.candidates
             },
@@ -174,8 +184,8 @@ def build_snapshot(store: Store) -> dict:
     }
 
 
-def _entry(candidate, answer, grade) -> dict:
-    """One answer with its grade and timings, flat."""
+def _entry(candidate, answer, grades) -> dict:
+    """One answer with its grades and timings, flat."""
     text = answer["text"]
     entry = {
         "model_name": candidate.label,
@@ -200,6 +210,8 @@ def _entry(candidate, answer, grade) -> dict:
         "total_time_sec": None,
         "judge_provider": None,
         "judge_model": None,
+        "disagreement": False,
+        "judgments": [],
     }
     if answer["status"] != STATUS_GENERATION_ERROR:
         total, load, evaluation = (
@@ -224,16 +236,42 @@ def _entry(candidate, answer, grade) -> dict:
             eval_time_sec=evaluation,
             total_time_sec=total,
         )
-    if grade is not None:
-        entry.update(
-            judge_provider=grade["judge_provider"], judge_model=grade["judge_model"]
-        )
-        if grade["status"] == STATUS_JUDGE_ERROR:
-            entry.update(status=STATUS_JUDGE_ERROR, error=grade["error"])
-        else:
-            entry.update(
-                category=grade["category"],
-                score=grade["score"],
-                comment=grade["comment"],
-            )
+    if grades:
+        _add_grades(entry, grades)
     return entry
+
+
+def _add_grades(entry: dict, grades) -> None:
+    judgments = [
+        {
+            "judge": g["judge_id"],
+            "judge_provider": g["judge_provider"],
+            "judge_model": g["judge_model"],
+            "status": g["status"],
+            "category": g["category"],
+            "score": g["score"],
+            "comment": g["comment"],
+            "error": g["error"],
+        }
+        for g in grades
+    ]
+    verdict = combine_grades(judgments)
+    graded = [j for j in judgments if j["status"] != STATUS_JUDGE_ERROR]
+    entry.update(
+        judgments=judgments,
+        judge_provider=judgments[0]["judge_provider"],
+        judge_model=", ".join(j["judge_model"] for j in judgments),
+        disagreement=verdict.disagreement,
+    )
+    if verdict.status == STATUS_JUDGE_ERROR:
+        entry.update(status=STATUS_JUDGE_ERROR, error=judgments[0]["error"])
+        return
+    comments = [
+        j["comment"] if len(judgments) == 1 else f"{j['judge_model']}: {j['comment']}"
+        for j in graded
+    ]
+    entry.update(
+        category=verdict.category,
+        score=verdict.score,
+        comment="\n\n".join(comments),
+    )

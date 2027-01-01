@@ -26,14 +26,14 @@ GRADE_MODES = (REGRADE_ALL, GRADE_REMAINING)
 def _providers(
     project: Project,
     candidates: Sequence[Candidate],
-    judge: Judge,
+    judges: Sequence[Judge],
     extra: Provider | None = None,
 ) -> tuple[Provider, ...]:
     """The providers that the judge and the candidates name, and no others."""
     known = {provider.id: provider for provider in project.providers}
     if extra is not None:
         known.setdefault(extra.id, extra)
-    used = {judge.provider, *(c.provider for c in candidates)}
+    used = {*(j.provider for j in judges), *(c.provider for c in candidates)}
     return tuple(provider for provider in known.values() if provider.id in used)
 
 
@@ -48,18 +48,21 @@ def with_judge(
         params (dict): The parameters of the judge, all of them.
 
     Raises:
-        ProjectError: If the model name is empty or too long.
+        ProjectError: If the model name is empty or too long, or the run does
+            not have exactly one judge.
     """
+    if len(project.judges) != 1:
+        raise ProjectError("only the judge of a run with one judge can change.")
     name = model.strip()
     if not name or len(name) > MAX_NAME_CHARS:
         raise ProjectError(f"the judge model must be 1 to {MAX_NAME_CHARS} characters.")
     judge = Judge(
-        id=project.judge.id, provider=provider.id, model=name, params=dict(params)
+        id=project.judges[0].id, provider=provider.id, model=name, params=dict(params)
     )
     return replace(
         project,
-        judge=judge,
-        providers=_providers(project, project.candidates, judge, provider),
+        judges=(judge,),
+        providers=_providers(project, project.candidates, (judge,), provider),
     )
 
 
@@ -125,5 +128,5 @@ def without_candidate(project: Project, candidate_id: str) -> Project:
     if not left:
         raise ProjectError("a run needs at least one candidate.")
     return replace(
-        project, candidates=left, providers=_providers(project, left, project.judge)
+        project, candidates=left, providers=_providers(project, left, project.judges)
     )

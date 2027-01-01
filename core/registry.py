@@ -821,7 +821,8 @@ def resolve_clients(
         ValidationError: When policy denies a route or a local model is missing.
     """
     models: dict[str, list[str]] = {provider.id: [] for provider in project.providers}
-    models[project.judge.provider].append(project.judge.model)
+    for judge in project.judges:
+        models[judge.provider].append(judge.model)
     for candidate in project.candidates:
         models[candidate.provider].append(candidate.model)
 

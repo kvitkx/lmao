@@ -55,7 +55,7 @@ from .run import (
     PHASE_SUMMARY,
     step_key,
 )
-from .scoring import STATUS_GENERATION_ERROR, STATUS_JUDGE_ERROR
+from .scoring import STATUS_GENERATION_ERROR, STATUS_JUDGE_ERROR, combine_grades
 
 FORMAT_VERSION = 9
 _PAGE_SIZE = 500
@@ -205,6 +205,7 @@ CREATE TABLE grades (
     id TEXT NOT NULL UNIQUE,
     answer_id TEXT NOT NULL REFERENCES answers (id),
     reference_id TEXT REFERENCES reference_answers (id),
+    judge_id TEXT NOT NULL,
     profile_id TEXT NOT NULL REFERENCES grading_profiles (id),
     status TEXT NOT NULL CHECK (status IN ('ok', 'judge_error')),
     category TEXT,
@@ -214,7 +215,7 @@ CREATE TABLE grades (
     call_id TEXT REFERENCES calls (id),
     at TEXT NOT NULL
 );
-CREATE INDEX grades_answer ON grades (answer_id, seq);
+CREATE INDEX grades_answer ON grades (answer_id, judge_id, seq);
 
 CREATE TABLE resets (
     seq INTEGER PRIMARY KEY,
@@ -269,19 +270,16 @@ CREATE VIEW latest_answers AS
 
 CREATE VIEW latest_grades AS
     SELECT g.* FROM grades g
-    WHERE g.seq = (SELECT MAX(h.seq) FROM grades h WHERE h.answer_id = g.answer_id)
+    WHERE g.seq = (
+        SELECT MAX(h.seq) FROM grades h
+        WHERE h.answer_id = g.answer_id AND h.judge_id = g.judge_id
+    )
     AND NOT EXISTS (
         SELECT 1 FROM resets x JOIN answers a ON a.id = g.answer_id
         WHERE x.kind = 'grade' AND x.candidate_id = a.candidate_id
           AND x.question_id = a.question_id AND x.id > g.id
     );
 """
-
-# An answer is graded when it has a grade row, or when there is nothing to grade.
-_GRADED = (
-    "(a.status = 'generation_error' "
-    "OR EXISTS (SELECT 1 FROM latest_grades g WHERE g.answer_id = a.id))"
-)
 
 # The candidates of the definition: a removed candidate keeps its rows, which no
 # longer count. One bound parameter, a JSON list of ids (`Store._active`).
@@ -295,9 +293,10 @@ FROM latest_answers a LEFT JOIN calls c ON c.id = a.call_id
 """
 
 _GRADES_SQL = """
-SELECT g.answer_id, g.status, g.category, g.score, g.comment, g.error,
+SELECT g.answer_id, g.judge_id, g.status, g.category, g.score, g.comment, g.error,
        p.provider_id AS judge_provider, p.model AS judge_model
 FROM latest_grades g JOIN grading_profiles p ON p.id = g.profile_id
+JOIN json_each(?) j ON j.value = g.judge_id
 """
 
 
@@ -351,8 +350,10 @@ def _new_id() -> str:
 
 
 def total_steps(project: Project) -> int:
-    """Q * (1 + 2M) references, answers and grades, plus the summary if on."""
-    steps = len(project.questions) * (1 + 2 * len(project.candidates))
+    """Q * (1 + M + M * N) references, answers and grades (N judges), plus the
+    summary if on."""
+    per_question = 1 + len(project.candidates) * (1 + len(project.judges))
+    steps = len(project.questions) * per_question
     return steps + (project.summary_judge is not None)
 
 
@@ -447,27 +448,46 @@ class Results:
 
     Attributes:
         references (dict): Question id to (text, source) of its latest reference.
-        grades (dict): Answer id to the row of its latest grade.
+        grades (dict): Answer id to the latest grade of each judge, in the order
+            of the judges.
         hosts (list[str]): The labels of the machines that made calls, in the
             order of their first call.
         footprints (dict): See `Store.footprints`.
         summary (dict | None): The stored analysis, if it still describes the
             results.
         done (int): The number of finished steps.
-        judge_count (int): How many grading profiles the current grades use.
+        mixed_judges (bool): Whether one judge id graded in two different ways.
     """
 
     run: dict
     references: dict[str, tuple[str | None, str]]
     answers: list[sqlite3.Row]
-    grades: dict[str, sqlite3.Row]
+    grades: dict[str, list[sqlite3.Row]]
     models: list[sqlite3.Row]
     providers: list[sqlite3.Row]
     hosts: list[str]
     footprints: dict[str, dict]
     summary: dict | None
     done: int
-    judge_count: int
+    mixed_judges: bool
+
+
+def _insert_profiles(connection: sqlite3.Connection, project: Project) -> None:
+    """Saves how each judge grades. Judges that grade alike share a profile."""
+    connection.executemany(
+        "INSERT OR IGNORE INTO grading_profiles (id, provider_id, model, params, at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [
+            (
+                grading_profile_sha256(project, judge),
+                judge.provider,
+                judge.model,
+                json.dumps(resolved_params(project, judge), sort_keys=True),
+                _now(),
+            )
+            for judge in project.judges
+        ],
+    )
 
 
 # --- the store --------------------------------------------------------------
@@ -492,7 +512,10 @@ class Store:
         """Takes a project as the definition of the run: everything derived
         from it."""
         self.project = project
-        self.profile_id = grading_profile_sha256(project)
+        self.profiles = {
+            judge.id: grading_profile_sha256(project, judge) for judge in project.judges
+        }
+        self._judges = json.dumps([judge.id for judge in project.judges])
         self._questions = {q.id: q for q in project.questions}
         self._question_ids = set(self._questions)
         self._candidate_ids = {c.id for c in project.candidates}
@@ -552,7 +575,6 @@ class Store:
             connection.executescript(_SCHEMA)
             connection.execute(f"PRAGMA user_version = {FORMAT_VERSION}")
             layers = layer_hashes(project)
-            profile = project.judge
             with connection:
                 connection.execute(
                     "INSERT INTO run (id, run_id, title, definition, "
@@ -590,17 +612,7 @@ class Store:
                         for p in project.providers
                     ],
                 )
-                connection.execute(
-                    "INSERT INTO grading_profiles (id, provider_id, model, params, at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (
-                        grading_profile_sha256(project),
-                        profile.provider,
-                        profile.model,
-                        json.dumps(resolved_params(project, profile), sort_keys=True),
-                        _now(),
-                    ),
-                )
+                _insert_profiles(connection, project)
         except BaseException:
             connection.close()
             for suffix in ("", "-wal", "-shm"):
@@ -866,6 +878,7 @@ class Store:
     def add_grade(
         self,
         answer_id: str,
+        judge_id: str,
         *,
         status: str,
         category: str | None,
@@ -874,8 +887,8 @@ class Store:
         error: str | None,
         call_id: str | None,
     ) -> str:
-        """Records the judge's grade of an answer, or the failure to get one. It
-        finishes the grading step. The reference it was graded against is the
+        """Records one judge's grade of an answer, or the failure to get one. It
+        finishes that grading step. The reference it was graded against is the
         latest one of the question."""
         with self._lock, self._conn:
             row = self._conn.execute(
@@ -890,7 +903,8 @@ class Store:
                 "grades",
                 answer_id=answer_id,
                 reference_id=row[0],
-                profile_id=self.profile_id,
+                judge_id=judge_id,
+                profile_id=self.profiles[judge_id],
                 status=status,
                 category=category,
                 score=score,
@@ -905,7 +919,7 @@ class Store:
         with self._lock, self._conn:
             return self._insert(
                 "analyses",
-                profile_id=self.profile_id,
+                profile_id=self.profiles.get(self.project.summary_judge),
                 scoring=json.dumps(self.project.scoring.as_dict()),
                 summary=json.dumps(summary),
                 call_id=call_id,
@@ -919,29 +933,41 @@ class Store:
 
     def finished_steps(self) -> set[str]:
         """The keys of the finished steps, as the run counts them
-        (`phase:model:question`), derived from the result rows."""
-        judge = self.project.judge.model
+        (`phase:model:question`, with the judge id after the grading of one of
+        several judges), derived from the result rows."""
+        several = len(self.project.judges) > 1
         labels = {c.id: c.label for c in self.project.candidates}
         steps = set()
         with self._lock:
             for (question,) in self._conn.execute(
                 "SELECT question_id FROM latest_references"
             ):
-                steps.add(step_key(PHASE_REFERENCE, judge, question))
+                steps.add(
+                    step_key(PHASE_REFERENCE, self._judge_model("reference"), question)
+                )
             for candidate, question in self._conn.execute(
                 "SELECT candidate_id, question_id FROM latest_answers"
             ):
                 if candidate in labels:
                     steps.add(step_key(PHASE_ANSWER, labels[candidate], question))
-            for candidate, question in self._conn.execute(
-                f"SELECT a.candidate_id, a.question_id FROM latest_answers a "
-                f"WHERE {_GRADED}"
+            for candidate, question, status, judge_id in self._conn.execute(
+                "SELECT a.candidate_id, a.question_id, a.status, j.value "
+                "FROM latest_answers a, json_each(?) j "
+                "WHERE a.status = ? OR EXISTS (SELECT 1 FROM latest_grades g "
+                "WHERE g.answer_id = a.id AND g.judge_id = j.value)",
+                (self._judges, STATUS_GENERATION_ERROR),
             ):
                 if candidate in labels:
-                    steps.add(step_key(PHASE_GRADING, labels[candidate], question))
+                    key = step_key(PHASE_GRADING, labels[candidate], question)
+                    steps.add(f"{key}:{judge_id}" if several else key)
             if self._current_analysis() is not None:
-                steps.add(step_key(PHASE_SUMMARY, judge))
+                steps.add(step_key(PHASE_SUMMARY, self._judge_model("summary")))
         return steps
+
+    def _judge_model(self, role: str) -> str:
+        """The model of the judge with a role, empty when the role is off."""
+        judge_id = getattr(self.project, f"{role}_judge")
+        return "" if judge_id is None else self.project.judge_by_id(judge_id).model
 
     def done_count(self) -> int:
         """How many steps are finished: `len(finished_steps())` without building
@@ -955,9 +981,11 @@ class Store:
                     f"SELECT COUNT(*) FROM latest_answers a WHERE {_ACTIVE}", active
                 ).fetchone()[0]
                 + one(
-                    f"SELECT COUNT(*) FROM latest_answers a "
-                    f"WHERE {_GRADED} AND {_ACTIVE}",
-                    active,
+                    f"SELECT COUNT(*) FROM latest_answers a, json_each(?) j "
+                    f"WHERE (a.status = ? OR EXISTS (SELECT 1 FROM latest_grades g "
+                    f"WHERE g.answer_id = a.id AND g.judge_id = j.value)) "
+                    f"AND {_ACTIVE}",
+                    (self._judges, STATUS_GENERATION_ERROR, self._active),
                 ).fetchone()[0]
                 + (1 if self._current_analysis() is not None else 0)
             )
@@ -1000,28 +1028,55 @@ class Store:
             if question.id not in done:
                 yield question
 
-    def pending_grades(self) -> Iterator[dict]:
-        """Latest answers of the candidates of the run that still need grading
-        (excludes generation errors)."""
-        last_seq = 0
+    def pending_grades(self, judge_id: str | None = None) -> Iterator[dict]:
+        """Latest answers of the candidates of the run that a judge still has to
+        grade, one item per judge (excludes generation errors).
+
+        Args:
+            judge_id (str, optional): Only the work of this judge.
+        """
+        judges = self._judges if judge_id is None else json.dumps([judge_id])
+        last = (0, -1)
         while True:
             with self._lock:
                 rows = self._conn.execute(
-                    f"SELECT a.seq, a.id, a.candidate_id, a.question_id "
-                    f"FROM latest_answers a "
-                    f"WHERE NOT ({_GRADED}) AND {_ACTIVE} AND a.seq > ? "
-                    f"ORDER BY a.seq LIMIT ?",
-                    (self._active, last_seq, _PAGE_SIZE),
+                    f"SELECT a.seq, j.key, a.id, a.candidate_id, a.question_id, "
+                    f"j.value FROM latest_answers a, json_each(?) j "
+                    f"WHERE a.status != ? AND NOT EXISTS (SELECT 1 FROM latest_grades g "
+                    f"WHERE g.answer_id = a.id AND g.judge_id = j.value) "
+                    f"AND {_ACTIVE} AND (a.seq, j.key) > (?, ?) "
+                    f"ORDER BY a.seq, j.key LIMIT ?",
+                    (
+                        judges,
+                        STATUS_GENERATION_ERROR,
+                        self._active,
+                        *last,
+                        _PAGE_SIZE,
+                    ),
                 ).fetchall()
             if not rows:
                 break
-            last_seq = rows[-1][0]
+            last = (rows[-1][0], rows[-1][1])
             for row in rows:
                 yield {
-                    "answer_id": row[1],
-                    "candidate_id": row[2],
-                    "question_id": row[3],
+                    "answer_id": row[2],
+                    "candidate_id": row[3],
+                    "question_id": row[4],
+                    "judge_id": row[5],
                 }
+
+    def _grades_of(self, answer_ids: list[str]) -> dict[str, list[sqlite3.Row]]:
+        """Answer id to the current grades of the judges, in their order. The
+        caller holds the lock."""
+        grades: dict[str, list[sqlite3.Row]] = {}
+        for row in self._conn.execute(
+            "SELECT g.answer_id, g.judge_id, g.status, g.category, g.score, g.error "
+            "FROM json_each(?) a JOIN latest_grades g ON g.answer_id = a.value "
+            "JOIN json_each(?) j ON j.value = g.judge_id ORDER BY j.key",
+            (json.dumps(answer_ids), self._judges),
+        ):
+            grades.setdefault(row["answer_id"], []).append(row)
+        return grades
 
     def grading_input(self, answer_id: str) -> dict:
         """Returns the minimal input needed to grade one answer."""
@@ -1057,30 +1112,29 @@ class Store:
             while True:
                 with self._lock:
                     rows = self._conn.execute(
-                        "SELECT a.seq, a.question_id, a.status, "
+                        "SELECT a.seq, a.id, a.question_id, a.status, "
                         "LENGTH(a.text) AS chars, "
                         "c.total_sec, c.load_sec, c.eval_sec, "
                         "c.output_tokens, c.tokens_per_second, "
-                        "g.status AS grade_status, g.score, "
                         "r.id IS NOT NULL AS has_ref, "
                         "r.text IS NULL AS ref_is_none "
                         "FROM latest_answers a "
                         "LEFT JOIN calls c ON c.id = a.call_id "
-                        "LEFT JOIN latest_grades g ON g.answer_id = a.id "
                         "LEFT JOIN latest_references r "
                         "ON r.question_id = a.question_id "
                         "WHERE a.candidate_id = ? AND a.seq > ? "
                         "ORDER BY a.seq LIMIT ?",
                         (candidate.id, last_seq, _PAGE_SIZE),
                     ).fetchall()
+                    grades = self._grades_of([row["id"] for row in rows])
                 if not rows:
                     break
-                last_seq = rows[-1][0]
+                last_seq = rows[-1]["seq"]
                 for row in rows:
-                    grade_status = row["grade_status"]
+                    verdict = combine_grades(grades.get(row["id"], ()))
                     status = (
                         STATUS_JUDGE_ERROR
-                        if grade_status == STATUS_JUDGE_ERROR
+                        if verdict.status == STATUS_JUDGE_ERROR
                         else row["status"]
                     )
                     if row["status"] != STATUS_GENERATION_ERROR:
@@ -1107,11 +1161,7 @@ class Store:
                     rows_for_model.append(
                         {
                             "status": status,
-                            "score": (
-                                row["score"]
-                                if grade_status != STATUS_JUDGE_ERROR
-                                else None
-                            ),
+                            "score": verdict.score,
                             "no_reference": no_ref,
                             "tps": tps,
                             "cps": cps,
@@ -1144,29 +1194,30 @@ class Store:
         self,
     ) -> tuple[
         dict[tuple[str, str], tuple[str, str | None]],
-        dict[tuple[str, str], tuple[str, str | None]],
+        dict[tuple[str, str], list[tuple[str, str | None]]],
     ]:
-        """Light status maps (candidate_id, question_id) -> (status, error)."""
+        """Light status maps by (candidate_id, question_id): the (status, error)
+        of the answer, and one per judge that graded it."""
         answers: dict[tuple[str, str], tuple[str, str | None]] = {}
-        grades: dict[tuple[str, str], tuple[str, str | None]] = {}
+        grades: dict[tuple[str, str], list[tuple[str, str | None]]] = {}
         last_seq = 0
         while True:
             with self._lock:
                 rows = self._conn.execute(
-                    "SELECT a.seq, a.candidate_id, a.question_id, a.status, a.error, "
-                    "g.status AS grade_status, g.error AS grade_error "
-                    "FROM latest_answers a "
-                    "LEFT JOIN latest_grades g ON g.answer_id = a.id "
-                    "WHERE a.seq > ? ORDER BY a.seq LIMIT ?",
+                    "SELECT seq, id, candidate_id, question_id, status, error "
+                    "FROM latest_answers WHERE seq > ? ORDER BY seq LIMIT ?",
                     (last_seq, _PAGE_SIZE),
                 ).fetchall()
+                graded = self._grades_of([row["id"] for row in rows])
             if not rows:
                 break
-            last_seq = rows[-1][0]
-            for _, cid, qid, status, error, g_status, g_error in rows:
+            last_seq = rows[-1]["seq"]
+            for _, answer_id, cid, qid, status, error in rows:
                 answers[(cid, qid)] = (status, error)
-                if g_status is not None:
-                    grades[(cid, qid)] = (g_status, g_error)
+                if answer_id in graded:
+                    grades[(cid, qid)] = [
+                        (g["status"], g["error"]) for g in graded[answer_id]
+                    ]
         return answers, grades
 
     def has_analysis(self) -> bool:
@@ -1341,18 +1392,7 @@ class Store:
                     "UPDATE providers SET exposure = ? WHERE id = ?",
                     (where[provider.id], provider.id),
                 )
-        judge = project.judge
-        self._conn.execute(
-            "INSERT OR IGNORE INTO grading_profiles "
-            "(id, provider_id, model, params, at) VALUES (?, ?, ?, ?, ?)",
-            (
-                grading_profile_sha256(project),
-                judge.provider,
-                judge.model,
-                json.dumps(resolved_params(project, judge), sort_keys=True),
-                _now(),
-            ),
-        )
+        _insert_profiles(self._conn, project)
 
     def change_judge(
         self,
@@ -1379,7 +1419,8 @@ class Store:
         """
         if grade_mode not in GRADE_MODES:
             raise ValueError(f"grade_mode must be one of {GRADE_MODES}.")
-        reason = f"judge changed to {project.judge.model} ({grade_mode})"
+        models = ", ".join(judge.model for judge in project.judges)
+        reason = f"judge changed to {models} ({grade_mode})"
         with self._lock, self._conn:
             self._apply(project, mode, exposures)
             if grade_mode == REGRADE_ALL:
@@ -1399,7 +1440,7 @@ class Store:
                         )
             else:
                 slots = self._conn.execute(
-                    "SELECT a.candidate_id, a.question_id FROM latest_answers a "
+                    "SELECT DISTINCT a.candidate_id, a.question_id FROM latest_answers a "
                     "JOIN latest_grades g ON g.answer_id = a.id "
                     f"WHERE g.status = ? AND {_ACTIVE}",
                     (STATUS_JUDGE_ERROR, self._active),
@@ -1483,6 +1524,15 @@ class Store:
 
     # --- everything the UI and the exports show -----------------------------
 
+    def _all_grades(self) -> dict[str, list[sqlite3.Row]]:
+        grades: dict[str, list[sqlite3.Row]] = {}
+        order = [judge.id for judge in self.project.judges]
+        for row in self._conn.execute(_GRADES_SQL, (self._judges,)):
+            grades.setdefault(row["answer_id"], []).append(row)
+        for rows in grades.values():
+            rows.sort(key=lambda row: order.index(row["judge_id"]))
+        return grades
+
     def read_results(self) -> Results:
         """Reads what a snapshot shows, under one lock, so the parts agree."""
         with self._lock:
@@ -1496,9 +1546,7 @@ class Store:
                     )
                 },
                 answers=self._conn.execute(_ANSWERS_SQL).fetchall(),
-                grades={
-                    row["answer_id"]: row for row in self._conn.execute(_GRADES_SQL)
-                },
+                grades=self._all_grades(),
                 models=self._conn.execute(
                     "SELECT * FROM models ORDER BY provider_id, model"
                 ).fetchall(),
@@ -1512,9 +1560,12 @@ class Store:
                 footprints=self.footprints(),
                 summary=None if analysis is None else json.loads(analysis["summary"]),
                 done=self.done_count(),
-                judge_count=self._conn.execute(
-                    "SELECT COUNT(DISTINCT g.profile_id) FROM latest_grades g "
-                    f"JOIN latest_answers a ON a.id = g.answer_id WHERE {_ACTIVE}",
+                mixed_judges=self._conn.execute(
+                    "SELECT 1 FROM latest_grades g "
+                    "JOIN latest_answers a ON a.id = g.answer_id "
+                    f"WHERE {_ACTIVE} GROUP BY g.judge_id "
+                    "HAVING COUNT(DISTINCT g.profile_id) > 1",
                     (self._active,),
-                ).fetchone()[0],
+                ).fetchone()
+                is not None,
             )

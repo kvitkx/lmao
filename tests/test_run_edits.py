@@ -72,6 +72,7 @@ def _answer(store, question, candidate):
 def _grade(store, answer_id, score=95):
     store.add_grade(
         answer_id,
+        "judge",
         status="ok",
         category="perfect",
         score=score,
@@ -98,6 +99,7 @@ def _finish(store, errors=(), no_reference=()):
         if slot in errors:
             store.add_grade(
                 answer_id,
+                "judge",
                 status="judge_error",
                 category=None,
                 score=None,
@@ -268,13 +270,13 @@ def test_the_candidates_of_a_project_are_edited_without_surprises():
 def test_regrading_all_keeps_the_answers_and_the_provided_references(made):
     store = made(provided=True)
     ids = _finish(store)
-    old = store.profile_id
+    old = store.profiles["judge"]
 
     store.change_judge(
         with_judge(store.project, LOCAL, "j2", {}), grade_mode="regrade_all"
     )
 
-    assert store.profile_id != old
+    assert store.profiles["judge"] != old
     assert [q.id for q in store.pending_references()] == ["q2"]
     assert len(list(store.pending_grades())) == 4
     assert list(store.pending_answers("c1")) == []

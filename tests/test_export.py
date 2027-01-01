@@ -45,6 +45,7 @@ def _answer(store, question, candidate, status="ok", text="4", error=None):
 def _grade(store, answer_id, score=95, error=None, comment="fine"):
     store.add_grade(
         answer_id,
+        "judge",
         status="judge_error" if error else "ok",
         category=None if error else "perfect",
         score=None if error else score,
@@ -104,7 +105,7 @@ def test_the_recipe_reads_back_as_the_run(store):
 
     assert [c.model for c in project.candidates] == ["a", "b"]
     assert [q.reference for q in project.questions] == ["Four.", None]
-    assert project.judge == store.project.judge
+    assert project.judges[0] == store.project.judges[0]
     assert project.providers[0].base_url is None  # the address of a local runtime
     assert project.scoring == store.project.scoring
 
@@ -156,7 +157,7 @@ def test_only_the_selected_parameters_are_written(store):
     [judge] = _of(records, "judge")
     assert set(judge["params"]) == {"seed"}
     assert all("params" not in c for c in _of(records, "candidate"))
-    assert resolved_params(store.project, store.project.judge)["think"] is False
+    assert resolved_params(store.project, store.project.judges[0])["think"] is False
 
 
 def test_an_extra_model_joins_the_recipe_only(store):
@@ -699,6 +700,7 @@ def test_pdf_supports_utf8_cyrillic_and_partial_selections(make_run):
     )
     run.add_grade(
         ans,
+        "judge",
         status="ok",
         category="perfect",
         score=95,

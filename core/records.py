@@ -120,7 +120,9 @@ def check_selection(project: Project, selection: Selection) -> tuple[set, set]:
 def run_parameters(project: Project) -> list[dict]:
     """Every generation parameter with the value the run used (None: the model's
     own default) and who used it."""
-    judge = resolved_params(project, project.judge)
+    judge: dict = {}
+    for one in reversed(project.judges):  # the first judge wins
+        judge.update(resolved_params(project, one))
     candidates = [resolved_params(project, c) for c in project.candidates]
     rows = []
     for name in PARAMETERS:
@@ -163,14 +165,14 @@ def _recipe_records(
     )
     used = {c.provider for c in candidates}
     if selection.judge:
-        used.add(project.judge.provider)
+        used.update(j.provider for j in project.judges)
 
     trimmed = replace(
         project,
         title=title,
         providers=tuple(p for p in project.providers if p.id in used),
         params=params(project.params),
-        judge=replace(project.judge, params=params(project.judge.params)),
+        judges=tuple(replace(j, params=params(j.params)) for j in project.judges),
         candidates=candidates,
         criteria=project.criteria if selection.criteria else "",
         questions=tuple(
@@ -191,7 +193,8 @@ def _recipe_records(
         )
         already = set(trimmed.params)
         if selection.judge:
-            already |= set(trimmed.judge.params)
+            for one in trimmed.judges:
+                already |= set(one.params)
         for c in candidates:
             already |= set(c.params)
         for row in run_parameters(project):
@@ -251,7 +254,9 @@ def summary_record(
                 for label in labels
             }
             limits = snapshot["thresholds"]
-            stats = summarize_questions(questions, labels, footprints, limits)
+            stats = summarize_questions(
+                questions, labels, footprints, limits, bool(snapshot["judges"])
+            )
             record["thresholds"] = limits
             record["models"] = stats
             record["recommendation"] = recommend(stats, limits)

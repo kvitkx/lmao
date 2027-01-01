@@ -109,6 +109,7 @@ def _grade(
     call_id = store.add_call(KIND_GRADE, _call("j"))
     return store.add_grade(
         answer_id,
+        "judge",
         status=status,
         category=category,
         score=score,
@@ -389,6 +390,19 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
         "total_time_sec": 1.0,
         "judge_provider": "local",
         "judge_model": "j",
+        "disagreement": False,
+        "judgments": [
+            {
+                "judge": "judge",
+                "judge_provider": "local",
+                "judge_model": "j",
+                "status": "ok",
+                "category": "perfect",
+                "score": 90,
+                "comment": "fine",
+                "error": None,
+            }
+        ],
     }
     failed = first["results"][1]
     assert (failed["status"], failed["error"], failed["answer"]) == (

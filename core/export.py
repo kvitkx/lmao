@@ -482,14 +482,15 @@ def build_report(
             else:
                 state = "answer_ready"
             judgments: list[dict] = []
-            if selection.grades and entry.get("judge_model") is not None:
-                judgments.append(
+            if selection.grades:
+                judgments = [
                     {
-                        "judge": entry["judge_model"],
-                        "score": entry.get("score"),
-                        "rationale": entry.get("comment"),
+                        "judge": j["judge_model"],
+                        "score": j["score"],
+                        "rationale": j["comment"],
                     }
-                )
+                    for j in entry["judgments"]
+                ]
             answers.append(
                 {
                     "label": candidate.label if candidate else entry["model_name"],
@@ -612,7 +613,10 @@ def _available(
     sources = [q["reference"]["source"] for q in questions]
     entries = [entry for q in questions for entry in q["results"]]
     return {
-        "judge": {"provider": project.judge.provider, "model": project.judge.model},
+        "judge": {
+            "provider": project.judges[0].provider if project.judges else "",
+            "model": ", ".join(j.model for j in project.judges),
+        },
         "candidates": [
             {"id": c.id, "label": c.label, "provider": c.provider}
             for c in project.candidates

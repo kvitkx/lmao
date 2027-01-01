@@ -76,7 +76,8 @@ def resolve_run_ref(run_ref: str, data_dir: str) -> tuple[str, str]:
 
 def _provider_requires_cloud(project: Project) -> bool:
     used_models: dict[str, list[str]] = {p.id: [] for p in project.providers}
-    used_models[project.judge.provider].append(project.judge.model)
+    for judge in project.judges:
+        used_models[judge.provider].append(judge.model)
     for c in project.candidates:
         used_models[c.provider].append(c.model)
     for provider in project.providers:
@@ -106,11 +107,11 @@ def _run_mode_for_project(registry: Registry, project: Project) -> tuple[str, di
         else:
             exposures[p.id] = "loopback"
 
-    judge_rec = records.get(project.judge.provider)
+    judges = [(records.get(j.provider), j.model) for j in project.judges]
     cand_recs = [records.get(c.provider) for c in project.candidates]
-    if judge_rec is None or None in cand_recs:
+    if None in cand_recs or any(record is None for record, _ in judges):
         return MODE_LOCAL, exposures
-    return run_mode(judge_rec, project.judge.model, cand_recs), exposures
+    return run_mode(judges, cand_recs), exposures
 
 
 def _validate_project(

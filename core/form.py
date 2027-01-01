@@ -271,11 +271,13 @@ def build_project(
         title="",
         providers=tuple(used.values()),
         params={},
-        judge=Judge(
-            id="judge",
-            provider=judge_provider,
-            model=payload["judge"].strip(),
-            params=judge_params_of(payload),
+        judges=(
+            Judge(
+                id="judge",
+                provider=judge_provider,
+                model=payload["judge"].strip(),
+                params=judge_params_of(payload),
+            ),
         ),
         candidates=candidates,
         criteria=(payload.get("base_rationale") or "").strip(),
@@ -402,15 +404,18 @@ def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> d
     issues: dict[str, str] = {}
     form: dict = {}
 
-    if partial.judge is not None:
+    if partial.judges:
+        judge = partial.judges[0]
+        if len(partial.judges) > 1:
+            notes.append("the setup form takes one judge: the first one is used")
         present.append("judge")
-        form["judge_provider"] = partial.judge.provider
-        form["judge"] = partial.judge.model
-        issues[partial.judge.provider] = _partial_provider_issue(
-            partial.judge.provider, providers_by_id, known
+        form["judge_provider"] = judge.provider
+        form["judge"] = judge.model
+        issues[judge.provider] = _partial_provider_issue(
+            judge.provider, providers_by_id, known
         )
         form["judge_params"] = _changed(
-            _partial_resolved_params(partial, partial.judge),
+            _partial_resolved_params(partial, judge),
             scope_defaults(SCOPE_JUDGE),
         )
     elif partial.params:
@@ -482,19 +487,25 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
             and notes (what the form does not take over).
 
     Raises:
-        ProjectError: If a candidate has `backend_options`.
+        ProjectError: If a candidate has `backend_options`, or the project does
+            not have exactly one judge.
     """
+    if not project.judges:
+        raise ProjectError("the file has no judge record.")
+    if len(project.judges) > 1:
+        raise ProjectError("the setup form takes only one judge.")
+    judge = project.judges[0]
     execution_form, notes = _execution_form(project.execution)
     issues = {
         provider.id: _issue(provider, known)
         for provider in (
-            project.provider(project.judge.provider),
+            project.provider(judge.provider),
             *(project.provider(c.provider) for c in project.candidates),
         )
     }
     return {
-        "judge_provider": project.judge.provider,
-        "judge": project.judge.model,
+        "judge_provider": judge.provider,
+        "judge": judge.model,
         **_candidates_form(
             project.candidates,
             [resolved_params(project, c) for c in project.candidates],
@@ -502,7 +513,7 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
         "base_rationale": project.criteria,
         "test_cases": _test_cases(project.questions),
         "judge_params": _changed(
-            resolved_params(project, project.judge), scope_defaults(SCOPE_JUDGE)
+            resolved_params(project, judge), scope_defaults(SCOPE_JUDGE)
         ),
         "scoring": _changed(project.scoring.as_dict(), thresholds()),
         "execution": execution_form,

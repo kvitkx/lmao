@@ -15,7 +15,7 @@ from .checkpoint import (
     SOURCE_PROVIDED,
 )
 from .judge import judge_kwargs
-from .project import Question, resolved_params
+from .project import Judge, Question, resolved_params
 from .prompts import (
     GRADE_SCHEMA,
     GRADER_SYSTEM,
@@ -44,6 +44,7 @@ CONTEXT_OVERFLOW = "Judge prompt does not fit the context window."
 
 def judge_generate(
     run: Run,
+    judge: Judge,
     kind: str,
     prompt: str,
     system_prompt: str,
@@ -56,7 +57,6 @@ def judge_generate(
         tuple[dict, str]: The result of `Provider.generate` and the id of the
             saved call.
     """
-    judge = run.project.judge
     kwargs = judge_kwargs(
         system_prompt, attempt, format, resolved_params(run.project, judge)
     )
@@ -90,16 +90,19 @@ def make_references(run: Run) -> None:
     pending = list(run.store.pending_references())
     if not pending:
         return
-    judge = run.project.judge
-    calls = run.project.reference_judge and any(not q.reference for q in pending)
-    model = judge.model if calls else None
-    with loaded(run.client(judge.provider), model) if model else nullcontext():
+    judge_id = run.project.reference_judge
+    model = None
+    if judge_id and any(not q.reference for q in pending):
+        model = run.project.judge_by_id(judge_id).model
+    client = run.client(run.project.judge_by_id(judge_id).provider) if model else None
+    with loaded(client, model) if model else nullcontext():
         for question in pending:
             make_reference(run, question)
 
 
 def make_reference(run: Run, question: Question) -> None:
-    judge = run.project.judge.model
+    judge_id = run.project.reference_judge
+    judge = "" if judge_id is None else run.project.judge_by_id(judge_id).model
     run.check()
     run.emit("reference_start", PHASE_REFERENCE, judge, question.id)
 
@@ -107,7 +110,7 @@ def make_reference(run: Run, question: Question) -> None:
     if question.reference:
         text = question.reference
         source = SOURCE_PROVIDED
-    elif run.project.reference_judge is None:
+    elif judge_id is None:
         text, source = None, SOURCE_OFF
     else:
         text, call_id = generate_reference(run, question.question)
@@ -131,6 +134,7 @@ def generate_reference(run: Run, question: str) -> tuple[str | None, str | None]
     for attempt in range(run.execution.reference_attempts):
         result, call_id = judge_generate(
             run,
+            run.project.judge_by_id(run.project.reference_judge),
             KIND_REFERENCE,
             build_answer_prompt(question),
             REFERENCE_SYSTEM,
@@ -146,24 +150,26 @@ def generate_reference(run: Run, question: str) -> tuple[str | None, str | None]
 # --- C: grading -------------------------------------------------------------
 
 
-def grade_answers(run: Run) -> None:
-    """Grades every pending answer from the store."""
-    for item in run.store.pending_grades():
-        grade_answer(run, item["answer_id"])
+def grade_answers(run: Run, judge: Judge) -> None:
+    """Grades what one judge has not graded yet."""
+    for item in run.store.pending_grades(judge.id):
+        grade_answer(run, judge, item["answer_id"])
 
 
-def grade_answer(run: Run, answer_id: str) -> None:
+def grade_answer(run: Run, judge: Judge, answer_id: str) -> None:
     run.check()
     inp = run.store.grading_input(answer_id)
     if inp["status"] == STATUS_GENERATION_ERROR:
         return
 
     model = run.candidate_labels[inp["candidate_id"]]
-    run.emit("grading_start", PHASE_GRADING, model, inp["question_id"])
-    grade_result, error, call_id = grade(run, inp)
+    question_id = inp["question_id"]
+    run.emit("grading_start", PHASE_GRADING, model, question_id, judge=judge.id)
+    grade_result, error, call_id = grade(run, judge, inp)
     if grade_result:
         run.store.add_grade(
             answer_id,
+            judge.id,
             status="ok",
             category=grade_result["category"],
             score=grade_result["score"],
@@ -174,6 +180,7 @@ def grade_answer(run: Run, answer_id: str) -> None:
     else:
         run.store.add_grade(
             answer_id,
+            judge.id,
             status=STATUS_JUDGE_ERROR,
             category=None,
             score=None,
@@ -186,13 +193,16 @@ def grade_answer(run: Run, answer_id: str) -> None:
         "grading_done",
         PHASE_GRADING,
         model,
-        inp["question_id"],
+        question_id,
+        judge=judge.id,
         success=grade_result is not None,
         error=error,
     )
 
 
-def grade(run: Run, inp: dict) -> tuple[dict | None, str | None, str | None]:
+def grade(
+    run: Run, judge: Judge, inp: dict
+) -> tuple[dict | None, str | None, str | None]:
     """Grades one answer. Returns (grade, None, call id) or (None, error, call id)."""
     prompt = build_grading_prompt(
         inp["question"],
@@ -202,7 +212,7 @@ def grade(run: Run, inp: dict) -> tuple[dict | None, str | None, str | None]:
         inp["answer"],
         inp["truncated"],
     )
-    context = resolved_params(run.project, run.project.judge).get("context_length")
+    context = resolved_params(run.project, judge).get("context_length")
 
     error = "Unknown error."
     call_id = None
@@ -212,7 +222,7 @@ def grade(run: Run, inp: dict) -> tuple[dict | None, str | None, str | None]:
             system_prompt += f" Your previous reply was rejected: {error}"
 
         result, call_id = judge_generate(
-            run, KIND_GRADE, prompt, system_prompt, attempt, format=GRADE_SCHEMA
+            run, judge, KIND_GRADE, prompt, system_prompt, attempt, format=GRADE_SCHEMA
         )
         if not result["success"]:
             error = result["error"]
@@ -223,7 +233,7 @@ def grade(run: Run, inp: dict) -> tuple[dict | None, str | None, str | None]:
 
         # Ollama silently cuts a prompt that does not fit the context window.
         if (
-            run.client(run.project.judge.provider).truncates_prompts
+            run.client(judge.provider).truncates_prompts
             and context is not None
             and result["prompt_eval_count"] >= context
         ):
@@ -244,7 +254,8 @@ def summarize(run: Run) -> None:
     """Writes the summary, unless the project turns it off."""
     if run.project.summary_judge is None:
         return
-    judge = run.project.judge.model
+    writer = run.project.judge_by_id(run.project.summary_judge)
+    judge = writer.model
     run.check()
     run.emit("summary_start", PHASE_SUMMARY, judge)
 
@@ -257,6 +268,7 @@ def summarize(run: Run) -> None:
 
     result, call_id = judge_generate(
         run,
+        writer,
         KIND_SUMMARY,
         build_summary_prompt(models, recommendation),
         SUMMARY_SYSTEM,

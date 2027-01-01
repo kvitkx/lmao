@@ -68,7 +68,7 @@ def _unload_notes(records: dict[str, ProviderRecord], project: Project) -> list[
     and cannot free memory on request: the models may end up in memory together."""
     models: dict[str, set[str]] = {}
     for provider_id, model in [
-        (project.judge.provider, project.judge.model),
+        *((j.provider, j.model) for j in project.judges),
         *((c.provider, c.model) for c in project.candidates),
     ]:
         models.setdefault(provider_id, set()).add(model)
@@ -97,7 +97,6 @@ def describe_run(registry: Registry, project: Project) -> RunFacts:
     """The mode of a run, where each of its providers is reachable and what the
     run cannot do on its own, as the registry sees them now."""
     records = {record.id: record for record in registry.records()}
-    judge = project.judge
     exposures = {
         provider.id: locate(
             records[provider.id].base_url, records[provider.id].url_source
@@ -105,8 +104,7 @@ def describe_run(registry: Registry, project: Project) -> RunFacts:
         for provider in project.providers
     }
     mode = run_mode(
-        records[judge.provider],
-        judge.model,
+        [(records[j.provider], j.model) for j in project.judges],
         [records[c.provider] for c in project.candidates],
     )
     return RunFacts(mode, exposures, _unload_notes(records, project))

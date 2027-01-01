@@ -263,7 +263,7 @@ Stop, stopped and failed runs are described in 5.2. Disabled controls use `bg-li
 
 ## 8. Stream events
 
-`/api/stream/<task_id>`. Every event except `info`, `completed` and `error` carries `phase`, `model`, `question` and `progress: {done, total}`. The row key is `phase:model:question`; for the reference phase the model is the judge, for the summary the question is empty. Progress is `total = Q × (1 + 2M) + 1` (M = unique candidates), without the `+ 1` when the summary is off.
+`/api/stream/<task_id>`. Every event except `info`, `completed` and `error` carries `phase`, `model`, `question` and `progress: {done, total}`. The row key is `phase:model:question`; for the reference phase the model is the judge, for the summary the question is empty. Progress is `total = Q × (1 + M + M × N) + 1` (M = unique candidates, N = judges), without the `+ 1` when the summary is off.
 
 | Event | UI |
 |---|---|

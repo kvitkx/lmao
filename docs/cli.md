@@ -87,6 +87,8 @@ validate <project.jsonl> [--data-dir DIR] [--allow-cloud]
 
 The judge writes missing references and the summary only when a `judging` record asks for it. Each field names the judge that does the work. Leave a field out to turn that work off.
 
+A file can have several `judge` records, each with its own `id`. Every judge grades every answer. The score of an answer is the mean of the successful grades. The answer is marked when two scores are 20 or more apart. A file without a `judge` record only measures speed. The web setup form takes one judge.
+
 ```json
 {"type": "lmao", "format": 2}
 {"type": "judge", "id": "judge", "provider": "local", "model": "..."}

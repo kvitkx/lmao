@@ -22,6 +22,18 @@ export type RecommendationRule =
     | "highest_median"
     | "none_graded";
 
+/** What one judge said about an answer. A failed grade has `error` and no score. */
+export interface Judgment {
+    judge: string;
+    judge_provider: string;
+    judge_model: string;
+    status: "ok" | "judge_error";
+    category: string | null;
+    score: number | null;
+    comment: string;
+    error: string | null;
+}
+
 /** One answer of one model to one question, with its grade and timings. */
 export interface Entry {
     /** The label of the candidate. */
@@ -52,9 +64,14 @@ export interface Entry {
     load_time_sec: number | null;
     eval_time_sec: number | null;
     total_time_sec: number | null;
-    /** The judge of the grade: its provider id and model. Null until graded. */
+    /** The judges of the score: the provider id of the first one and the models
+     *  of all of them. Null until graded. */
     judge_provider: string | null;
     judge_model: string | null;
+    /** The scores of the judges are at least 20 apart. */
+    disagreement: boolean;
+    /** One grade per judge that graded the answer. */
+    judgments: Judgment[];
 }
 
 export interface Reference {
@@ -177,7 +194,9 @@ export interface Settings {
 
 /** The snapshot of a run store. */
 export interface Results {
-    schema_version: 8;
+    schema_version: 9;
+    /** Every judge of the run. Empty for a run that only measures speed. */
+    judges: { id: string; provider: string; model: string }[];
     task_id: string;
     judge_model: string;
     /** The id of the provider that served the judge. */

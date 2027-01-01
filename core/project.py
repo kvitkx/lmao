@@ -52,6 +52,7 @@ SECRET_PREFIX = "LMAO_SECRET_"
 
 MAX_QUESTIONS = 10_000
 MAX_CANDIDATES = 1_000
+MAX_JUDGES = 16
 MAX_TEXT_CHARS = 200_000
 MAX_NAME_CHARS = 200
 # The largest file the setup import takes.
@@ -155,7 +156,7 @@ class PartialProject:
     title: str
     providers: tuple[Provider, ...]
     params: dict
-    judge: Judge | None
+    judges: tuple[Judge, ...]
     candidates: tuple[Candidate, ...]
     criteria: str | None
     scoring: Scoring | None
@@ -169,7 +170,7 @@ class PartialProject:
         return bool(
             self.providers
             or self.params
-            or self.judge is not None
+            or self.judges
             or self.candidates
             or self.criteria is not None
             or self.scoring is not None
@@ -181,7 +182,7 @@ class PartialProject:
 
     @property
     def is_complete(self) -> bool:
-        return self.judge is not None and bool(self.candidates) and bool(self.questions)
+        return bool(self.candidates) and bool(self.questions)
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,8 @@ class Project:
     Attributes:
         params (dict): Defaults for every call; a judge or a candidate overrides
             them with its own `params`.
+        judges (tuple): Every judge grades every answer. Without one the run only
+            measures speed.
         reference_judge (str | None): The id of the judge that writes missing
             references. None turns generation off.
         summary_judge (str | None): The id of the judge that writes the summary.
@@ -200,7 +203,7 @@ class Project:
     title: str
     providers: tuple[Provider, ...]
     params: dict
-    judge: Judge
+    judges: tuple[Judge, ...]
     candidates: tuple[Candidate, ...]
     criteria: str
     scoring: Scoring
@@ -214,6 +217,12 @@ class Project:
             if provider.id == provider_id:
                 return provider
         raise KeyError(provider_id)
+
+    def judge_by_id(self, judge_id: str) -> Judge:
+        for judge in self.judges:
+            if judge.id == judge_id:
+                return judge
+        raise KeyError(judge_id)
 
 
 def resolved_params(project: Project, owner: Judge | Candidate) -> dict:
@@ -296,7 +305,7 @@ _SHAPES = {
 }
 EXECUTION_FIELDS = _SHAPES["execution"][1]
 # At most one of these per file.
-_SINGLE = ("params", "judge", "judging", "criteria", "scoring", "execution")
+_SINGLE = ("params", "judging", "criteria", "scoring", "execution")
 
 
 def _no_duplicates(pairs):
@@ -565,6 +574,7 @@ def _parse_partial_with_lines(
     providers: dict[str, Provider] = {}
     candidates: dict[str, tuple[int, Candidate]] = {}
     questions: dict[str, tuple[int, Question]] = {}
+    judges: dict[str, tuple[int, Judge]] = {}
     single: dict[str, tuple[int, dict]] = {}
     labels: set[str] = set()
 
@@ -587,6 +597,11 @@ def _parse_partial_with_lines(
             if provider.id in providers:
                 raise ProjectError(f"duplicate provider id '{provider.id}'.", line)
             providers[provider.id] = provider
+        elif kind == "judge":
+            judge = _judge(record, line)
+            if judge.id in judges:
+                raise ProjectError(f"duplicate judge id '{judge.id}'.", line)
+            judges[judge.id] = (line, judge)
         elif kind == "candidate":
             candidate = _candidate(record, line)
             if candidate.id in candidates:
@@ -616,14 +631,13 @@ def _parse_partial_with_lines(
         owner_line, record = single[kind]
         return build(record, owner_line)
 
-    judge = one("judge", _judge)
-    owner_refs: list[tuple[int, str]] = []
-    if judge is not None:
-        owner_refs.append((single["judge"][0], judge.provider))
+    if len(judges) > MAX_JUDGES:
+        raise ProjectError(f"too many judges (max {MAX_JUDGES}).")
+    owner_refs = [(owner_line, j.provider) for owner_line, j in judges.values()]
     owner_refs.extend((owner_line, c.provider) for owner_line, c in candidates.values())
     judging = one("judging", _judging) or {}
     for role in judging.values():
-        if judge is None or role != judge.id:
+        if role not in judges:
             raise ProjectError(f"unknown judge '{role}'.", single["judging"][0])
 
     return (
@@ -631,7 +645,7 @@ def _parse_partial_with_lines(
             title=title,
             providers=tuple(providers.values()),
             params=one("params", _defaults) or {},
-            judge=judge,
+            judges=tuple(j for _, j in judges.values()),
             candidates=tuple(c for _, c in candidates.values()),
             criteria=one("criteria", _criteria),
             scoring=one("scoring", parse_scoring),
@@ -670,8 +684,6 @@ def parse_project(text: str) -> Project:
         ProjectError: On the first problem, with the line it is on.
     """
     partial, owner_refs = _parse_partial_with_lines(text)
-    if partial.judge is None:
-        raise ProjectError("the file has no judge record.")
     if not partial.candidates:
         raise ProjectError("the file has no candidate record.")
     if not partial.questions:
@@ -686,7 +698,7 @@ def parse_project(text: str) -> Project:
         title=partial.title,
         providers=partial.providers,
         params=partial.params,
-        judge=partial.judge,
+        judges=partial.judges,
         candidates=partial.candidates,
         criteria=partial.criteria or "",
         scoring=partial.scoring or Scoring.default(),
@@ -719,12 +731,12 @@ def to_records(project: Project) -> list[dict]:
     if project.params:
         records.append({"type": "params", **project.params})
 
-    judge = project.judge
-    record = {"type": "judge", "id": judge.id, "provider": judge.provider}
-    record["model"] = judge.model
-    if judge.params:
-        record["params"] = judge.params
-    records.append(record)
+    for judge in project.judges:
+        record = {"type": "judge", "id": judge.id, "provider": judge.provider}
+        record["model"] = judge.model
+        if judge.params:
+            record["params"] = judge.params
+        records.append(record)
 
     roles = {"reference": project.reference_judge, "summary": project.summary_judge}
     if any(roles.values()):
@@ -827,8 +839,7 @@ def _grading_templates() -> list:
     ]
 
 
-def _judge_identity(project: Project) -> dict:
-    judge = project.judge
+def _judge_identity(project: Project, judge: Judge) -> dict:
     return {
         "kind": project.provider(judge.provider).kind,
         "model": judge.model,
@@ -861,13 +872,13 @@ def answer_input_sha256(
     )
 
 
-def grading_profile_sha256(project: Project) -> str:
-    """The identity of how answers are graded: the judge, its parameters, the
+def grading_profile_sha256(project: Project, judge: Judge) -> str:
+    """The identity of how one judge grades: the judge, its parameters, the
     general criteria and the prompts. A question's own criteria and reference
     belong to the grading task, not to the profile."""
     return _digest(
         {
-            "judge": _judge_identity(project),
+            "judge": _judge_identity(project, judge),
             "criteria": project.criteria,
             "templates": _grading_templates(),
         }
@@ -894,7 +905,7 @@ def layer_hashes(project: Project) -> dict[str, str]:
         "questions": {q.id: q.question for q in project.questions},
     }
     grading = {
-        "profile": grading_profile_sha256(project),
+        "profiles": sorted(grading_profile_sha256(project, j) for j in project.judges),
         "generate_references": project.reference_judge is not None,
         "questions": {
             q.id: [q.question, q.specific_rationale, q.reference]

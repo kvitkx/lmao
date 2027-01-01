@@ -128,7 +128,11 @@ def test_a_minimal_project_gets_its_defaults():
     assert [(p.id, p.kind, p.base_url, p.auth_env) for p in project.providers] == [
         ("local", "ollama", None, None)
     ]
-    assert (project.judge.id, project.judge.provider, project.judge.model) == (
+    assert (
+        project.judges[0].id,
+        project.judges[0].provider,
+        project.judges[0].model,
+    ) == (
         "judge",
         "local",
         "j:1b",
@@ -157,8 +161,8 @@ def test_every_record_type_is_read():
         "max_output_tokens": 2048,
         "context_length": 8192,
     }
-    assert project.judge.id == "j1"
-    assert resolved_params(project, project.judge) == project.params
+    assert project.judges[0].id == "j1"
+    assert resolved_params(project, project.judges[0]) == project.params
     [candidate] = project.candidates
     assert candidate.label == "Qwen 8B"
     assert candidate.backend_options == {"ollama": {"num_batch": 512}}
@@ -219,7 +223,7 @@ def test_blank_lines_a_bom_windows_line_ends_and_x_fields_are_tolerated():
 def test_records_may_come_in_any_order_and_point_forward():
     text = _text(HEADER, QUESTION, CANDIDATE, JUDGE, PROVIDER)
 
-    assert parse_project(text).judge.provider == "local"
+    assert parse_project(text).judges[0].provider == "local"
 
 
 @pytest.mark.parametrize(
@@ -227,7 +231,7 @@ def test_records_may_come_in_any_order_and_point_forward():
     [
         ({"type": "mystery"}, "unknown record type"),
         ({**HEADER}, "header can only be the first"),
-        ({"type": "judge", "provider": "local", "model": "x"}, "duplicate 'judge'"),
+        ({"type": "judge", "provider": "local", "model": "x"}, "duplicate judge id"),
         ({"type": "criteria", "text": "a"}, None),
         (
             {"type": "provider", "id": "local", "kind": "ollama"},
@@ -340,7 +344,6 @@ def test_a_bad_record_is_named_with_its_line(extra, fragment):
         (_text(HEADER, '{"type": "params", "seed": NaN}'), "NaN is not allowed", 2),
         (_text(HEADER, "[1]"), "JSON object", 2),
         (_text(HEADER, {"id": "x"}), "JSON object", 2),
-        (_text(HEADER, PROVIDER, CANDIDATE, QUESTION), "no judge record", None),
         (_text(HEADER, PROVIDER, JUDGE, QUESTION), "no candidate record", None),
         (_text(HEADER, PROVIDER, JUDGE, CANDIDATE), "no question record", None),
         (
@@ -504,8 +507,13 @@ def test_the_grading_profile_follows_the_judge_and_the_criteria():
         _text(HEADER, PROVIDER, JUDGE, {**CANDIDATE, "model": "z"}, QUESTION)
     )
 
-    assert len({grading_profile_sha256(p) for p in (base, seed, criteria)}) == 3
-    assert grading_profile_sha256(candidate) == grading_profile_sha256(base)
+    assert (
+        len({grading_profile_sha256(p, p.judges[0]) for p in (base, seed, criteria)})
+        == 3
+    )
+    assert grading_profile_sha256(
+        candidate, candidate.judges[0]
+    ) == grading_profile_sha256(base, base.judges[0])
 
 
 def test_an_answer_task_is_identified_by_what_it_asks_not_by_names():
@@ -596,12 +604,16 @@ def test_a_payload_becomes_a_project_with_the_parameters_of_today():
     assert [(p.id, p.kind, p.base_url) for p in project.providers] == [
         ("local", "ollama", "http://localhost:11434")
     ]
-    assert (project.judge.id, project.judge.provider, project.judge.model) == (
+    assert (
+        project.judges[0].id,
+        project.judges[0].provider,
+        project.judges[0].model,
+    ) == (
         "judge",
         "local",
         "j",
     )
-    assert project.judge.params == {
+    assert project.judges[0].params == {
         "temperature": 0,
         "seed": JUDGE_SEED,
         "context_length": JUDGE_NUM_CTX,
@@ -629,7 +641,7 @@ def test_a_payload_becomes_a_project_with_the_parameters_of_today():
 def test_the_judge_may_live_on_another_provider_than_the_candidates():
     project = build_project(_payload(judge_provider="remote"), PROVIDERS)
 
-    assert project.judge.provider == "remote"
+    assert project.judges[0].provider == "remote"
     assert project.provider("remote").kind == "openai_compat"
     assert project.provider("remote").base_url == "https://api.example.com/v1"
     assert [p.id for p in project.providers] == ["local", "remote"]
@@ -720,7 +732,7 @@ def test_one_model_as_judge_and_candidates_keeps_separate_parameters():
     )
     first, second = project.candidates
 
-    assert resolved_params(project, project.judge)["temperature"] == 0
+    assert resolved_params(project, project.judges[0])["temperature"] == 0
     assert resolved_params(project, first)["temperature"] == 0.7
     assert resolved_params(project, second)["temperature"] == 1
     assert (first.id, second.id) == ("c2", "c1")
@@ -743,10 +755,14 @@ def test_a_parameter_change_only_invalidates_its_own_work():
     base, judged, changed = build(), build(judge=1), build(second=0.9)
 
     assert answers(judged) == answers(base)
-    assert grading_profile_sha256(judged) != grading_profile_sha256(base)
+    assert grading_profile_sha256(judged, judged.judges[0]) != grading_profile_sha256(
+        base, base.judges[0]
+    )
     assert answers(changed)[0] == answers(base)[0]
     assert answers(changed)[1] != answers(base)[1]
-    assert grading_profile_sha256(changed) == grading_profile_sha256(base)
+    assert grading_profile_sha256(changed, changed.judges[0]) == grading_profile_sha256(
+        base, base.judges[0]
+    )
 
 
 def test_overrides_survive_import_form_and_run():
