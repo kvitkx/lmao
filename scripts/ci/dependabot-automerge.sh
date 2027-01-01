@@ -140,6 +140,13 @@ if [[ "$decision" == merge ]]; then
         log "Enable auto-merge for #$PR_NUMBER: $level update."
         gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash
     fi
+    merge_state="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+        --json mergeStateStatus --jq '.mergeStateStatus')"
+    if [[ "$merge_state" == BEHIND ]]; then
+        log "Update #$PR_NUMBER: branch is behind main."
+        gh pr update-branch "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" ||
+            warn "PR #$PR_NUMBER was not updated."
+    fi
     exit 0
 fi
 

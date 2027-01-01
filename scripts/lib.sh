@@ -46,6 +46,25 @@ die() {
     exit 1
 }
 
+# retry ATTEMPTS BASE_DELAY COMMAND...: run a command with linear backoff.
+retry() {
+    local attempts="$1"
+    local delay="$2"
+    shift 2
+    local attempt=1
+    while true; do
+        if "$@"; then
+            return 0
+        fi
+        if (( attempt >= attempts )); then
+            return 1
+        fi
+        warn "Attempt ${attempt}/${attempts} failed for: $*; retrying in $((attempt * delay))s..."
+        sleep "$((attempt * delay))"
+        attempt=$((attempt + 1))
+    done
+}
+
 # Fail early with a clear message when a script is run outside make.
 require_env() {
     local name
