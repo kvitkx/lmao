@@ -220,7 +220,10 @@ def test_csv_columns_follow_the_selection(store):
         store, "csv", answers=False, timings=False, references=False
     ).splitlines()[0]
 
-    assert header == "question,tag,model,score,category,status,comment,error"
+    assert (
+        header
+        == "question,tag,model,score,category,disagreement,status,judge_model,judge_score,judge_comment,error"
+    )
 
 
 def test_csv_without_results_lists_the_summary_or_the_recipe(store):
@@ -864,3 +867,72 @@ def test_json_report_without_results_has_no_answers(store):
     )
 
     assert all(item["answers"] == [] for item in report["items"])
+
+
+@pytest.fixture
+def judged(tmp_path):
+    """One answer that two judges and a human graded."""
+    records = [
+        {"type": "lmao", "format": 2},
+        {"type": "provider", "id": "local", "kind": "ollama"},
+        {"type": "judge", "id": "j1", "provider": "local", "model": "one"},
+        {"type": "judge", "id": "j2", "provider": "local", "model": "two"},
+        {"type": "judging", "summary": "j2"},
+        {"type": "human", "percent": 100, "mode": "equal_judge"},
+        {"type": "candidate", "id": "c1", "provider": "local", "model": "a"},
+        {"type": "question", "id": "q1", "question": "Q"},
+    ]
+    project = parse_project("\n".join(json.dumps(r) for r in records) + "\n")
+    run = Store.create(
+        str(tmp_path / "judged"), project, run_id=RUN, mode="local", durable=False
+    )
+    run.add_reference("q1", None, "off")
+    answer = _answer(run, "q1", "c1")
+    for judge, score, comment in (("j1", 90, "+good"), ("j2", 60, "weak")):
+        run.add_grade(
+            answer,
+            judge,
+            status="ok",
+            category="acceptable",
+            score=score,
+            comment=comment,
+            error=None,
+            call_id=None,
+        )
+    run.add_human_grade(run.next_review_item()["position"], 30)
+    yield run
+    run.close()
+
+
+def test_every_grade_and_the_final_score_are_exported(judged):
+    records = _records(judged)
+
+    grades = [(g["kind"], g.get("judge"), g["score"]) for g in _of(records, "grade")]
+    assert grades == [("llm", "j1", 90), ("llm", "j2", 60), ("human", None, 30)]
+    [verdict] = _of(records, "verdict")
+    assert (verdict["score"], verdict["disagreement"]) == (60, True)
+    [row] = _rows(_text(judged, "csv"))
+    assert (row["score"], row["j1_score"], row["human_score"]) == ("60", "90", "30")
+    assert row["j1_comment"] == "'+good"
+    markdown = _text(judged, "markdown")
+    assert "disagreement" in markdown
+    assert "human: score 30" in markdown
+    assert build_export(judged, "pdf", Selection()).content.startswith(b"%PDF")
+
+
+def test_leaving_out_a_judge_keeps_the_final_score(judged):
+    records = _records(judged, judges=("j1",))
+
+    assert [g.get("judge") for g in _of(records, "grade")] == ["j1", None]
+    assert _of(records, "verdict")[0]["score"] == 60
+    assert [j["id"] for j in _of(records, "judge")] == ["j1"]
+    assert _of(records, "judging") == []
+    report = json.loads(_text(judged, "json", judges=("j1",)))
+    answer = report["items"][0]["answers"][0]
+    assert answer["score"] == 60
+    assert [j["kind"] for j in answer["judgments"]] == ["llm", "human"]
+
+
+def test_an_unknown_judge_cannot_be_selected(judged):
+    with pytest.raises(ExportError, match="unknown judge 'x'"):
+        _text(judged, "jsonl", judges=("x",))

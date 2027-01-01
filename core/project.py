@@ -60,7 +60,7 @@ MAX_NAME_CHARS = 200
 MAX_PROJECT_CHARS = 2_000_000
 MAX_PROJECT_BYTES = 2 * 1024 * 1024  # PROJECT_MAX_BYTES in frontend/project.ts
 # Records of an export that are not part of the definition.
-RESULT_TYPES = frozenset({"run", "answer", "grade", "summary"})
+RESULT_TYPES = frozenset({"run", "answer", "grade", "verdict", "summary"})
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _ENV_RE = re.compile(rf"{SECRET_PREFIX}[A-Z0-9_]+")
@@ -637,6 +637,9 @@ def _parse_partial_with_lines(
             providers[provider.id] = provider
         elif kind == "judge":
             judge = _judge(record, line)
+            if judge.id == "human":
+                # It would take the column of the human score in a CSV export.
+                raise ProjectError("the judge id 'human' is reserved.", line)
             if judge.id in judges:
                 raise ProjectError(f"duplicate judge id '{judge.id}'.", line)
             judges[judge.id] = (line, judge)

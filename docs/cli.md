@@ -112,6 +112,8 @@ After the answers and the judge grades, the run ends with the status `awaiting_r
 
 An export selection (web UI or API) also limits this report. Models and questions outside the selection are absent. The keys of an excluded part stay, with a `null` or empty value.
 
+Each answer has its final `score` and a `disagreement` flag. `judgments` lists every grade, with `kind` `llm` or `human`. In JSONL, each grade is a `grade` record and the final score is a `verdict` record. In CSV, each judge has the columns `<id>_model`, `<id>_score` and `<id>_comment`. Leaving out a judge never changes the final score.
+
 ```json
 {
   "schema": "lmao.report/1",

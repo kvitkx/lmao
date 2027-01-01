@@ -37,7 +37,9 @@ from .records import (
     Selection,
     build_records,
     check_selection,
+    grade_notes,
     group_records,
+    judge_selected,
     merge_slots,
     run_parameters,
     select_results,
@@ -162,14 +164,21 @@ def _csv_cell(value):
 
 def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
     questions = {q["id"]: q for q in groups["question"]}
+    # A column group per judge, in the order the judges first appear.
+    judges = dict.fromkeys(g["judge"] for g in groups["grade"] if g["kind"] == "llm")
+    grade_columns = [
+        f"{judge}_{name}" for judge in judges for name in ("model", "score", "comment")
+    ]
+    if any(g["kind"] == "human" for g in groups["grade"]):
+        grade_columns.append("human_score")
     columns = [
         "question",
         "tag",
         "model",
-        *(("score", "category") if selection.grades else ()),
+        *(("score", "category", "disagreement") if selection.grades else ()),
         "status",
         *(TIMINGS if selection.timings else ()),
-        *(("comment",) if selection.grades else ()),
+        *grade_columns,
         *(("error",) if (selection.answers or selection.grades) else ()),
         *(("answer",) if selection.answers else ()),
         *(("reference",) if selection.references else ()),
@@ -183,6 +192,13 @@ def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
             "tag": question.get("tag"),
             "reference": question.get("reference"),
         }
+        for grade in slot.get("judgments", ()):
+            if grade["kind"] == "human":
+                row["human_score"] = grade["score"]
+            else:
+                row[f"{grade['judge']}_model"] = grade["judge_model"]
+                row[f"{grade['judge']}_score"] = grade["score"]
+                row[f"{grade['judge']}_comment"] = grade["comment"]
         rows.append([row.get(column) for column in columns])
     return columns, rows
 
@@ -344,14 +360,15 @@ def _summary_blocks(record: dict) -> list[str]:
 def _answer_block(slot: dict) -> str:
     keys = [k for k in ("score", "category", "status") if k in slot]
     status = " · ".join(f"{key}: {_cell(slot[key])}" for key in keys)
+    if slot.get("disagreement"):
+        status += " · disagreement"
     if slot.get("truncated"):
         status += " · truncated"
 
     blocks = [f"#### {_line(slot['model'])}", status]
     if slot.get("error"):
         blocks.append(_quote(f"Error: {slot['error']}"))
-    if slot.get("comment"):
-        blocks.append(_quote(slot["comment"]))
+    blocks += [_quote(text) for text in grade_notes(slot)]
     if slot.get("answer"):
         blocks.append(_fence(slot["answer"]))
     return "\n\n".join(blocks)
@@ -477,7 +494,7 @@ def build_report(
                 state = "gen_error"
             elif entry_status == "judge_error":
                 state = "judge_error"
-            elif entry.get("judge_model") is not None:
+            elif entry.get("score") is not None:
                 state = "graded"
             else:
                 state = "answer_ready"
@@ -485,12 +502,23 @@ def build_report(
             if selection.grades:
                 judgments = [
                     {
+                        "kind": "llm",
                         "judge": j["judge_model"],
                         "score": j["score"],
                         "rationale": j["comment"],
                     }
                     for j in entry["judgments"]
+                    if judge_selected(selection, j["judge"])
                 ]
+                if entry["human_score"] is not None:
+                    judgments.append(
+                        {
+                            "kind": "human",
+                            "judge": "human",
+                            "score": entry["human_score"],
+                            "rationale": "",
+                        }
+                    )
             answers.append(
                 {
                     "label": candidate.label if candidate else entry["model_name"],
@@ -500,6 +528,8 @@ def build_report(
                     "tokens": entry.get("tokens") if selection.timings else None,
                     "tok_s": entry.get("tps") if selection.timings else None,
                     "state": state,
+                    "score": entry.get("score") if selection.grades else None,
+                    "disagreement": entry["disagreement"] and selection.grades,
                     "judgments": judgments,
                 }
             )
@@ -631,8 +661,15 @@ def _available(
         "scoring": project.scoring.as_dict(),
         "results": {
             "answers": len(entries),
-            "grades": sum(e["judge_model"] is not None for e in entries),
+            "grades": sum(
+                e["judge_model"] is not None or e["human_score"] is not None
+                for e in entries
+            ),
         },
+        "judges": [
+            {"id": j.id, "provider": j.provider, "model": j.model}
+            for j in project.judges
+        ],
         "criteria": bool(project.criteria),
         "execution": project.execution != Execution(),
     }
@@ -647,6 +684,7 @@ def _omitted(available: dict, project: Project, selection: Selection) -> list[st
     references = available["references"]
     left_out = {
         "judge": not selection.judge,
+        "judges": fewer(selection.judges, [j.id for j in project.judges]),
         "candidates": fewer(selection.candidates, [c.id for c in project.candidates]),
         "questions": fewer(selection.questions, [q.id for q in project.questions]),
         "criteria": available["criteria"] and not selection.criteria,
