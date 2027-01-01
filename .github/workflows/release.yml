@@ -1,6 +1,7 @@
 name: Release
 
-# Every push to main checks if pyproject.toml carries a version without a tag.
+# A push to main that changes pyproject.toml checks for an untagged version.
+# You can also start this workflow manually to retry a failed release.
 # When publishing, each platform (linux/amd64, linux/arm64) is built and tested
 # natively on its own runner, pushed to GHCR as <version>-<arch>,
 # combined into a single OCI multi-arch index on GHCR and Docker
@@ -10,6 +11,9 @@ name: Release
 on:
   push:
     branches: [main]
+    paths:
+      - pyproject.toml
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -292,10 +296,22 @@ jobs:
           DOCKERHUB_REF: ${{ steps.image.outputs.dockerhub }}@${{ steps.promote.outputs.digest }}
         run: |
           for ref in "${IMAGE_REF}" "${DOCKERHUB_REF}"; do
+            signed=false
+            sign_env=()
             if [[ "${ref}" == "${REGISTRY}/"* ]]; then
-              COSIGN_REPOSITORY="${IMAGE_NAME}/signatures" cosign sign --yes "${ref}"
-            else
-              cosign sign --yes "${ref}"
+              sign_env=(COSIGN_REPOSITORY="${IMAGE_NAME}/signatures")
+            fi
+            for attempt in 1 2 3 4 5; do
+              if env "${sign_env[@]}" cosign sign --yes "${ref}"; then
+                signed=true
+                break
+              fi
+              echo "::warning::cosign sign attempt ${attempt}/5 failed for ${ref}; retrying..."
+              sleep $((attempt * 3))
+            done
+            if [[ "${signed}" != "true" ]]; then
+              echo "::error::cosign sign failed for ${ref} after 5 attempts."
+              exit 1
             fi
           done
           for ref in "${IMAGE_REF}" "${DOCKERHUB_REF}"; do
@@ -327,11 +343,30 @@ jobs:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
           INDEX_DIGEST: ${{ steps.promote.outputs.digest }}
         run: |
-          raw="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${INDEX_DIGEST}")"
+          raw=""
+          for attempt in 1 2 3 4 5; do
+            if raw="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${INDEX_DIGEST}")"; then
+              break
+            fi
+            echo "::warning::imagetools inspect attempt ${attempt}/5 failed for ${INDEX_DIGEST}; retrying..."
+            sleep $((attempt * 3))
+          done
           digests="$(jq -r '.manifests[].digest' <<<"$raw")"
           [[ -n "$digests" ]] || { echo "::error::No child manifests in ${INDEX_DIGEST}"; exit 1; }
           for d in $digests; do
-            docker buildx imagetools inspect "${IMAGE_NAME}@${d}" >/dev/null
+            inspected=false
+            for attempt in 1 2 3 4 5; do
+              if docker buildx imagetools inspect "${IMAGE_NAME}@${d}" >/dev/null; then
+                inspected=true
+                break
+              fi
+              echo "::warning::imagetools inspect attempt ${attempt}/5 failed for ${d}; retrying..."
+              sleep $((attempt * 3))
+            done
+            if [[ "${inspected}" != "true" ]]; then
+              echo "::error::imagetools inspect failed for ${d} after 5 attempts."
+              exit 1
+            fi
           done
 
       - name: Write summary

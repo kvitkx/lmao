@@ -3,10 +3,6 @@ name: Update Dependabot branches
 on:
   push:
     branches: [main]
-  # No checkout or artifact reads; only updates open Dependabot PRs targeting main.
-  workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Dependabot auto-merge"]
-    types: [completed]
   workflow_dispatch:
 
 permissions: {}
@@ -17,9 +13,6 @@ concurrency:
 
 jobs:
   update:
-    if: >-
-      github.event_name != 'workflow_run' ||
-      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
