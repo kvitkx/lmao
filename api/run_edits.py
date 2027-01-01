@@ -7,6 +7,7 @@ None of them uses a model. They change the file of the run and leave it
 
 from flask import Blueprint, jsonify
 
+from core.checkpoint import RUN_AWAITING_REVIEW, RUN_COMPLETED
 from core.edits import (
     GRADE_MODES,
     REGRADE_ALL,
@@ -211,5 +212,79 @@ def reset_step(task_id: str):
         except (StoreError, ValueError) as e:
             raise ApiError(str(e)) from e
         return _reply(store, task_id)
+    finally:
+        store.close()
+
+
+def _open_review(svc: Services, task_id: str) -> Store:
+    store = _open(svc, task_id)
+    if store.status()["status"] != RUN_AWAITING_REVIEW:
+        store.close()
+        raise ApiError("The run does not wait for a review.", 409)
+    return store
+
+
+def _review_reply(store: Store, task_id: str):
+    """The progress of the review and the next answer to grade."""
+    progress = store.review_progress()
+    # Without a summary nothing is left to run.
+    if not progress["pending"] and store.project.summary_judge is None:
+        store.set_status(RUN_COMPLETED)
+    return _reply(store, task_id, progress=progress, item=store.next_review_item())
+
+
+@bp.get("/api/results/<task_id>/review")
+def get_review(task_id: str):
+    """The next answer of the human sample. It does not name the candidate.
+
+    Returns:
+        Response: task_id, status, progress (total, graded, skipped, pending)
+        and item, null when nothing is left; or 400, 404 or 409.
+    """
+    store = _open_review(get_services(), task_id)
+    try:
+        return _review_reply(store, task_id)
+    finally:
+        store.close()
+
+
+@bp.post("/api/results/<task_id>/review/<int:position>")
+def grade_review(task_id: str, position: int):
+    """Grades or skips one answer of the sample.
+
+    Expects either score (a whole number from 0 to 100) or skip (true). Resume
+    the run after the last answer to write the summary.
+
+    Returns:
+        Response: As `get_review`.
+    """
+    svc = get_services()
+    data = json_object()
+    skip = data.get("skip") is True
+    score = data.get("score")
+    if skip == (score is not None):
+        raise ApiError("Send either 'score' or 'skip'.")
+    store = _open_review(svc, task_id)
+    try:
+        try:
+            store.add_human_grade(position, None if skip else score)
+        except StoreError as e:
+            raise ApiError(str(e)) from e
+        return _review_reply(store, task_id)
+    finally:
+        store.close()
+
+
+@bp.post("/api/results/<task_id>/review/skip")
+def skip_review(task_id: str):
+    """Skips every answer that still waits.
+
+    Returns:
+        Response: As `get_review`.
+    """
+    store = _open_review(get_services(), task_id)
+    try:
+        store.skip_reviews()
+        return _review_reply(store, task_id)
     finally:
         store.close()

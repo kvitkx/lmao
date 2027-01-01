@@ -28,6 +28,7 @@ resume <run_id|path.sqlite> [--retry-errors] [options]
 ```
 
 - `--retry-errors`: reset `generation_error` and `judge_error` cells before the run continues.
+- `--skip-review` (`run` and `resume`): skip the blind human sample and finish the run.
 - Pass `--allow-cloud` again if the run uses cloud providers.
 
 ### `export`
@@ -106,7 +107,7 @@ A `human` record asks for a control sample that a person grades without seeing m
 - `percent` is the share of the questions, rounded up to whole questions. Every candidate is sampled on the same questions.
 - `mode` is `override` (the default: the human score replaces the judges) or `equal_judge` (it counts as one more judge).
 
-After the answers and the judge grades, the run ends with the status `awaiting_review` and exit code `0`. The summary is written after the review.
+After the answers and the judge grades, the run ends with the status `awaiting_review` and exit code `0`. The summary is written after the review. Grade the answers in the web API (`/api/results/<id>/review`) and resume the run, or pass `--skip-review`.
 
 ## Report Schema (`lmao.report/1`)
 

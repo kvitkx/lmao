@@ -253,6 +253,8 @@ def grade(
 def summarize(run: Run) -> None:
     """Writes the summary, unless the project turns it off or a human still has
     answers to grade."""
+    if run.skip_review:
+        run.store.skip_reviews()
     if run.project.summary_judge is None or run.store.awaits_review():
         return
     writer = run.project.judge_by_id(run.project.summary_judge)

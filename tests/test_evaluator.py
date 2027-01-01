@@ -1783,3 +1783,26 @@ def test_a_resumed_run_follows_a_lane_change():
 
     assert events[-1]["type"] == "completed"
     assert log == ["cand-b", "judge-a", "judge-a"]
+
+
+@pytest.mark.parametrize("summary_judge", ["j1", None])
+def test_a_run_can_skip_the_review(summary_judge):
+    ollama = FakeOllama()
+    project = dataclasses.replace(
+        _with_judges(make_payload(), "judge-a"),
+        summary_judge=summary_judge,
+        human=HumanReview(100),
+    )
+    events = []
+
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode="local",
+        skip_review=True,
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert len(ollama.summary_calls) == (1 if summary_judge else 0)

@@ -138,6 +138,7 @@ class EvaluationPipeline:
         exposures: Mapping[str, str] | None = None,
         notes: Sequence[str] = (),
         queues: Mapping[str, JudgeQueue] | None = None,
+        skip_review: bool = False,
     ) -> None:
         """Starts a run: writes its folder and executes it.
 
@@ -158,6 +159,8 @@ class EvaluationPipeline:
                 setup of the providers; saved as warnings of the run.
             queues (Mapping, optional): See `judge_queues`. Without it, every
                 judge of a cloud run is parallel.
+            skip_review (bool): Skip the human sample instead of ending the run
+                as `awaiting_review`.
 
         Raises:
             StoreError: If the file already holds a run.
@@ -172,7 +175,7 @@ class EvaluationPipeline:
             lmao_version=lmao_version(),
             durable=self.durable,
         )
-        self._run(store, update_status_cb, resolver, cancel, notes, queues)
+        self._run(store, update_status_cb, resolver, cancel, notes, queues, skip_review)
 
     def resume_evaluation(
         self,
@@ -182,6 +185,7 @@ class EvaluationPipeline:
         cancel: threading.Event | None = None,
         notes: Sequence[str] = (),
         queues: Mapping[str, JudgeQueue] | None = None,
+        skip_review: bool = False,
     ) -> None:
         """Continues a stopped or failed run from its saved results.
 
@@ -190,7 +194,7 @@ class EvaluationPipeline:
         """
         store = Store.open(run_path(self.history_dir, task_id), durable=self.durable)
         store.set_status(RUN_RUNNING)
-        self._run(store, update_status_cb, resolver, cancel, notes, queues)
+        self._run(store, update_status_cb, resolver, cancel, notes, queues, skip_review)
 
     # --- orchestration ------------------------------------------------------
 
@@ -202,6 +206,7 @@ class EvaluationPipeline:
         cancel: threading.Event | None,
         notes: Sequence[str],
         queues: Mapping[str, JudgeQueue] | None,
+        skip_review: bool,
     ) -> None:
         try:
             state = store.status()
@@ -216,6 +221,7 @@ class EvaluationPipeline:
                 store=store,
                 project=store.project,
                 versions=self._prepare(store, resolver, notes),
+                skip_review=skip_review,
             )
             # The queues describe the providers as they are now. A resumed run
             # can differ from the mode it was started in.
@@ -246,6 +252,9 @@ class EvaluationPipeline:
                 store.set_status(RUN_ERROR, error=f"{type(e).__name__}.")
                 raise
 
+            if skip_review:
+                # A run without a summary judge did not reach `summarize`.
+                store.skip_reviews()
             if store.awaits_review():
                 store.set_status(RUN_AWAITING_REVIEW)
                 update_status_cb(
@@ -418,6 +427,8 @@ class EvaluationPipeline:
         for each in executors:
             each.shutdown(wait=True)
 
+        if run.skip_review:
+            run.store.skip_reviews()
         if project.summary_judge in deferred and not run.store.awaits_review():
             writer = project.judge_by_id(project.summary_judge)
             with loaded(run.client(writer.provider), writer.model):

@@ -9,7 +9,7 @@ import pytest
 
 from core.edits import with_candidates
 from core.project import HumanReview, ProjectError, parse_project, to_text
-from core.runner import _finalize_status
+from core.runner import _finalize_status, _legacy_to_v1
 from core.scoring import combine_grades, summarize_model
 from core.snapshot import build_snapshot
 from core.store import Store, StoreError
@@ -226,3 +226,76 @@ def test_the_headless_runner_reports_a_waiting_run(store):
 
     assert result.status == "awaiting_review"
     assert [e["type"] for e in events] == ["run_awaiting_review"]
+
+
+def _waiting_run(make_run, **changes):
+    """A saved run with two answers that wait for the human."""
+    made = make_run(task_id="run_plain_20260101_000000", models=("a",))
+    project = dataclasses.replace(made.project, human=HumanReview(100), **changes)
+    path = made.path.replace("plain", "review")
+    run = Store.create(
+        path, project, run_id="run_review_20260101_000000", mode="local", durable=False
+    )
+    for question in project.questions:
+        run.add_reference(question.id, "ref", "generated", None)
+        _answer(run, project.candidates[0].id, question.id)
+    run.set_status("awaiting_review")
+    run.close()
+    return "/api/results/run_review_20260101_000000/review"
+
+
+@pytest.mark.parametrize(
+    "summary_judge, status", [("judge", "awaiting_review"), (None, "completed")]
+)
+def test_the_api_serves_the_queue_until_it_is_empty(
+    client, make_run, summary_judge, status
+):
+    url = _waiting_run(make_run, summary_judge=summary_judge)
+
+    item = client.get(url).json["item"]
+    assert "candidate_id" not in item
+    reply = client.post(f"{url}/{item['position']}", json={"score": 90}).json
+
+    assert reply["progress"]["graded"] == 1
+    assert reply["item"] is None
+    assert reply["status"] == status
+
+
+def test_the_api_skips_what_is_left(client, make_run):
+    url = _waiting_run(make_run)
+
+    reply = client.post(f"{url}/skip").json
+
+    assert (reply["progress"]["skipped"], reply["item"]) == (1, None)
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"score": 50, "skip": True}, {"score": 101}, {"score": "9"}]
+)
+def test_the_api_refuses_a_bad_grade(client, make_run, body):
+    url = _waiting_run(make_run)
+
+    assert client.post(f"{url}/1", json=body).status_code == 400
+
+
+def test_only_a_waiting_run_can_be_reviewed(client, make_run):
+    make_run(status="completed")
+
+    reply = client.get("/api/results/run_x_20260101_000000/review")
+
+    assert reply.status_code == 409
+
+
+@pytest.mark.parametrize("success, state", [(True, "graded"), (False, "judge_error")])
+def test_the_cli_reports_each_grade_with_its_judge(success, state):
+    events = []
+
+    _legacy_to_v1(
+        "r1",
+        {"type": "grading_done", "judge": "j1", "success": success},
+        events.append,
+    )
+
+    assert [(e["type"], e["state"], e["judge"]) for e in events] == [
+        ("cell", state, "j1")
+    ]

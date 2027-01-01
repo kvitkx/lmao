@@ -339,10 +339,11 @@ def _legacy_to_v1(
                 model=payload.get("model"),
                 question=payload.get("question"),
                 state="grading",
+                judge=payload.get("judge"),
             )
         )
-    elif etype == "grade_done":
-        state = "judge_error" if payload.get("status") == "judge_error" else "graded"
+    elif etype == "grading_done":
+        state = "graded" if payload.get("success") else "judge_error"
         on_event(
             make_event(
                 run_id,
@@ -350,6 +351,7 @@ def _legacy_to_v1(
                 model=payload.get("model"),
                 question=payload.get("question"),
                 state=state,
+                judge=payload.get("judge"),
             )
         )
 
@@ -417,6 +419,7 @@ def run(
     formats: Sequence[str] = (),
     out_dir: str | None = None,
     theme: str = "light",
+    skip_review: bool = False,
 ) -> RunResult:
     """Validates and executes a new evaluation run under `RunnerLock`."""
     report, text, project = _validate_project(
@@ -448,6 +451,7 @@ def run(
                 mode=mode,
                 exposures=exposures,
                 queues=queues,
+                skip_review=skip_review,
             )
         except Exception as exc:
             on_event(make_event(run_id, "run_failed", error=str(exc)))
@@ -470,6 +474,7 @@ def resume(
     formats: Sequence[str] = (),
     out_dir: str | None = None,
     theme: str = "light",
+    skip_review: bool = False,
 ) -> RunResult:
     """Resumes a saved run using its stored project snapshot under `RunnerLock`."""
     run_id, db_path = resolve_run_ref(run_ref, data_dir)
@@ -505,6 +510,7 @@ def resume(
                 resolver,
                 cancel=cancel,
                 queues=queues,
+                skip_review=skip_review,
             )
         except Exception as exc:
             on_event(make_event(run_id, "run_failed", error=str(exc)))
