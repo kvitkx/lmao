@@ -1,8 +1,8 @@
 """The project file: the definition of a whole run, as typed JSONL.
 
-One JSON object per line. Line 1 is the header {"type": "lmao", "format": 1};
+One JSON object per line. Line 1 is the header {"type": "lmao", "format": 2};
 every other line is a record that maps to one section of the setup form:
-`provider`, `judge`, `candidate` (one per model), `criteria`, `question` (one
+`provider`, `judge`, `judging`, `candidate` (one per model), `criteria`, `question` (one
 per line), `params`, `scoring` and `execution`. Records may come in any order
 and refer to each other by id. An unknown field is an error, except fields that
 start with `x-`: they are ignored (keep the original bytes of the file if they
@@ -23,6 +23,7 @@ UTF-8 text.
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field, replace
 from typing import Self
@@ -36,7 +37,7 @@ from .prompts import (
     build_answer_prompt,
     build_grading_prompt,
 )
-from .scoring import thresholds
+from .scoring import HUMAN_MODES, HUMAN_OVERRIDE, thresholds
 from .settings import (
     SCOPE_EXECUTION,
     Setting,
@@ -44,7 +45,7 @@ from .settings import (
     param_specs,
 )
 
-FORMAT = 1
+FORMAT = 2
 X_PREFIX = "x-"
 # A spec may only name variables with this prefix, so it cannot read the
 # environment in general (AWS keys, tokens of other tools).
@@ -52,13 +53,14 @@ SECRET_PREFIX = "LMAO_SECRET_"
 
 MAX_QUESTIONS = 10_000
 MAX_CANDIDATES = 1_000
+MAX_JUDGES = 16
 MAX_TEXT_CHARS = 200_000
 MAX_NAME_CHARS = 200
 # The largest file the setup import takes.
 MAX_PROJECT_CHARS = 2_000_000
 MAX_PROJECT_BYTES = 2 * 1024 * 1024  # PROJECT_MAX_BYTES in frontend/project.ts
 # Records of an export that are not part of the definition.
-RESULT_TYPES = frozenset({"run", "answer", "grade", "summary"})
+RESULT_TYPES = frozenset({"run", "answer", "grade", "verdict", "summary"})
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _ENV_RE = re.compile(rf"{SECRET_PREFIX}[A-Z0-9_]+")
@@ -149,35 +151,60 @@ class Execution:
 
 
 @dataclass(frozen=True)
+class HumanReview:
+    """The blind control sample.
+
+    Attributes:
+        percent (float): The share of the questions a human grades, for every
+            candidate.
+        mode (str): `override` or `equal_judge`, see `scoring.combine_grades`.
+    """
+
+    percent: float
+    mode: str = HUMAN_OVERRIDE
+
+    def sample_size(self, questions: int) -> int:
+        """The questions in the sample, rounded up. The first rounding removes
+        float noise: 7% of 100 is 7, not 8."""
+        return min(questions, math.ceil(round(self.percent * questions / 100, 9)))
+
+
+@dataclass(frozen=True)
 class PartialProject:
     """A validated subset of a project file. Any section may be omitted."""
 
     title: str
     providers: tuple[Provider, ...]
     params: dict
-    judge: Judge | None
+    judges: tuple[Judge, ...]
     candidates: tuple[Candidate, ...]
     criteria: str | None
     scoring: Scoring | None
     questions: tuple[Question, ...]
     execution: Execution | None
+    reference_judge: str | None = None
+    summary_judge: str | None = None
+    human: "HumanReview | None" = None
 
     @property
     def has_content(self) -> bool:
         return bool(
             self.providers
             or self.params
-            or self.judge is not None
+            or self.judges
             or self.candidates
             or self.criteria is not None
             or self.scoring is not None
             or self.questions
             or self.execution is not None
+            or self.reference_judge is not None
+            or self.summary_judge is not None
+            or self.human is not None
         )
 
     @property
     def is_complete(self) -> bool:
-        return self.judge is not None and bool(self.candidates) and bool(self.questions)
+        return bool(self.candidates) and bool(self.questions)
 
 
 @dataclass(frozen=True)
@@ -187,23 +214,39 @@ class Project:
     Attributes:
         params (dict): Defaults for every call; a judge or a candidate overrides
             them with its own `params`.
+        judges (tuple): Every judge grades every answer. Without one the run only
+            measures speed.
+        reference_judge (str | None): The id of the judge that writes missing
+            references. None turns generation off.
+        summary_judge (str | None): The id of the judge that writes the summary.
+            None turns the summary off.
+        human (HumanReview | None): The blind control sample a human grades.
     """
 
     title: str
     providers: tuple[Provider, ...]
     params: dict
-    judge: Judge
+    judges: tuple[Judge, ...]
     candidates: tuple[Candidate, ...]
     criteria: str
     scoring: Scoring
     questions: tuple[Question, ...]
     execution: Execution
+    reference_judge: str | None = None
+    summary_judge: str | None = None
+    human: "HumanReview | None" = None
 
     def provider(self, provider_id: str) -> Provider:
         for provider in self.providers:
             if provider.id == provider_id:
                 return provider
         raise KeyError(provider_id)
+
+    def judge_by_id(self, judge_id: str) -> Judge:
+        for judge in self.judges:
+            if judge.id == judge_id:
+                return judge
+        raise KeyError(judge_id)
 
 
 def resolved_params(project: Project, owner: Judge | Candidate) -> dict:
@@ -278,6 +321,8 @@ _SHAPES = {
         {"id", "provider", "model"},
         {"label", "params", "backend_options"},
     ),
+    "judging": (set(), {"reference", "summary"}),
+    "human": ({"percent"}, {"mode"}),
     "criteria": ({"text"}, set()),
     "scoring": (set(), set(thresholds())),
     "question": ({"id", "question"}, {"tag", "specific_rationale", "reference"}),
@@ -285,7 +330,7 @@ _SHAPES = {
 }
 EXECUTION_FIELDS = _SHAPES["execution"][1]
 # At most one of these per file.
-_SINGLE = ("params", "judge", "criteria", "scoring", "execution")
+_SINGLE = ("params", "judging", "human", "criteria", "scoring", "execution")
 
 
 def _no_duplicates(pairs):
@@ -426,6 +471,27 @@ def _judge(record: dict, line) -> Judge:
     )
 
 
+def _judging(record: dict, line) -> dict:
+    return {
+        role: check_id(record[role], role, line)
+        for role in ("reference", "summary")
+        if role in record
+    }
+
+
+def parse_human(record: dict, line: int | None = None) -> HumanReview:
+    """The human control sample of a `human` record or a payload."""
+    percent = record.get("percent")
+    if isinstance(percent, bool) or not isinstance(percent, int | float):
+        raise ProjectError("'percent' must be a number.", line)
+    if not 0 < percent <= 100:
+        raise ProjectError("'percent' must be above 0 and at most 100.", line)
+    mode = record.get("mode", HUMAN_OVERRIDE)
+    if mode not in HUMAN_MODES:
+        raise ProjectError(f"'mode' must be one of {', '.join(HUMAN_MODES)}.", line)
+    return HumanReview(percent, mode)
+
+
 def _candidate(record: dict, line) -> Candidate:
     model = check_text(record["model"], "model", line, limit=MAX_NAME_CHARS)
     label = model
@@ -518,7 +584,7 @@ def _parse_partial_with_lines(
 ) -> tuple[PartialProject, list[tuple[int, str]]]:
     """Reads and validates any project file, including partial snippets.
 
-    The header (`{"type": "lmao", "format": 1}`) is required; all other
+    The header (`{"type": "lmao", "format": 2}`) is required; all other
     sections are optional. Result records (`RESULT_TYPES`) are skipped.
 
     Raises:
@@ -546,6 +612,7 @@ def _parse_partial_with_lines(
     providers: dict[str, Provider] = {}
     candidates: dict[str, tuple[int, Candidate]] = {}
     questions: dict[str, tuple[int, Question]] = {}
+    judges: dict[str, tuple[int, Judge]] = {}
     single: dict[str, tuple[int, dict]] = {}
     labels: set[str] = set()
 
@@ -568,6 +635,14 @@ def _parse_partial_with_lines(
             if provider.id in providers:
                 raise ProjectError(f"duplicate provider id '{provider.id}'.", line)
             providers[provider.id] = provider
+        elif kind == "judge":
+            judge = _judge(record, line)
+            if judge.id == "human":
+                # It would take the column of the human score in a CSV export.
+                raise ProjectError("the judge id 'human' is reserved.", line)
+            if judge.id in judges:
+                raise ProjectError(f"duplicate judge id '{judge.id}'.", line)
+            judges[judge.id] = (line, judge)
         elif kind == "candidate":
             candidate = _candidate(record, line)
             if candidate.id in candidates:
@@ -597,23 +672,29 @@ def _parse_partial_with_lines(
         owner_line, record = single[kind]
         return build(record, owner_line)
 
-    judge = one("judge", _judge)
-    owner_refs: list[tuple[int, str]] = []
-    if judge is not None:
-        owner_refs.append((single["judge"][0], judge.provider))
+    if len(judges) > MAX_JUDGES:
+        raise ProjectError(f"too many judges (max {MAX_JUDGES}).")
+    owner_refs = [(owner_line, j.provider) for owner_line, j in judges.values()]
     owner_refs.extend((owner_line, c.provider) for owner_line, c in candidates.values())
+    judging = one("judging", _judging) or {}
+    for role in judging.values():
+        if role not in judges:
+            raise ProjectError(f"unknown judge '{role}'.", single["judging"][0])
 
     return (
         PartialProject(
             title=title,
             providers=tuple(providers.values()),
             params=one("params", _defaults) or {},
-            judge=judge,
+            judges=tuple(j for _, j in judges.values()),
             candidates=tuple(c for _, c in candidates.values()),
             criteria=one("criteria", _criteria),
             scoring=one("scoring", parse_scoring),
             questions=tuple(q for _, q in questions.values()),
             execution=one("execution", parse_execution),
+            reference_judge=judging.get("reference"),
+            summary_judge=judging.get("summary"),
+            human=one("human", parse_human),
         ),
         owner_refs,
     )
@@ -622,7 +703,7 @@ def _parse_partial_with_lines(
 def parse_project_partial(text: str) -> PartialProject:
     """Reads and validates any project file, including partial snippets.
 
-    The header (`{"type": "lmao", "format": 1}`) is required; all other
+    The header (`{"type": "lmao", "format": 2}`) is required; all other
     sections are optional. Result records (`RESULT_TYPES`) are skipped.
 
     Raises:
@@ -645,8 +726,6 @@ def parse_project(text: str) -> Project:
         ProjectError: On the first problem, with the line it is on.
     """
     partial, owner_refs = _parse_partial_with_lines(text)
-    if partial.judge is None:
-        raise ProjectError("the file has no judge record.")
     if not partial.candidates:
         raise ProjectError("the file has no candidate record.")
     if not partial.questions:
@@ -661,12 +740,15 @@ def parse_project(text: str) -> Project:
         title=partial.title,
         providers=partial.providers,
         params=partial.params,
-        judge=partial.judge,
+        judges=partial.judges,
         candidates=partial.candidates,
         criteria=partial.criteria or "",
         scoring=partial.scoring or Scoring.default(),
         questions=partial.questions,
         execution=partial.execution or Execution(),
+        reference_judge=partial.reference_judge,
+        summary_judge=partial.summary_judge,
+        human=partial.human,
     )
 
 
@@ -692,12 +774,25 @@ def to_records(project: Project) -> list[dict]:
     if project.params:
         records.append({"type": "params", **project.params})
 
-    judge = project.judge
-    record = {"type": "judge", "id": judge.id, "provider": judge.provider}
-    record["model"] = judge.model
-    if judge.params:
-        record["params"] = judge.params
-    records.append(record)
+    for judge in project.judges:
+        record = {"type": "judge", "id": judge.id, "provider": judge.provider}
+        record["model"] = judge.model
+        if judge.params:
+            record["params"] = judge.params
+        records.append(record)
+
+    roles = {"reference": project.reference_judge, "summary": project.summary_judge}
+    if any(roles.values()):
+        records.append({"type": "judging", **{k: v for k, v in roles.items() if v}})
+
+    if project.human is not None:
+        records.append(
+            {
+                "type": "human",
+                "percent": project.human.percent,
+                "mode": project.human.mode,
+            }
+        )
 
     for candidate in project.candidates:
         record = {
@@ -796,8 +891,7 @@ def _grading_templates() -> list:
     ]
 
 
-def _judge_identity(project: Project) -> dict:
-    judge = project.judge
+def _judge_identity(project: Project, judge: Judge) -> dict:
     return {
         "kind": project.provider(judge.provider).kind,
         "model": judge.model,
@@ -830,13 +924,13 @@ def answer_input_sha256(
     )
 
 
-def grading_profile_sha256(project: Project) -> str:
-    """The identity of how answers are graded: the judge, its parameters, the
+def grading_profile_sha256(project: Project, judge: Judge) -> str:
+    """The identity of how one judge grades: the judge, its parameters, the
     general criteria and the prompts. A question's own criteria and reference
     belong to the grading task, not to the profile."""
     return _digest(
         {
-            "judge": _judge_identity(project),
+            "judge": _judge_identity(project, judge),
             "criteria": project.criteria,
             "templates": _grading_templates(),
         }
@@ -863,7 +957,8 @@ def layer_hashes(project: Project) -> dict[str, str]:
         "questions": {q.id: q.question for q in project.questions},
     }
     grading = {
-        "profile": grading_profile_sha256(project),
+        "profiles": sorted(grading_profile_sha256(project, j) for j in project.judges),
+        "generate_references": project.reference_judge is not None,
         "questions": {
             q.id: [q.question, q.specific_rationale, q.reference]
             for q in project.questions
@@ -872,7 +967,13 @@ def layer_hashes(project: Project) -> dict[str, str]:
     return {
         "answers": _digest(answers),
         "grading": _digest(grading),
-        "scoring": _digest(project.scoring.as_dict()),
+        "scoring": _digest(
+            {
+                **project.scoring.as_dict(),
+                "summary": project.summary_judge is not None,
+                "human": project.human and [project.human.percent, project.human.mode],
+            }
+        ),
     }
 
 

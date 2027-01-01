@@ -6,6 +6,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from payloads import judged
 
 from core.form import build_project, form_of
 from core.ollama_client import OllamaClient
@@ -19,9 +20,10 @@ from core.project import (
     to_text,
 )
 
-HEADER = {"type": "lmao", "format": 1}
+HEADER = {"type": "lmao", "format": 2}
 PROVIDER = {"type": "provider", "id": "local", "kind": "ollama"}
 JUDGE = {"type": "judge", "provider": "local", "model": "j"}
+JUDGING = {"type": "judging", "reference": "judge", "summary": "judge"}
 CANDIDATE = {"type": "candidate", "id": "c1", "provider": "local", "model": "m"}
 QUESTION = {"type": "question", "id": "q1", "question": "Q?"}
 PROVIDERS = {
@@ -48,7 +50,7 @@ def _payload(**overrides):
         ],
     }
     payload.update(overrides)
-    return payload
+    return judged(payload)
 
 
 def _build(**overrides):
@@ -109,8 +111,8 @@ def test_changed_parameters_go_on_top_of_the_defaults():
         "think": False,
         "temperature": 0.2,
     }
-    assert project.judge.params["seed"] == 7
-    assert project.judge.params["temperature"] == 0
+    assert project.judges[0].params["seed"] == 7
+    assert project.judges[0].params["temperature"] == 0
 
 
 @pytest.mark.parametrize(
@@ -118,7 +120,6 @@ def test_changed_parameters_go_on_top_of_the_defaults():
     [
         ({"candidate_params": {"top_z": 1}}, "unknown parameter 'top_z'"),
         ({"candidate_params": {"top_p": 2}}, "'top_p'"),
-        ({"judge_params": []}, "'judge_params' must be an object"),
         ({"scoring": {"oops": 1}}, "unknown scoring field 'oops'"),
         ({"scoring": {"pass_rate": 2}}, "'pass_rate'"),
         ({"execution": {"oops": 1}}, "unknown execution field 'oops'"),
@@ -165,10 +166,13 @@ def test_a_project_becomes_a_form_and_the_form_the_same_project():
 
     form = form_of(project, PROVIDERS)
 
-    assert (form["judge_provider"], form["candidate_provider"]) == ("local", "local")
+    assert (form["judges"][0]["provider"], form["candidate_provider"]) == (
+        "local",
+        "local",
+    )
     assert form["candidates"] == ["m", "n"]
     assert form["candidate_params"] == {"temperature": 0.2}
-    assert form["judge_params"] == {"seed": 1}
+    assert form["judges"][0]["params"] == {"seed": 1}
     assert form["scoring"] == {"pass_min_score": 80}
     assert form["execution"] == {"retries": 1}
     assert form["provider_issues"] == {"local": "bound"}
@@ -183,7 +187,7 @@ def test_the_form_of_a_judge_on_another_provider_round_trips():
 
     form = form_of(project, PROVIDERS)
 
-    assert form["judge_provider"] == "remote"
+    assert form["judges"][0]["provider"] == "remote"
     assert form["provider_issues"] == {"remote": "bound", "local": "bound"}
     assert build_project(form, PROVIDERS) == project
 

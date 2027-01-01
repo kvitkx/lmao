@@ -28,6 +28,7 @@ resume <run_id|path.sqlite> [--retry-errors] [options]
 ```
 
 - `--retry-errors`: reset `generation_error` and `judge_error` cells before the run continues.
+- `--skip-review` (`run` and `resume`): skip the blind human sample and finish the run.
 - Pass `--allow-cloud` again if the run uses cloud providers.
 
 ### `export`
@@ -80,15 +81,44 @@ validate <project.jsonl> [--data-dir DIR] [--allow-cloud]
 ```
 
 - Cell states: `planned`, `answering`, `answer_ready`, `grading`, `graded`, `gen_error`, `judge_error`, `stopped`.
-- Saved in SQLite `events` table: `run_started`, `cell`, `model_load`, `model_unload`, `warning`, `cancel_requested`, `run_completed`, `run_stopped`, `run_failed`.
+- Saved in SQLite `events` table: `run_started`, `cell`, `model_load`, `model_unload`, `warning`, `cancel_requested`, `run_completed`, `run_stopped`, `run_failed`, `run_awaiting_review`.
 - Not saved in SQLite: `task_progress`, `heartbeat`.
 
+## Project File (format 2)
+
+The judge writes missing references and the summary only when a `judging` record asks for it. Each field names the judge that does the work. Leave a field out to turn that work off.
+
+A file can have several `judge` records, each with its own `id`. Every judge grades every answer. The score of an answer is the mean of the successful grades. The answer is marked when two scores are 20 or more apart. A file without a `judge` record only measures speed. The web setup form takes one judge.
+
+```json
+{"type": "lmao", "format": 2}
+{"type": "judge", "id": "judge", "provider": "local", "model": "..."}
+{"type": "judging", "reference": "judge", "summary": "judge"}
+```
+
+### Blind human sample
+
+A `human` record asks for a control sample that a person grades without seeing model names.
+
+```json
+{"type": "human", "percent": 10, "mode": "override"}
+```
+
+- `percent` is the share of the questions, rounded up to whole questions. Every candidate is sampled on the same questions.
+- `mode` is `override` (the default: the human score replaces the judges) or `equal_judge` (it counts as one more judge).
+
+After the answers and the judge grades, the run ends with the status `awaiting_review` and exit code `0`. The summary is written after the review. Grade the answers in the web API (`/api/results/<id>/review`) and resume the run, or pass `--skip-review`.
+
 ## Report Schema (`lmao.report/1`)
+
+An export selection (web UI or API) also limits this report. Models and questions outside the selection are absent. The keys of an excluded part stay, with a `null` or empty value.
+
+Each answer has its final `score` and a `disagreement` flag. `judgments` lists every grade, with `kind` `llm` or `human`. In JSONL, each grade is a `grade` record and the final score is a `verdict` record. In CSV, each judge has the columns `<id>_model`, `<id>_score` and `<id>_comment`. Leaving out a judge never changes the final score.
 
 ```json
 {
   "schema": "lmao.report/1",
-  "run": {"id": "...", "status": "completed", "project": "...", "started_at": "...", "finished_at": "..."},
+  "run": {"id": "...", "status": "completed", "project": "...", "started_at": "...", "finished_at": "...", "hosts": ["gpu-box"]},
   "models": [{"label": "A", "model": "...", "provider": "...", "summary": {"median": 84, "mean": 81.7, "n": 10, "errors": 0}}],
   "items": [{"id": "q1", "prompt": "...", "reference": "...", "answers": [{"label": "A", "model": "...", "text": "...", "latency_ms": 812, "tokens": 341, "tok_s": 42.3, "state": "graded", "judgments": [{"judge": "...", "score": 84, "rationale": "..."}]}]}]
 }

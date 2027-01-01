@@ -255,6 +255,9 @@ function answerEntry(model: string, score: number, index: number): Entry {
         total_time_sec: 1,
         judge_provider: "local",
         judge_model: JUDGE,
+        disagreement: false,
+        human_score: null,
+        judgments: [],
     };
 }
 
@@ -281,13 +284,16 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         results: candidates.map((model, i) => answerEntry(model, 95 - 20 * i, i)),
     };
     return {
-        schema_version: 8,
+        schema_version: 9,
+        judges: [{ id: "judge", provider: "local", model: JUDGE }],
+        reference_judge: "judge",
+        summary_judge: "judge",
+        human: null,
         task_id: taskId,
         judge_model: JUDGE,
         judge_provider: "local",
         mode: "local",
         judge_is_candidate: false,
-        mixed_judges: false,
         status: "completed",
         error: null,
         error_kind: null,
@@ -300,6 +306,7 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
         run: {
             started_at: "2026-01-01T12:00:00",
             warnings: [],
+            hosts: [],
             models: [],
             lmao_version: "3.2.0",
             providers: [

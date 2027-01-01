@@ -5,11 +5,10 @@ asks it for every client before its worker starts, so a destination nobody
 confirmed is a 409 at the request and never a failed run.
 """
 
-from collections.abc import Iterable
 from typing import NamedTuple
 
 from core.errors import ValidationError
-from core.evaluator import MODE_CLOUD, MODE_LOCAL
+from core.evaluator import JudgeQueue, judge_queues, run_mode
 from core.kinds import EXCLUSIVE, PROVIDER_KINDS, is_cloud_model, placement
 from core.locality import NETWORK, locate
 from core.project import Project
@@ -54,40 +53,16 @@ class RunFacts(NamedTuple):
     """What the registry knows about a run when it starts.
 
     Attributes:
-        mode (str): `local` or `cloud`, see `run_mode`.
+        mode (str): `local` or `cloud`, see `core.evaluator.run_mode`.
         exposures (dict): Where each provider is reachable, by provider id.
         notes (list): What the run cannot do on its own, saved as warnings.
+        queues (dict): See `core.evaluator.judge_queues`.
     """
 
     mode: str
     exposures: dict[str, str]
     notes: list[str]
-
-
-def run_mode(
-    judge: ProviderRecord, model: str, candidates: Iterable[ProviderRecord]
-) -> str:
-    """`local` when the judge shares the hardware of any candidate, else `cloud`.
-
-    A judge on hardware of its own (an API, a cloud model, another machine)
-    grades while the candidates still answer. One that shares their hardware
-    waits its turn, one model in memory at a time. A snapshot for the report,
-    and what picks the runner of the run.
-    """
-    judged = placement(
-        judge.kind, locate(judge.base_url, judge.url_source), model, judge.lane
-    )
-    if judged.lane != EXCLUSIVE:
-        return MODE_CLOUD
-    for record in candidates:
-        answering = placement(
-            record.kind,
-            locate(record.base_url, record.url_source),
-            lane=record.lane,
-        )
-        if judged.group == answering.group:
-            return MODE_LOCAL
-    return MODE_CLOUD
+    queues: dict[str, JudgeQueue] | None = None
 
 
 def _unload_notes(records: dict[str, ProviderRecord], project: Project) -> list[str]:
@@ -95,7 +70,7 @@ def _unload_notes(records: dict[str, ProviderRecord], project: Project) -> list[
     and cannot free memory on request: the models may end up in memory together."""
     models: dict[str, set[str]] = {}
     for provider_id, model in [
-        (project.judge.provider, project.judge.model),
+        *((j.provider, j.model) for j in project.judges),
         *((c.provider, c.model) for c in project.candidates),
     ]:
         models.setdefault(provider_id, set()).add(model)
@@ -124,19 +99,18 @@ def describe_run(registry: Registry, project: Project) -> RunFacts:
     """The mode of a run, where each of its providers is reachable and what the
     run cannot do on its own, as the registry sees them now."""
     records = {record.id: record for record in registry.records()}
-    judge = project.judge
     exposures = {
         provider.id: locate(
             records[provider.id].base_url, records[provider.id].url_source
         ).exposure
         for provider in project.providers
     }
-    mode = run_mode(
-        records[judge.provider],
-        judge.model,
+    queues = judge_queues(
+        {j.id: (records[j.provider], j.model) for j in project.judges},
         [records[c.provider] for c in project.candidates],
     )
-    return RunFacts(mode, exposures, _unload_notes(records, project))
+    notes = _unload_notes(records, project)
+    return RunFacts(run_mode(queues), exposures, notes, queues)
 
 
 def resolve_clients(registry: Registry, project: Project) -> ProviderResolver:

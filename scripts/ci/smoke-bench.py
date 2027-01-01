@@ -24,6 +24,7 @@ from core.logging import configure_logging  # noqa: E402
 from core.project import Provider  # noqa: E402
 from core.records import Selection  # noqa: E402
 from core.scoring import recommend, summarize_questions  # noqa: E402
+from core.snapshot import build_snapshot  # noqa: E402
 from core.store import CallRecord, Store, run_path  # noqa: E402
 
 MODELS = 5
@@ -35,8 +36,9 @@ def _build_run(directory: str) -> Store:
     providers = {"local": Provider("local", "ollama", "http://localhost:11434")}
     project = build_project(
         {
-            "judge_provider": "local",
-            "judge": "judge",
+            "judges": [{"provider": "local", "model": "judge"}],
+            "reference_judge": "judge",
+            "summary_judge": "judge",
             "candidate_provider": "local",
             "candidates": [f"model-{i}" for i in range(1, MODELS + 1)],
             "test_cases": [
@@ -82,6 +84,7 @@ def _build_run(directory: str) -> Store:
             score = (q * 7 + c * 13) % 101
             store.add_grade(
                 answer_id,
+                "judge",
                 status="ok",
                 category="perfect",
                 score=score,
@@ -104,7 +107,7 @@ def run_benchmark() -> str:
     with tempfile.TemporaryDirectory() as directory:
         store = _build_run(directory)
         try:
-            snapshot = store.snapshot()
+            snapshot = build_snapshot(store)
             footprints = store.footprints()
 
             def score() -> None:

@@ -15,11 +15,13 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from payloads import judged
 
 from core.checkpoint import replay_events
-from core.evaluator import EvaluationPipeline
+from core.evaluator import EvaluationPipeline, JudgeQueue
 from core.form import build_project
 from core.judge import judge_kwargs
+from core.project import HumanReview
 from core.project import Provider as ProjectProvider
 from core.prompts import (
     CATEGORIES,
@@ -32,6 +34,7 @@ from core.prompts import (
 from core.provider import Provider, ProviderResolver, UnloadFailed
 from core.scoring import thresholds
 from core.settings import SCOPE_JUDGE, default_of
+from core.snapshot import build_snapshot
 from core.store import Store, run_path
 from core.version import lmao_version
 
@@ -250,7 +253,7 @@ class Pipeline(EvaluationPipeline):
             p.id: (self.candidate if p.id == "local" else judge_client)
             for p in project.providers
         }
-        if project.judge.provider == "local" and judge is not None:
+        if project.judges[0].provider == "local" and judge is not None:
             clients["local"] = judge
         return ProviderResolver(clients)
 
@@ -264,7 +267,7 @@ class Pipeline(EvaluationPipeline):
             update_status_cb,
             self._resolver(project, judge),
             cancel=cancel,
-            mode="local" if project.judge.provider == "local" else "cloud",
+            mode="local" if project.judges[0].provider == "local" else "cloud",
         )
 
     def resume_evaluation(self, task_id, update_status_cb, judge=None, cancel=None):
@@ -297,7 +300,7 @@ def make_payload(**overrides):
         ],
     }
     payload.update(overrides)
-    return payload
+    return judged(payload)
 
 
 def run(pipeline, payload=None, judge_provider=None, task_id=TASK_ID):
@@ -316,7 +319,7 @@ def saved(pipeline, task_id=TASK_ID):
     """The snapshot of a saved run, as the results API shows it."""
     store = Store.open(run_path(pipeline.history_dir, task_id), readonly=True)
     try:
-        return store.snapshot()
+        return build_snapshot(store)
     finally:
         store.close()
 
@@ -408,7 +411,7 @@ def test_full_run_emits_events_and_saves_results():
     assert events[-2]["progress"] == {"done": 6, "total": 6}
 
     results = load(pipeline, "evaluation_results.json")
-    assert results["schema_version"] == 8
+    assert results["schema_version"] == 9
     assert "finished_steps" not in results
     assert results["thresholds"] == thresholds()
     assert results["task_id"] == TASK_ID
@@ -828,8 +831,9 @@ def test_cloud_mode_gives_the_same_results_as_local_mode():
     cloud_results = saved(cloud, cloud_id)
 
     assert (local_results["mode"], cloud_results["mode"]) == ("local", "cloud")
-    assert stable(cloud_results["questions_results"], "judge_provider") == stable(
-        local_results["questions_results"], "judge_provider"
+    drop = ("judge_provider", "judgments")
+    assert stable(cloud_results["questions_results"], *drop) == stable(
+        local_results["questions_results"], *drop
     )
     assert cloud_results["summary"] == local_results["summary"]
     assert cloud_results["metrics"] == local_results["metrics"]
@@ -1388,7 +1392,7 @@ def test_each_phase_uses_its_own_provider_and_unloads_from_it():
             ProjectProvider("local", "ollama", None),
             ProjectProvider("judge", "ollama", None),
         ),
-        judge=dataclasses.replace(base.judge, provider="judge"),
+        judges=(dataclasses.replace(base.judges[0], provider="judge"),),
     )
     EvaluationPipeline(durable=False).run_evaluation(
         TASK_ID,
@@ -1416,11 +1420,11 @@ def test_each_phase_uses_its_own_provider_and_unloads_from_it():
 
 
 @pytest.mark.parametrize("judge_provider", ["local", "remote"])
-def test_a_full_run_never_calls_store_snapshot(monkeypatch, judge_provider):
+def test_a_full_run_never_reads_all_results(monkeypatch, judge_provider):
     def forbid(_self):
-        raise AssertionError("Store.snapshot() must not be called during a run")
+        raise AssertionError("Store.read_results() must not be called during a run")
 
-    monkeypatch.setattr(Store, "snapshot", forbid)
+    monkeypatch.setattr(Store, "read_results", forbid)
     pipeline = Pipeline(FakeOllama())
     events = run_with(pipeline, make_payload(judge_provider=judge_provider))
 
@@ -1525,3 +1529,281 @@ def test_the_error_of_a_call_is_not_hidden_by_a_failed_unload():
         run(Pipeline(ollama))
 
     assert ollama.attempts == 1
+
+
+def test_without_reference_and_summary_the_judge_only_grades():
+    pipeline = Pipeline(FakeOllama(grades=[ok(grade_json(90)), ok(grade_json(40))]))
+
+    events = run(pipeline, make_payload(reference_judge=None, summary_judge=None))
+
+    types = [event["type"] for event in events]
+    assert "summary_start" not in types
+    assert events[-2]["progress"] == {"done": 5, "total": 5}
+    results = load(pipeline, "evaluation_results.json")
+    question = results["questions_results"][0]
+    assert question["reference"] == {"text": None, "source": "off"}
+    assert question["no_reference"] is False
+    assert results["summary"]["text"] == ""
+    assert [m["n"] for m in results["summary"]["models"]] == [1, 1]
+
+
+def _with_judges(payload, *models):
+    base = build_project(payload, PROVIDERS)
+    judges = tuple(
+        dataclasses.replace(base.judges[0], id=f"j{i}", model=model)
+        for i, model in enumerate(models, 1)
+    )
+    return dataclasses.replace(
+        base,
+        judges=judges,
+        reference_judge="j1" if judges else None,
+        summary_judge="j1" if judges else None,
+    )
+
+
+@pytest.mark.parametrize("mode", ["local", "cloud"])
+def test_every_judge_grades_every_answer(mode):
+    ollama = FakeOllama()
+    events = []
+
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        _with_judges(make_payload(), "judge-a", "judge-b"),
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode=mode,
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert events[-2]["progress"] == {"done": 8, "total": 8}
+    assert len(ollama.grading_calls) == 4
+    graded = [e["judge"] for e in events if e["type"] == "grading_done"]
+    assert sorted(graded) == ["j1", "j1", "j2", "j2"]
+
+
+def test_a_run_without_a_judge_only_measures():
+    ollama = FakeOllama()
+    events = []
+
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        _with_judges(make_payload()),
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode="local",
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert events[-2]["progress"] == {"done": 3, "total": 3}
+    assert ollama.grading_calls == []
+    assert ollama.reference_calls == []
+    assert ollama.summary_calls == []
+
+
+class Ordered(FakeOllama):
+    """Writes the model of every call into a log shared by several providers."""
+
+    def __init__(self, log, **kwargs):
+        super().__init__(**kwargs)
+        self.log = log
+
+    def generate(self, model, prompt, **kwargs):
+        self.log.append(model)
+        return super().generate(model, prompt, **kwargs)
+
+
+def _run_queued(queues, judges, providers):
+    project = _with_judges(make_payload(), *(model for model, _ in judges))
+    project = dataclasses.replace(
+        project,
+        reference_judge=None,
+        summary_judge=None,
+        providers=tuple(ProjectProvider(p, "ollama", None) for p in providers),
+        judges=tuple(
+            dataclasses.replace(judge, provider=provider)
+            for judge, (_, provider) in zip(project.judges, judges, strict=True)
+        ),
+    )
+    events = []
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver(providers),
+        mode="cloud",
+        queues=queues,
+    )
+    assert events[-1]["type"] == "completed"
+    assert events[-2]["progress"]["done"] == events[-2]["progress"]["total"]
+
+
+def test_only_a_judge_on_the_hardware_of_a_candidate_waits():
+    log = []
+    graded = threading.Event()
+
+    class Box(Ordered):
+        def generate(self, model, prompt, **kwargs):
+            result = super().generate(model, prompt, **kwargs)
+            graded.set()
+            return result
+
+    class Local(Ordered):
+        def generate(self, model, prompt, **kwargs):
+            if model == "cand-b":
+                assert graded.wait(timeout=5), "the other judge was blocked"
+            return super().generate(model, prompt, **kwargs)
+
+    _run_queued(
+        {"j1": JudgeQueue("here", True), "j2": JudgeQueue("there", False)},
+        [("held", "local"), ("free", "box")],
+        {"local": Local(log), "box": Box(log)},
+    )
+
+    assert log.index("held") > max(log.index("cand-a"), log.index("cand-b"))
+    assert log.index("free") < log.index("cand-b")
+    assert (log.count("held"), log.count("free")) == (2, 2)
+
+
+def test_judges_of_one_group_take_turns():
+    log = []
+    box = Ordered(log)
+
+    _run_queued(
+        {"j1": JudgeQueue("there"), "j2": JudgeQueue("there")},
+        [("one", "box"), ("two", "box")],
+        {"local": Ordered(log), "box": box},
+    )
+
+    assert [m for m in log if m in ("one", "two")] == ["one", "one", "two", "two"]
+    assert box.unloaded == ["one", "two"]
+
+
+def test_a_run_waits_for_the_human_and_summarizes_after_the_review():
+    ollama = FakeOllama()
+    pipeline = EvaluationPipeline(durable=False)
+    project = dataclasses.replace(
+        build_project(make_payload(), PROVIDERS), human=HumanReview(100)
+    )
+    events = []
+
+    pipeline.run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode="local",
+    )
+
+    assert events[-1]["type"] == "review"
+    assert events[-1]["review"]["pending"] == 2
+    assert ollama.summary_calls == []
+    store = Store.open(run_path(pipeline.history_dir, TASK_ID))
+    assert store.status()["status"] == "awaiting_review"
+    store.add_human_grade(store.next_review_item()["position"], 100)
+    store.skip_reviews()
+    store.close()
+
+    pipeline.resume_evaluation(
+        TASK_ID,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert len(ollama.summary_calls) == 1
+    assert len(ollama.grading_calls) == 2
+
+
+@pytest.mark.parametrize("role", ["reference", "summary"])
+def test_a_judge_on_candidate_hardware_keeps_its_place_in_line(role):
+    log = []
+    ollama = Ordered(log)
+    project = _with_judges(make_payload(), "held")
+    project = dataclasses.replace(
+        project,
+        reference_judge="j1" if role == "reference" else None,
+        summary_judge="j1" if role == "summary" else None,
+    )
+    events = []
+
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode="cloud",
+        queues={"j1": JudgeQueue("here", True)},
+    )
+
+    assert events[-1]["type"] == "completed"
+    if role == "reference":
+        # The references come before the first candidate is loaded.
+        assert log[:2] == ["held", "cand-a"]
+        assert ollama.unloaded[0] == "held"
+    else:
+        # Grading and the summary come after the last candidate.
+        assert log == ["cand-a", "cand-b", "held", "held", "held"]
+    assert ollama.max_loaded == 1
+
+
+def test_a_resumed_run_follows_a_lane_change():
+    log = []
+    cancel = threading.Event()
+
+    class Stopping(Ordered):
+        def generate(self, model, prompt, **kwargs):
+            if model == "cand-a":
+                cancel.set()
+            return super().generate(model, prompt, **kwargs)
+
+    pipeline = EvaluationPipeline(durable=False)
+    project = dataclasses.replace(
+        _with_judges(make_payload(), "judge-a"),
+        reference_judge=None,
+        summary_judge=None,
+    )
+    events = []
+    pipeline.run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": Stopping(log)}),
+        cancel=cancel,
+        mode="cloud",
+        queues={"j1": JudgeQueue()},
+    )
+    assert events[-1]["type"] == "cancelled"
+    log.clear()
+
+    pipeline.resume_evaluation(
+        TASK_ID,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": Ordered(log)}),
+        queues={"j1": JudgeQueue("here", True)},
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert log == ["cand-b", "judge-a", "judge-a"]
+
+
+@pytest.mark.parametrize("summary_judge", ["j1", None])
+def test_a_run_can_skip_the_review(summary_judge):
+    ollama = FakeOllama()
+    project = dataclasses.replace(
+        _with_judges(make_payload(), "judge-a"),
+        summary_judge=summary_judge,
+        human=HumanReview(100),
+    )
+    events = []
+
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode="local",
+        skip_review=True,
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert len(ollama.summary_calls) == (1 if summary_judge else 0)

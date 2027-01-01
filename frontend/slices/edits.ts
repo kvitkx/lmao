@@ -7,8 +7,6 @@ import {
     type CandidateRow,
     candidateProviderOf,
     candidateRows,
-    GRADE_MODES,
-    type GradeMode,
 } from "../edits.ts";
 import {
     type Confirmation,
@@ -25,10 +23,8 @@ type ResetKind = "answer" | "grade" | "reference";
 
 export function editsSlice() {
     return slice({
-        gradeModes: GRADE_MODES,
         editProvider: "", // the provider chosen for the new judge; empty: the one of the run
         editJudgeName: "",
-        editMode: "regrade_all" as GradeMode,
         editPicked: [] as string[], // models to add as candidates
         editBusy: false,
         editError: "",
@@ -80,10 +76,6 @@ export function editsSlice() {
             return `${this.label(results.judge_model)} · ${where}`;
         },
 
-        get gradeModeHint(): string {
-            return GRADE_MODES.find((option) => option.value === this.editMode)?.hint ?? "";
-        },
-
         pickEditProvider(id: string): void {
             this.editProvider = id;
             this.editJudgeName = "";
@@ -110,10 +102,21 @@ export function editsSlice() {
                         : "confirm the destination first.";
                 return;
             }
+            const results = this.results;
+            if (!results) return;
+            if (results.judges.length > 1) {
+                this.editError = "this run has several judges: change them through the api.";
+                return;
+            }
+            const id = results.judges[0]?.id ?? "judge";
             await this.sendEdit(
-                "POST",
-                "/judge",
-                { judge_provider: this.editProviderId, judge: model, mode: this.editMode },
+                "PUT",
+                "/judges",
+                {
+                    judges: [{ id, provider: this.editProviderId, model }],
+                    reference_judge: results.judges.length && !results.reference_judge ? null : id,
+                    summary_judge: results.judges.length && !results.summary_judge ? null : id,
+                },
                 `judge changed to ${this.label(model)}`,
             );
         },
@@ -191,7 +194,6 @@ export function editsSlice() {
         resetEdit(): void {
             this.editProvider = "";
             this.editJudgeName = "";
-            this.editMode = "regrade_all";
             this.editPicked = [];
             this.editError = "";
             this.editNote = "";
@@ -200,7 +202,7 @@ export function editsSlice() {
         // Sends an edit, then shows the run as it is now, on the same tab.
         // True when the edit was made.
         async sendEdit(
-            method: "POST" | "DELETE",
+            method: "POST" | "PUT" | "DELETE",
             path: string,
             body: unknown,
             note: string,

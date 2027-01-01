@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from .errors import ExportError, RunError, ValidationError
-from .evaluator import MODE_CLOUD, MODE_LOCAL, EvaluationPipeline
+from .evaluator import MODE_LOCAL, EvaluationPipeline, judge_queues, run_mode
 from .events import make_event, new_run_id
 from .export import (
     EXTENSIONS,
@@ -14,7 +14,7 @@ from .export import (
     atomic_write_bytes,
     build_export,
 )
-from .kinds import EXCLUSIVE, PROVIDER_KINDS, is_cloud_model, placement
+from .kinds import PROVIDER_KINDS, is_cloud_model
 from .locality import NETWORK, locate
 from .lock import RunnerLock, lock_path
 from .project import Project, ProjectError, parse_project
@@ -76,7 +76,8 @@ def resolve_run_ref(run_ref: str, data_dir: str) -> tuple[str, str]:
 
 def _provider_requires_cloud(project: Project) -> bool:
     used_models: dict[str, list[str]] = {p.id: [] for p in project.providers}
-    used_models[project.judge.provider].append(project.judge.model)
+    for judge in project.judges:
+        used_models[judge.provider].append(judge.model)
     for c in project.candidates:
         used_models[c.provider].append(c.model)
     for provider in project.providers:
@@ -94,7 +95,11 @@ def _provider_requires_cloud(project: Project) -> bool:
     return False
 
 
-def _run_mode_for_project(registry: Registry, project: Project) -> tuple[str, dict]:
+def _schedule_for_project(
+    registry: Registry, project: Project
+) -> tuple[str, dict, dict | None]:
+    """The mode, the exposures and the judge queues of a run. A provider that is
+    not registered makes the run local, without queues."""
     records = {r.id: r for r in registry.records()}
     exposures: dict[str, str] = {}
     for p in project.providers:
@@ -106,23 +111,12 @@ def _run_mode_for_project(registry: Registry, project: Project) -> tuple[str, di
         else:
             exposures[p.id] = "loopback"
 
-    judge_rec = records.get(project.judge.provider)
+    judges = {j.id: (records.get(j.provider), j.model) for j in project.judges}
     cand_recs = [records.get(c.provider) for c in project.candidates]
-    if judge_rec is None or None in cand_recs:
-        return MODE_LOCAL, exposures
-    j_place = placement(
-        judge_rec.kind,
-        locate(judge_rec.base_url, judge_rec.url_source),
-        project.judge.model,
-        judge_rec.lane,
-    )
-    # One candidate on the judge's hardware is enough: they must take turns.
-    shared = j_place.lane == EXCLUSIVE and any(
-        placement(rec.kind, locate(rec.base_url, rec.url_source), lane=rec.lane).group
-        == j_place.group
-        for rec in cand_recs
-    )
-    return (MODE_LOCAL if shared else MODE_CLOUD), exposures
+    if None in cand_recs or any(record is None for record, _ in judges.values()):
+        return MODE_LOCAL, exposures, None
+    queues = judge_queues(judges, cand_recs)
+    return run_mode(queues), exposures, queues
 
 
 def _validate_project(
@@ -345,10 +339,11 @@ def _legacy_to_v1(
                 model=payload.get("model"),
                 question=payload.get("question"),
                 state="grading",
+                judge=payload.get("judge"),
             )
         )
-    elif etype == "grade_done":
-        state = "judge_error" if payload.get("status") == "judge_error" else "graded"
+    elif etype == "grading_done":
+        state = "graded" if payload.get("success") else "judge_error"
         on_event(
             make_event(
                 run_id,
@@ -356,6 +351,7 @@ def _legacy_to_v1(
                 model=payload.get("model"),
                 question=payload.get("question"),
                 state=state,
+                judge=payload.get("judge"),
             )
         )
 
@@ -387,8 +383,8 @@ def _finalize_status(
         raw_status = store.status()["status"]
         if raw_status == "completed":
             status = "completed"
-        elif raw_status == "stopped":
-            status = "stopped"
+        elif raw_status in ("stopped", "awaiting_review"):
+            status = raw_status
         else:
             status = "failed"
         artifacts: dict[str, str] = {}
@@ -400,6 +396,7 @@ def _finalize_status(
     terminal = {
         "completed": "run_completed",
         "stopped": "run_stopped",
+        "awaiting_review": "run_awaiting_review",
         "failed": "run_failed",
     }[status]
     on_event(make_event(run_id, terminal))
@@ -422,6 +419,7 @@ def run(
     formats: Sequence[str] = (),
     out_dir: str | None = None,
     theme: str = "light",
+    skip_review: bool = False,
 ) -> RunResult:
     """Validates and executes a new evaluation run under `RunnerLock`."""
     report, text, project = _validate_project(
@@ -434,7 +432,7 @@ def run(
     registry = Registry(data_dir)
     if resolver is None:
         resolver = resolve_clients(registry, project, policy=policy)
-    mode, exposures = _run_mode_for_project(registry, project)
+    mode, exposures, queues = _schedule_for_project(registry, project)
 
     run_id = new_run_id()
     pipeline = EvaluationPipeline(data_dir=data_dir)
@@ -452,6 +450,8 @@ def run(
                 text=text,
                 mode=mode,
                 exposures=exposures,
+                queues=queues,
+                skip_review=skip_review,
             )
         except Exception as exc:
             on_event(make_event(run_id, "run_failed", error=str(exc)))
@@ -474,6 +474,7 @@ def resume(
     formats: Sequence[str] = (),
     out_dir: str | None = None,
     theme: str = "light",
+    skip_review: bool = False,
 ) -> RunResult:
     """Resumes a saved run using its stored project snapshot under `RunnerLock`."""
     run_id, db_path = resolve_run_ref(run_ref, data_dir)
@@ -500,6 +501,7 @@ def resume(
         if resolver is None:
             resolver = resolve_clients(registry, project, policy=policy)
 
+        queues = _schedule_for_project(registry, project)[2]
         on_event(_run_started_event(run_id, project))
         try:
             pipeline.resume_evaluation(
@@ -507,6 +509,8 @@ def resume(
                 lambda _tid, payload: _legacy_to_v1(run_id, payload, on_event),
                 resolver,
                 cancel=cancel,
+                queues=queues,
+                skip_review=skip_review,
             )
         except Exception as exc:
             on_event(make_event(run_id, "run_failed", error=str(exc)))

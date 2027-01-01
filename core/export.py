@@ -37,11 +37,16 @@ from .records import (
     Selection,
     build_records,
     check_selection,
+    grade_notes,
     group_records,
+    judge_selected,
     merge_slots,
     run_parameters,
+    select_results,
+    summary_record,
 )
 from .scoring import memory_parts
+from .snapshot import build_snapshot
 from .store import Store
 
 # format -> MIME type
@@ -159,14 +164,21 @@ def _csv_cell(value):
 
 def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
     questions = {q["id"]: q for q in groups["question"]}
+    # A column group per judge, in the order the judges first appear.
+    judges = dict.fromkeys(g["judge"] for g in groups["grade"] if g["kind"] == "llm")
+    grade_columns = [
+        f"{judge}_{name}" for judge in judges for name in ("model", "score", "comment")
+    ]
+    if any(g["kind"] == "human" for g in groups["grade"]):
+        grade_columns.append("human_score")
     columns = [
         "question",
         "tag",
         "model",
-        *(("score", "category") if selection.grades else ()),
+        *(("score", "category", "disagreement") if selection.grades else ()),
         "status",
         *(TIMINGS if selection.timings else ()),
-        *(("comment",) if selection.grades else ()),
+        *grade_columns,
         *(("error",) if (selection.answers or selection.grades) else ()),
         *(("answer",) if selection.answers else ()),
         *(("reference",) if selection.references else ()),
@@ -180,6 +192,13 @@ def _result_table(groups: dict, selection: Selection) -> tuple[list, list]:
             "tag": question.get("tag"),
             "reference": question.get("reference"),
         }
+        for grade in slot.get("judgments", ()):
+            if grade["kind"] == "human":
+                row["human_score"] = grade["score"]
+            else:
+                row[f"{grade['judge']}_model"] = grade["judge_model"]
+                row[f"{grade['judge']}_score"] = grade["score"]
+                row[f"{grade['judge']}_comment"] = grade["comment"]
         rows.append([row.get(column) for column in columns])
     return columns, rows
 
@@ -341,14 +360,15 @@ def _summary_blocks(record: dict) -> list[str]:
 def _answer_block(slot: dict) -> str:
     keys = [k for k in ("score", "category", "status") if k in slot]
     status = " · ".join(f"{key}: {_cell(slot[key])}" for key in keys)
+    if slot.get("disagreement"):
+        status += " · disagreement"
     if slot.get("truncated"):
         status += " · truncated"
 
     blocks = [f"#### {_line(slot['model'])}", status]
     if slot.get("error"):
         blocks.append(_quote(f"Error: {slot['error']}"))
-    if slot.get("comment"):
-        blocks.append(_quote(slot["comment"]))
+    blocks += [_quote(text) for text in grade_notes(slot)]
     if slot.get("answer"):
         blocks.append(_fence(slot["answer"]))
     return "\n\n".join(blocks)
@@ -407,23 +427,39 @@ def atomic_write_bytes(path: str, content: bytes) -> None:
         raise
 
 
-def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
+def build_report(
+    store: Store, selection: Selection = Selection(), *, snapshot: dict | None = None
+) -> dict:
     """Builds the versioned `lmao.report/1` JSON report for a saved run.
 
-    `judgments` is always a list so multi-judge (`feat/multi-judge`) and human
-    control reviews can append entries without breaking the schema.
+    Models and questions outside the selection are absent. The keys of an
+    excluded part stay, with a null or empty value.
+
+    `judgments` is always a list, so more judges and human reviews can append
+    entries without breaking the schema.
+
+    Raises:
+        ExportError: For an unknown id or parameter.
     """
-    snap = snapshot if snapshot is not None else store.snapshot()
+    snap = snapshot if snapshot is not None else build_snapshot(store)
     status_row = store.status()
     raw_status = snap["status"]
     run_status = RUN_STOPPED if raw_status == RUN_RUNNING else raw_status
     project = store.project
     candidates_by_id = {c.id: c for c in project.candidates}
-    summary = snap.get("summary") or {}
-    summary_models = {m["model"]: m for m in summary.get("models", [])}
+    candidate_ids, question_ids = check_selection(project, selection)
+    questions = select_results(snap, candidate_ids, question_ids)
+    summary_models = {}
+    if selection.summary:
+        record = summary_record(snap, questions, candidate_ids, selection)
+        summary_models = {m["model"]: m for m in record["models"]}
+    with_answers = selection.answers or selection.timings or selection.grades
+    run_meta = selection.run_meta
 
     models: list[dict] = []
     for candidate in project.candidates:
+        if candidate.id not in candidate_ids:
+            continue
         stats = summary_models.get(candidate.label) or summary_models.get(
             candidate.model
         )
@@ -440,14 +476,16 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
                     "mean": stats.get("mean") if stats else None,
                     "n": stats.get("n", 0) if stats else 0,
                     "errors": errors,
-                },
+                }
+                if selection.summary
+                else None,
             }
         )
 
     items: list[dict] = []
-    for question in snap["questions_results"]:
+    for question in questions:
         answers: list[dict] = []
-        for entry in question["results"]:
+        for entry in question["results"] if with_answers else ():
             candidate = candidates_by_id.get(entry["candidate_id"])
             time_sec = entry.get("time_sec")
             latency_ms = round(time_sec * 1000) if time_sec is not None else None
@@ -456,28 +494,42 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
                 state = "gen_error"
             elif entry_status == "judge_error":
                 state = "judge_error"
-            elif entry.get("judge_model") is not None:
+            elif entry.get("score") is not None:
                 state = "graded"
             else:
                 state = "answer_ready"
             judgments: list[dict] = []
-            if entry.get("judge_model") is not None:
-                judgments.append(
+            if selection.grades:
+                judgments = [
                     {
-                        "judge": entry["judge_model"],
-                        "score": entry.get("score"),
-                        "rationale": entry.get("comment"),
+                        "kind": "llm",
+                        "judge": j["judge_model"],
+                        "score": j["score"],
+                        "rationale": j["comment"],
                     }
-                )
+                    for j in entry["judgments"]
+                    if judge_selected(selection, j["judge"])
+                ]
+                if entry["human_score"] is not None:
+                    judgments.append(
+                        {
+                            "kind": "human",
+                            "judge": "human",
+                            "score": entry["human_score"],
+                            "rationale": "",
+                        }
+                    )
             answers.append(
                 {
                     "label": candidate.label if candidate else entry["model_name"],
                     "model": candidate.model if candidate else entry["model_name"],
-                    "text": entry.get("answer"),
-                    "latency_ms": latency_ms,
-                    "tokens": entry.get("tokens"),
-                    "tok_s": entry.get("tps"),
+                    "text": entry.get("answer") if selection.answers else None,
+                    "latency_ms": latency_ms if selection.timings else None,
+                    "tokens": entry.get("tokens") if selection.timings else None,
+                    "tok_s": entry.get("tps") if selection.timings else None,
                     "state": state,
+                    "score": entry.get("score") if selection.grades else None,
+                    "disagreement": entry["disagreement"] and selection.grades,
                     "judgments": judgments,
                 }
             )
@@ -485,7 +537,9 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
             {
                 "id": question["id"],
                 "prompt": question.get("question"),
-                "reference": (question.get("reference") or {}).get("text"),
+                "reference": (question.get("reference") or {}).get("text")
+                if selection.references
+                else None,
                 "answers": answers,
             }
         )
@@ -494,10 +548,11 @@ def build_report(store: Store, *, snapshot: dict | None = None) -> dict:
         "schema": REPORT_SCHEMA,
         "run": {
             "id": snap["task_id"],
-            "status": run_status,
+            "status": run_status if run_meta else None,
             "project": status_row["title"] or project.title,
-            "started_at": snap["run"]["started_at"],
-            "finished_at": snap.get("finished_at"),
+            "started_at": snap["run"]["started_at"] if run_meta else None,
+            "finished_at": snap.get("finished_at") if run_meta else None,
+            "hosts": snap["run"]["hosts"] if run_meta else [],
         },
         "models": models,
         "items": items,
@@ -550,7 +605,9 @@ def _render(
 
         return render_pdf(records, selection, prepared.title, theme=theme)
     if fmt == "json":
-        text = json.dumps(build_report(store, snapshot=snapshot), ensure_ascii=False)
+        text = json.dumps(
+            build_report(store, selection, snapshot=snapshot), ensure_ascii=False
+        )
         return (text + "\n").encode("utf-8")
     if fmt == "jsonl":
         text = _to_jsonl(records)
@@ -569,7 +626,7 @@ def build_export(
     Raises:
         ExportError: For an unknown format, id or parameter.
     """
-    snapshot = store.snapshot()
+    snapshot = build_snapshot(store)
     prepared = _prepare(store, snapshot, fmt, selection)
     content = _render(store, snapshot, fmt, selection, prepared, theme=theme)
     return Export(content, prepared.records)
@@ -586,7 +643,10 @@ def _available(
     sources = [q["reference"]["source"] for q in questions]
     entries = [entry for q in questions for entry in q["results"]]
     return {
-        "judge": {"provider": project.judge.provider, "model": project.judge.model},
+        "judge": {
+            "provider": project.judges[0].provider if project.judges else "",
+            "model": ", ".join(j.model for j in project.judges),
+        },
         "candidates": [
             {"id": c.id, "label": c.label, "provider": c.provider}
             for c in project.candidates
@@ -601,8 +661,15 @@ def _available(
         "scoring": project.scoring.as_dict(),
         "results": {
             "answers": len(entries),
-            "grades": sum(e["judge_model"] is not None for e in entries),
+            "grades": sum(
+                e["judge_model"] is not None or e["human_score"] is not None
+                for e in entries
+            ),
         },
+        "judges": [
+            {"id": j.id, "provider": j.provider, "model": j.model}
+            for j in project.judges
+        ],
         "criteria": bool(project.criteria),
         "execution": project.execution != Execution(),
     }
@@ -617,6 +684,7 @@ def _omitted(available: dict, project: Project, selection: Selection) -> list[st
     references = available["references"]
     left_out = {
         "judge": not selection.judge,
+        "judges": fewer(selection.judges, [j.id for j in project.judges]),
         "candidates": fewer(selection.candidates, [c.id for c in project.candidates]),
         "questions": fewer(selection.questions, [q.id for q in project.questions]),
         "criteria": available["criteria"] and not selection.criteria,
@@ -710,7 +778,7 @@ def preview_export(store: Store, fmt: str, selection: Selection) -> dict:
     Raises:
         ExportError: As `build_export`.
     """
-    snapshot = store.snapshot()
+    snapshot = build_snapshot(store)
     prepared = _prepare(store, snapshot, fmt, selection)
     content = (
         None if fmt == "pdf" else _render(store, snapshot, fmt, selection, prepared)

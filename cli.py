@@ -436,6 +436,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             formats=formats,
             out_dir=args.out_dir,
             theme=args.theme,
+            skip_review=args.skip_review,
         ),
         progress_mode,
     )
@@ -456,12 +457,18 @@ def _cmd_resume(args: argparse.Namespace) -> int:
             formats=formats,
             out_dir=args.out_dir,
             theme=args.theme,
+            skip_review=args.skip_review,
         ),
         progress_mode,
     )
 
 
 def _add_common_run_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--skip-review",
+        action="store_true",
+        help="skip the human sample instead of ending as awaiting_review",
+    )
     parser.add_argument(
         "-f",
         "--format",

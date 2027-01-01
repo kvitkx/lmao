@@ -52,6 +52,7 @@ def run_task(
                     providers,
                     cancel=cancel,
                     notes=facts.notes,
+                    queues=facts.queues,
                 )
             else:
                 svc.pipeline.run_evaluation(
@@ -63,6 +64,7 @@ def run_task(
                     mode=facts.mode,
                     exposures=facts.exposures,
                     notes=facts.notes,
+                    queues=facts.queues,
                 )
     except LockBusy as e:
         svc.registry.publish(
@@ -82,8 +84,9 @@ def run_task(
 def start_evaluation():
     """Starts a new asynchronous evaluation task.
 
-    Expects a JSON payload with judge_provider and judge (the connected provider
-    that serves the judge, by id, and its model), candidate_provider and
+    Expects a JSON payload with judges (objects with provider, model and
+    optional id and params; may be empty), reference_judge and summary_judge
+    (judge ids or null), an optional human (percent, mode), candidate_provider and
     candidates (model names, or objects with model and optional id, label,
     provider and params; see `build_project`), an optional base_rationale and a list of test_cases (question, optional tag,
     specific_rationale and reference). A model of a local runtime must be
@@ -92,7 +95,8 @@ def start_evaluation():
 
     Returns:
         Response: A JSON response containing the generated task_id, status, the
-            ids of the questions, the labels of the candidates and the mode of the run (`local` or `cloud`),
+            ids of the questions, the labels of the candidates the mode of the run (`local` or `cloud`), the lane of each judge (`exclusive`
+            or `parallel`) and the size of the human sample (percent, q, a),
             or a 400 response describing what is wrong with the payload.
     """
     svc = get_services()
@@ -131,6 +135,24 @@ def start_evaluation():
     svc.spawn(run_task, svc, task_id, project, providers, facts)
 
     questions = [question.id for question in project.questions]
+    # A judge without a queue of its own is answered in turn with the others.
+    judges = [
+        {
+            "id": judge.id,
+            "lane": "parallel"
+            if facts.queues and facts.queues[judge.id].group is None
+            else "exclusive",
+        }
+        for judge in project.judges
+    ]
+    human = None
+    if project.human:
+        q = project.human.sample_size(len(questions))
+        human = {
+            "percent": round(q * 100 / len(questions), 2),
+            "q": q,
+            "a": q * len(project.candidates),
+        }
     return jsonify(
         {
             "task_id": task_id,
@@ -138,6 +160,8 @@ def start_evaluation():
             "questions": questions,
             "candidates": [c.label for c in project.candidates],
             "mode": facts.mode,
+            "judges": judges,
+            "human": human,
         }
     ), 202
 

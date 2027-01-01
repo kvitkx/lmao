@@ -1,5 +1,5 @@
-// Shape of /api/results/<id> (schema_version 8): the snapshot of a run store.
-// Written by core/store.py (Store.snapshot), read by frontend/report.ts.
+// Shape of /api/results/<id> (schema_version 9): the snapshot of a run store.
+// Written by core/snapshot.py (build_snapshot), read by frontend/report.ts.
 // Keep it in step with FORMAT_VERSION in core/store.py.
 
 export type Category =
@@ -10,9 +10,14 @@ export type Category =
     | "garbage";
 
 export type Status = "ok" | "truncated" | "generation_error" | "judge_error";
-export type ReferenceSource = "generated" | "provided" | "none";
+export type ReferenceSource = "generated" | "provided" | "none" | "off";
 export type Mode = "local" | "cloud";
-export type RunStatus = "running" | "completed" | "stopped" | "error";
+export type RunStatus =
+    | "running"
+    | "awaiting_review"
+    | "completed"
+    | "stopped"
+    | "error";
 export type ProviderKind = "ollama" | "llama_cpp" | "openai_compat";
 export type Exposure = "loopback" | "host" | "network";
 export type ErrorKind = "unload_failed";
@@ -21,6 +26,18 @@ export type RecommendationRule =
     | "fastest_above_threshold"
     | "highest_median"
     | "none_graded";
+
+/** What one judge said about an answer. A failed grade has `error` and no score. */
+export interface Judgment {
+    judge: string;
+    judge_provider: string;
+    judge_model: string;
+    status: "ok" | "judge_error";
+    category: string | null;
+    score: number | null;
+    comment: string;
+    error: string | null;
+}
 
 /** One answer of one model to one question, with its grade and timings. */
 export interface Entry {
@@ -52,9 +69,16 @@ export interface Entry {
     load_time_sec: number | null;
     eval_time_sec: number | null;
     total_time_sec: number | null;
-    /** The judge of the grade: its provider id and model. Null until graded. */
+    /** The judges of the score: the provider id of the first one and the models
+     *  of all of them. Null until graded. */
     judge_provider: string | null;
     judge_model: string | null;
+    /** The scores of the judges and the human are at least 20 apart. */
+    disagreement: boolean;
+    /** The score of the blind human review, if the answer got one. */
+    human_score: number | null;
+    /** One grade per judge that graded the answer. */
+    judgments: Judgment[];
 }
 
 export interface Reference {
@@ -162,6 +186,8 @@ export interface RunInfo {
     lmao_version: string | null;
     /** What was wrong with the way the servers were set up; the run went on. */
     warnings: string[];
+    /** The machines that made calls, in the order of their first call. */
+    hosts: string[];
     providers: ProviderInfo[];
     models: ModelInfo[];
 }
@@ -175,15 +201,28 @@ export interface Settings {
 
 /** The snapshot of a run store. */
 export interface Results {
-    schema_version: 8;
+    schema_version: 9;
+    /** Every judge of the run. Empty for a run that only measures speed. */
+    judges: { id: string; provider: string; model: string }[];
+    /** The ids of the judges with a role. Null turns the role off. */
+    reference_judge: string | null;
+    summary_judge: string | null;
     task_id: string;
     judge_model: string;
     /** The id of the provider that served the judge. */
     judge_provider: string;
     mode: Mode;
     judge_is_candidate: boolean;
-    /** The current grades come from more than one grading profile (judge). */
-    mixed_judges: boolean;
+    /** The human control sample, its questions and how far the review is. */
+    human: {
+        percent: number;
+        mode: "override" | "equal_judge";
+        question_ids: string[];
+        total: number;
+        graded: number;
+        skipped: number;
+        pending: number;
+    } | null;
     /** "running" in a saved run means the server died mid-run: treat it as stopped. */
     status: RunStatus;
     error: string | null;

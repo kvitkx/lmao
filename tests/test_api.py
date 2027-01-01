@@ -15,15 +15,18 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from payloads import judged
 
 from api import evaluation
 from api.clients import RunFacts
 from api.validation import sanitize_tag, validate_payload
+from core.evaluator import JudgeQueue
 from core.export import EXTENSIONS
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
 from core.prompts import GRADE_SCHEMA
 from core.provider import ProviderResolver
+from core.snapshot import build_snapshot
 from core.store import KIND_ANSWER, CallRecord
 
 FACTS = RunFacts("local", {"local": "loopback"}, [])
@@ -52,7 +55,7 @@ def _payload(**overrides):
         "test_cases": [{"tag": "My Tag!", "question": "Q"}],
     }
     payload.update(overrides)
-    return payload
+    return judged(payload)
 
 
 @pytest.fixture
@@ -155,6 +158,7 @@ def test_run_task_runs_the_pipeline(services):
         mode="cloud",
         exposures={"local": "loopback"},
         notes=["note"],
+        queues=None,
     )
 
 
@@ -165,7 +169,12 @@ def test_run_task_without_a_project_resumes_the_saved_run(services):
         evaluation.run_task(services, "t", None, "provider", facts)
 
     resume_evaluation.assert_called_once_with(
-        "t", services.registry.publish, "provider", cancel=None, notes=["note"]
+        "t",
+        services.registry.publish,
+        "provider",
+        cancel=None,
+        notes=["note"],
+        queues=None,
     )
 
 
@@ -269,13 +278,14 @@ def test_evaluate_starts_background_task(
     args = spawn.call_args.args
     assert args[:3] == (evaluation.run_task, services, task_id)
     project, providers, facts = args[3:]
-    assert (project.judge.provider, project.judge.model) == ("local", "j")
+    assert (project.judges[0].provider, project.judges[0].model) == ("local", "j")
     assert [(c.provider, c.model) for c in project.candidates] == [("local", "m")]
     assert project.provider("local").base_url == "http://localhost:11434"
     assert isinstance(providers, ProviderResolver)
     assert providers.ids == ("local",)
     assert isinstance(providers.get("local"), OllamaClient)
-    assert facts == FACTS
+    assert facts[:3] == FACTS[:3]
+    assert facts.queues == {"judge": JudgeQueue("this_host", True)}
 
 
 def test_evaluate_lets_the_judge_live_on_another_provider(
@@ -287,13 +297,17 @@ def test_evaluate_lets_the_judge_live_on_another_provider(
 
     assert response.status_code == 202
     project, providers, facts = spawn.call_args.args[3:]
-    assert (project.judge.provider, project.judge.model) == ("remote", "gpt-4.1-mini")
+    assert (project.judges[0].provider, project.judges[0].model) == (
+        "remote",
+        "gpt-4.1-mini",
+    )
     assert project.provider("remote").kind == "openai_compat"
     assert providers.get("local").base_url == "http://localhost:11434"
     judge = providers.get("remote")
     assert isinstance(judge, OpenAIClient)
     assert judge.api_key == "sk-secret-1234"
-    assert facts == RunFacts("cloud", {"local": "loopback", "remote": "network"}, [])
+    assert facts[:3] == ("cloud", {"local": "loopback", "remote": "network"}, [])
+    assert facts.queues == {"judge": JudgeQueue()}
 
 
 def test_evaluate_waits_for_the_confirmation_of_a_network_provider(
@@ -553,7 +567,7 @@ def test_results_returns_the_run_with_its_metrics(client, make_run):
 
     assert response.status_code == 200
     body = response.get_json()
-    assert body == json.loads(json.dumps(store.snapshot()))
+    assert body == json.loads(json.dumps(build_snapshot(store)))
     assert "finished_steps" not in body
     assert body["candidates"] == ["m1"]
     assert body["metrics"]["m1"]["tokens_generated"] == 0
@@ -603,6 +617,7 @@ def _save_run(make_run, task_id="run_x_20260101_000000"):
     )
     store.add_grade(
         answer_id,
+        "judge",
         status="ok",
         category="perfect",
         score=95,
@@ -663,7 +678,7 @@ def test_export_preview_describes_the_file(client, make_run):
 
 
 def test_a_partial_project_file_is_imported(client, local):
-    text = '{"type": "lmao", "format": 1}\n{"type": "params", "seed": 42}\n'
+    text = '{"type": "lmao", "format": 2}\n{"type": "params", "seed": 42}\n'
 
     response = client.post("/api/project/import", json={"text": text})
 
@@ -845,7 +860,8 @@ def test_resume_starts_a_thread_with_the_saved_run(
     assert isinstance(args[4], ProviderResolver)
     assert args[4].ids == ("local",)
     assert len(args) == 6
-    assert args[5] == FACTS
+    assert args[5][:3] == FACTS[:3]
+    assert args[5].queues == {"judge": JudgeQueue("this_host", True)}
 
 
 @pytest.mark.parametrize("status", ["stopped", "error", "running"])
@@ -1381,7 +1397,7 @@ def test_validation_of_both_candidate_formats(changes, fragment):
         **changes,
     }
 
-    error = validate_payload(payload)
+    error = validate_payload(judged(payload))
 
     assert error is None if fragment is None else fragment in error
 
@@ -1396,7 +1412,7 @@ def test_a_null_candidate_field_is_an_omitted_one(key):
         "test_cases": [{"question": "q"}],
     }
 
-    assert validate_payload(payload) is None
+    assert validate_payload(judged(payload)) is None
 
 
 def test_an_unknown_export_theme_is_refused(client):

@@ -10,7 +10,7 @@ from .errors import ApiError
 
 _SAFE_TAG_RE = re.compile(r"[^a-zA-Z0-9_-]")
 _OPTIONAL_TEXT_FIELDS = ("id", "tag", "specific_rationale", "reference")
-_OBJECT_FIELDS = ("candidate_params", "judge_params", "scoring", "execution")
+_OBJECT_FIELDS = ("candidate_params", "scoring", "execution")
 
 
 def sanitize_tag(tag, fallback="run", max_length=40):
@@ -65,6 +65,26 @@ def _candidates_error(candidates, default_provider) -> str | None:
     return None
 
 
+def judges_error(data: dict) -> str | None:
+    """The first problem of the shape of `judges` and of the two roles."""
+    judges = data.get("judges")
+    if not isinstance(judges, list):
+        return "Field 'judges' must be a list of judge objects."
+    for entry in judges:
+        if not isinstance(entry, dict) or not _is_name(entry.get("model")):
+            return "Every judge needs a 'model' name."
+        if not _is_provider_id(entry.get("provider")):
+            return "Every judge needs a 'provider' id."
+        if not isinstance(entry.get("id") or "", str):
+            return "The 'id' of a judge must be a string."
+        if not isinstance(entry.get("params") or {}, dict):
+            return "The 'params' of a judge must be an object."
+    for role in ("reference_judge", "summary_judge"):
+        if not isinstance(data.get(role) or "", str):
+            return f"Field '{role}' must be a judge id or null."
+    return None
+
+
 def validate_payload(data: dict) -> str | None:
     """Checks the shape of an evaluation request.
 
@@ -74,12 +94,12 @@ def validate_payload(data: dict) -> str | None:
     Returns:
         str | None: A description of the first problem, or None if valid.
     """
-    judge = data.get("judge")
     candidates = data.get("candidates")
     test_cases = data.get("test_cases")
 
-    if not isinstance(judge, str) or not judge:
-        return "Field 'judge' must be a model name."
+    error = judges_error(data)
+    if error:
+        return error
     error = _candidates_error(candidates, data.get("candidate_provider"))
     if error:
         return error
@@ -104,8 +124,6 @@ def validate_payload(data: dict) -> str | None:
         value = data.get(field)
         if value is not None and not isinstance(value, dict):
             return f"Field '{field}' must be an object."
-    if not _is_provider_id(data.get("judge_provider")):
-        return "Field 'judge_provider' must be the id of a connected provider."
     return None
 
 

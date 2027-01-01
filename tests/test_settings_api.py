@@ -7,6 +7,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
+from payloads import judged
 
 from core.server_settings import InvalidSettings, SettingsStore
 from core.settings import describe
@@ -159,13 +160,15 @@ def test_a_new_run_gets_the_saved_limits_and_returns_its_question_ids(
 ):
     services.spawn = MagicMock()
     services.settings_store.save(timeout_s=45, workers=2)
-    payload = {
-        "judge_provider": "local",
-        "judge": "j",
-        "candidate_provider": "local",
-        "candidates": ["m"],
-        "test_cases": [{"question": "Q"}],
-    }
+    payload = judged(
+        {
+            "judge_provider": "local",
+            "judge": "j",
+            "candidate_provider": "local",
+            "candidates": ["m"],
+            "test_cases": [{"question": "Q"}],
+        }
+    )
 
     with patch("core.ollama_client.OllamaClient.get_models", return_value=["j", "m"]):
         response = client.post("/api/evaluate", json=payload)

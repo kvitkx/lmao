@@ -243,7 +243,7 @@ function buildQuestionCard(
         anchor: domId("question", question.id),
         label: questionLabel(question),
         question: question.question || "",
-        metricsLine: `${rows.length} models · ${source === "none" ? "no reference" : `${source} reference`}`,
+        metricsLine: `${rows.length} models · ${source === "none" || source === "off" ? "no reference" : `${source} reference`}`,
         entries,
         marks,
         spread,
@@ -632,9 +632,6 @@ export function buildReport(raw: unknown): Readonly<Report> {
     }
     if (data.judge_is_candidate) {
         notes.push("the judge is also a candidate: its own score may be biased.");
-    }
-    if (data.mixed_judges) {
-        notes.push("graded by more than one judge: scores of different judges are mixed. regrade all to compare like with like.");
     }
     const withoutReference = questions.filter((q) => q.no_reference).length;
     if (withoutReference) {

@@ -102,7 +102,7 @@ export function remoteSlice() {
             const host = this.judgeHost;
             if (!host || !this.remoteJudge || this.judgeConfirmation) return "";
             const payload = this.buildPayload(true);
-            const ready = payload.judge && payload.candidate_provider && payload.candidates.length;
+            const ready = payload.judges[0].model && payload.candidate_provider && payload.candidates.length;
             if (!ready || !payload.test_cases.length) return "";
             return JSON.stringify({ payload, prices: [host.price_in, host.price_out] });
         },

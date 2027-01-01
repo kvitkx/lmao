@@ -60,11 +60,11 @@ test("the judge of a saved run is changed and the run can be resumed", async ({ 
     await openSaved(
         page,
         ["cand-a:1b", "cand-b:1b"],
-        (base) => ({ ...stopped(base), judge_model: "j2", mixed_judges: true }),
+        (base) => ({ ...stopped(base), judge_model: "j2" }),
         {
-            [`POST /api/results/${RUN_ID}/judge`]: (route) => {
+            [`PUT /api/results/${RUN_ID}/judges`]: (route) => {
                 sent = route.request().postDataJSON();
-                return json(route, { task_id: RUN_ID, status: "stopped", grade_mode: "grade_remaining" });
+                return json(route, { task_id: RUN_ID, status: "stopped" });
             },
         },
     );
@@ -72,19 +72,18 @@ test("the judge of a saved run is changed and the run can be resumed", async ({ 
 
     await editTab(page).click();
     await page.getByLabel("new judge model").fill("j2");
-    await page.getByRole("radio", { name: "grade remaining" }).click();
     await page.getByRole("button", { name: "change judge" }).click();
 
     await expect
         .poll(() => sent)
-        .toEqual({ judge_provider: "local", judge: "j2", mode: "grade_remaining" });
+        .toEqual({
+            judges: [{ id: "judge", provider: "local", model: "j2" }],
+            reference_judge: "judge",
+            summary_judge: "judge",
+        });
     await expect(page.locator("main").getByText("judge changed to j2")).toBeVisible();
     await expect(resume(page)).toBeVisible();
     await expect(page.locator("#sec-judge")).toContainText("j2 · local");
-    await expect(page.locator("#sec-judge").getByText("graded by more than one judge")).toBeVisible();
-
-    await page.getByRole("tab", { name: "overview" }).click();
-    await expect(page.getByText("scores of different judges are mixed")).toBeVisible();
 });
 
 test("an unconfirmed destination is confirmed before the judge is changed", async ({ page }) => {

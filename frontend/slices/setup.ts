@@ -45,9 +45,10 @@ interface TestCase extends FormCase {
 }
 
 // The parameters of a run are part of the payload only when the form changed them.
-export interface EvaluatePayload extends ParamsPayload {
-    judge: string;
-    judge_provider: string;
+export interface EvaluatePayload extends Omit<ParamsPayload, "judge_params"> {
+    judges: { id: string; provider: string; model: string; params?: ParamsPayload["judge_params"] }[];
+    reference_judge: string | null;
+    summary_judge: string | null;
     candidate_provider: string;
     candidates: string[] | CandidateEntry[];
     base_rationale: string;
@@ -516,7 +517,7 @@ export function setupSlice() {
 
         async applyProject(project: ImportedProject): Promise<void> {
             const ids = [
-                project.judge_provider,
+                ...(project.judges ?? []).map((j) => j.provider),
                 project.candidate_provider,
                 ...(project.candidate_entries ?? []).map((e) => e.provider),
             ].filter(
@@ -574,9 +575,10 @@ export function setupSlice() {
                 present.has("scoring") ||
                 present.has("execution")
             ) {
+                const judgeParams = project.judges?.[0]?.params ?? project.judge_params;
                 const patch = paramsFromForm(this.paramGroups, {
                     candidate_params: project.candidate_params ?? {},
-                    judge_params: project.judge_params ?? {},
+                    judge_params: judgeParams ?? {},
                     scoring: project.scoring ?? {},
                     execution: project.execution ?? {},
                 });
@@ -584,7 +586,7 @@ export function setupSlice() {
                 for (const key of Object.keys(patch)) {
                     if (
                         (project.candidate_params && key in project.candidate_params) ||
-                        (project.judge_params && key in project.judge_params) ||
+                        (judgeParams && key in judgeParams) ||
                         (project.scoring && key in project.scoring) ||
                         (project.execution && key in project.execution)
                     ) {
@@ -654,16 +656,26 @@ export function setupSlice() {
         // `estimate`: only the cases that have a question, the way the budget and
         // the preview take them while the form is still being filled.
         buildPayload(estimate = false): EvaluatePayload {
+            const { judge_params, ...params } = this.paramsResult.payload;
             return {
-                judge: this.judgeName,
-                judge_provider: this.judgeProviderId,
+                // The setup takes one judge: it writes the references and the summary.
+                judges: [
+                    {
+                        id: "judge",
+                        provider: this.judgeProviderId,
+                        model: this.judgeName,
+                        params: judge_params,
+                    },
+                ],
+                reference_judge: "judge",
+                summary_judge: "judge",
                 candidate_provider: this.candidateProviderId,
                 candidates: payloadCandidates(this.selected, this.overrides.entries),
                 base_rationale: this.baseRationale.trim(),
                 test_cases: this.cases
                     .filter((c) => !estimate || c.question.trim())
                     .map((c) => payloadCase(c)),
-                ...this.paramsResult.payload,
+                ...params,
             };
         },
 
@@ -686,7 +698,7 @@ export function setupSlice() {
                     throw new Error(data.error || `request failed (${response.status})`);
                 }
                 this.startRun(data.task_id, {
-                    judge: payload.judge,
+                    judge: payload.judges[0].model,
                     cloud: data.mode === "cloud",
                     // The labels the server gave the candidates.
                     candidates: Array.isArray(data.candidates)

@@ -18,15 +18,19 @@ DATA_DIR = "data"
 
 # State of a whole run.
 RUN_RUNNING = "running"
+# The automated work is done; answers of the human sample wait for a score.
+RUN_AWAITING_REVIEW = "awaiting_review"
 RUN_COMPLETED = "completed"
 RUN_STOPPED = "stopped"
 RUN_ERROR = "error"
 # A run that still says "running" belongs to a server that died.
-RESUMABLE_RUNS = (RUN_STOPPED, RUN_ERROR, RUN_RUNNING)
+RESUMABLE_RUNS = (RUN_STOPPED, RUN_ERROR, RUN_RUNNING, RUN_AWAITING_REVIEW)
 
 SOURCE_GENERATED = "generated"
 SOURCE_PROVIDED = "provided"
 SOURCE_NONE = "none"
+# Generation is off and the project gives no reference.
+SOURCE_OFF = "off"
 
 
 def replay_events(store) -> list[dict]:
@@ -43,7 +47,9 @@ def replay_events(store) -> list[dict]:
         list[dict]: The `*_done` events, with the progress at each of them.
     """
     project = store.project
-    judge = project.judge.model
+    models = {j.id: j.model for j in project.judges}
+    reference_model = models.get(project.reference_judge, "")
+    summary_model = models.get(project.summary_judge, "")
     total = store.status()["total_steps"]
     questions = project.questions
     candidates = project.candidates
@@ -72,7 +78,7 @@ def replay_events(store) -> list[dict]:
             add(
                 "reference_done",
                 PHASE_REFERENCE,
-                judge,
+                reference_model,
                 question.id,
                 success=has_text,
                 source=source,
@@ -100,25 +106,22 @@ def replay_events(store) -> list[dict]:
                 continue
             status, _ = ans
             if status == STATUS_GENERATION_ERROR:
+                done += len(project.judges)
+                continue
+            for g_status, g_error in grades.get((candidate.id, question.id), ()):
                 done += 1
-                continue
-            grade = grades.get((candidate.id, question.id))
-            if grade is None:
-                continue
-            g_status, g_error = grade
-            done += 1
-            failed = g_status == STATUS_JUDGE_ERROR
-            add(
-                "grading_done",
-                PHASE_GRADING,
-                candidate.label,
-                question.id,
-                success=not failed,
-                error=g_error if failed else None,
-            )
+                failed = g_status == STATUS_JUDGE_ERROR
+                add(
+                    "grading_done",
+                    PHASE_GRADING,
+                    candidate.label,
+                    question.id,
+                    success=not failed,
+                    error=g_error if failed else None,
+                )
 
     if store.has_analysis():
         done += 1
-        add("summary_done", PHASE_SUMMARY, judge, None, success=True)
+        add("summary_done", PHASE_SUMMARY, summary_model, None, success=True)
 
     return events

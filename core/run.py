@@ -76,6 +76,7 @@ class Run:
         project (Project): The definition of the run.
         versions (dict): Server version by provider id, written on every call.
         candidate_labels (dict[str, str]): Maps candidate id to label.
+        skip_review (bool): Skip the human sample instead of waiting for it.
     """
 
     def __init__(
@@ -92,6 +93,7 @@ class Run:
         versions: dict | None = None,
         execution: ResolvedExecution | None = None,
         on_event: Callable[[dict], None] | None = None,
+        skip_review: bool = False,
     ):
         self.task_id = task_id
         self.callback = callback
@@ -111,6 +113,7 @@ class Run:
         )
         self._in_flight: dict[str, int] = {}
         self.on_event = on_event
+        self.skip_review = skip_review
         self._lock = threading.Lock()
 
     @contextmanager

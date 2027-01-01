@@ -11,9 +11,11 @@ from collections.abc import Mapping
 from .project import (
     EXECUTION_FIELDS,
     MAX_CANDIDATES,
+    MAX_JUDGES,
     MAX_NAME_CHARS,
     Candidate,
     Execution,
+    HumanReview,
     Judge,
     PartialProject,
     Project,
@@ -25,6 +27,7 @@ from .project import (
     check_text,
     clean_params,
     parse_execution,
+    parse_human,
     parse_scoring,
     resolved_params,
 )
@@ -55,11 +58,69 @@ def candidate_params_of(payload: dict) -> dict:
     }
 
 
-def judge_params_of(payload: dict) -> dict:
-    """The parameters of the judge of a payload, like `candidate_params_of`."""
+def judges_of(payload: dict) -> tuple[Judge, ...]:
+    """The judges of a payload. A single judge without an id is `judge`, one of
+    several is `j<position>`.
+
+    Raises:
+        ProjectError: For too many judges, a bad or repeated id, a bad model
+            name or a parameter that is not acceptable.
+    """
+    entries = payload.get("judges") or []
+    if len(entries) > MAX_JUDGES:
+        raise ProjectError(f"too many judges (max {MAX_JUDGES}).")
+    judges: dict[str, Judge] = {}
+    for position, entry in enumerate(entries, 1):
+        given = entry.get("id") or ("judge" if len(entries) == 1 else f"j{position}")
+        judge_id = check_id(given, "judge", None)
+        if judge_id == "human":
+            raise ProjectError("the judge id 'human' is reserved.")
+        if judge_id in judges:
+            raise ProjectError(f"duplicate judge id '{judge_id}'.")
+        model = entry["model"].strip()
+        if not model or len(model) > MAX_NAME_CHARS:
+            raise ProjectError(
+                f"the judge model must be 1 to {MAX_NAME_CHARS} characters."
+            )
+        judges[judge_id] = Judge(
+            id=judge_id,
+            provider=entry["provider"],
+            model=model,
+            params=judge_params_of(entry.get("params")),
+        )
+    return tuple(judges.values())
+
+
+def role_of(payload: dict, key: str, judges: tuple[Judge, ...]) -> str | None:
+    """The judge a role of the payload names. None turns the role off.
+
+    Raises:
+        ProjectError: If no judge has that id.
+    """
+    judge_id = payload.get(key)
+    if judge_id is not None and judge_id not in {judge.id for judge in judges}:
+        raise ProjectError(f"'{key}' names an unknown judge.")
+    return judge_id
+
+
+def _human_of(payload: dict) -> HumanReview | None:
+    value = payload.get("human")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ProjectError("'human' must be an object.")
+    return parse_human(value)
+
+
+def _human_form(human: HumanReview) -> dict:
+    return {"percent": human.percent, "mode": human.mode}
+
+
+def judge_params_of(params: dict | None) -> dict:
+    """All parameters of a judge: the defaults, then the given ones."""
     return {
         **scope_defaults(SCOPE_JUDGE),
-        **clean_params(_object(payload, "judge_params"), None),
+        **clean_params(params or {}, None),
     }
 
 
@@ -220,16 +281,17 @@ def build_project(
 
     The judge and every candidate name a provider by id. The generation
     parameters are written into the project: the registry defaults, then what the
-    form changed (`candidate_params`, `judge_params`, and the `params` of a
+    form changed (`candidate_params`, the `params` of a judge, and the `params` of a
     candidate), so a resumed run does not depend on what the code says later.
     `scoring` and `execution` work the same way.
 
     Args:
-        payload (dict): judge_provider, judge, candidates (model names, or
+        payload (dict): judges (id, provider, model, params), reference_judge
+            and summary_judge (judge ids or null), candidates (model names, or
             entries with model and optional id, label, provider and params),
             candidate_provider (the provider of candidates that name none),
             base_rationale, test_cases (each may bring an `id`) and the optional
-            candidate_params, judge_params, scoring and execution.
+            candidate_params, scoring, execution and human.
         providers (Mapping): The connected providers by id, as project records.
         execution (Execution, optional): The server-level limits; the payload's
             own `execution` wins.
@@ -238,13 +300,17 @@ def build_project(
         ProjectError: If a provider is not connected or a parameter, an id or a
             label is not acceptable.
     """
-    judge_provider = payload["judge_provider"]
-    if judge_provider not in providers:
-        raise ProjectError(f"unknown provider '{judge_provider}'.")
+    judges = judges_of(payload)
+    for judge in judges:
+        if judge.provider not in providers:
+            raise ProjectError(f"unknown provider '{judge.provider}'.")
     candidates = _candidates_of(payload, providers)
     used = {
         provider_id: providers[provider_id]
-        for provider_id in (*(c.provider for c in candidates), judge_provider)
+        for provider_id in (
+            *(c.provider for c in candidates),
+            *(j.provider for j in judges),
+        )
     }
 
     cases = payload["test_cases"]
@@ -263,17 +329,15 @@ def build_project(
         title="",
         providers=tuple(used.values()),
         params={},
-        judge=Judge(
-            id="judge",
-            provider=judge_provider,
-            model=payload["judge"].strip(),
-            params=judge_params_of(payload),
-        ),
+        judges=judges,
         candidates=candidates,
         criteria=(payload.get("base_rationale") or "").strip(),
         scoring=_scoring_of(payload),
         questions=questions,
         execution=_execution_of(payload, execution),
+        reference_judge=role_of(payload, "reference_judge", judges),
+        summary_judge=role_of(payload, "summary_judge", judges),
+        human=_human_of(payload),
     )
 
 
@@ -308,6 +372,21 @@ def _partial_provider_issue(
     if provider is not None:
         return _issue(provider, known)
     return ISSUE_BOUND if provider_id in known else ISSUE_MISSING
+
+
+def _judges_form(judges: tuple[Judge, ...], params: list[dict]) -> list[dict]:
+    """The judges as the payload takes them; `params` only what differs from the
+    defaults."""
+    defaults = scope_defaults(SCOPE_JUDGE)
+    return [
+        {
+            "id": judge.id,
+            "provider": judge.provider,
+            "model": judge.model,
+            "params": _changed(own, defaults),
+        }
+        for judge, own in zip(judges, params)
+    ]
 
 
 def _candidates_form(candidates: tuple[Candidate, ...], params: list[dict]) -> dict:
@@ -392,17 +471,18 @@ def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> d
     issues: dict[str, str] = {}
     form: dict = {}
 
-    if partial.judge is not None:
+    if partial.judges:
         present.append("judge")
-        form["judge_provider"] = partial.judge.provider
-        form["judge"] = partial.judge.model
-        issues[partial.judge.provider] = _partial_provider_issue(
-            partial.judge.provider, providers_by_id, known
+        form["judges"] = _judges_form(
+            partial.judges,
+            [_partial_resolved_params(partial, j) for j in partial.judges],
         )
-        form["judge_params"] = _changed(
-            _partial_resolved_params(partial, partial.judge),
-            scope_defaults(SCOPE_JUDGE),
-        )
+        form["reference_judge"] = partial.reference_judge
+        form["summary_judge"] = partial.summary_judge
+        for judge in partial.judges:
+            issues[judge.provider] = _partial_provider_issue(
+                judge.provider, providers_by_id, known
+            )
     elif partial.params:
         form["judge_params"] = _changed(partial.params, scope_defaults(SCOPE_JUDGE))
 
@@ -442,6 +522,8 @@ def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> d
         present.append("execution")
         form["execution"], notes = _execution_form(partial.execution)
 
+    if partial.human:
+        form["human"] = _human_form(partial.human)
     return {
         **form,
         "present": present,
@@ -464,10 +546,11 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
         known (Mapping): The connected providers by id, as project records.
 
     Returns:
-        dict: judge_provider, judge, candidate_provider, candidates (model
+        dict: judges, reference_judge, summary_judge, candidate_provider,
+            candidates (model
             names), candidate_entries (see `_candidates_form`), base_rationale,
             test_cases (id, tag, question, specific_rationale, reference),
-            candidate_params, judge_params, scoring, execution (retries only),
+            candidate_params, scoring, execution (retries only),
             provider_issues (provider id to `bound`, `conflict` or `missing`)
             and notes (what the form does not take over).
 
@@ -478,24 +561,25 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
     issues = {
         provider.id: _issue(provider, known)
         for provider in (
-            project.provider(project.judge.provider),
+            *(project.provider(j.provider) for j in project.judges),
             *(project.provider(c.provider) for c in project.candidates),
         )
     }
     return {
-        "judge_provider": project.judge.provider,
-        "judge": project.judge.model,
+        "judges": _judges_form(
+            project.judges, [resolved_params(project, j) for j in project.judges]
+        ),
+        "reference_judge": project.reference_judge,
+        "summary_judge": project.summary_judge,
         **_candidates_form(
             project.candidates,
             [resolved_params(project, c) for c in project.candidates],
         ),
         "base_rationale": project.criteria,
         "test_cases": _test_cases(project.questions),
-        "judge_params": _changed(
-            resolved_params(project, project.judge), scope_defaults(SCOPE_JUDGE)
-        ),
         "scoring": _changed(project.scoring.as_dict(), thresholds()),
         "execution": execution_form,
+        **({"human": _human_form(project.human)} if project.human else {}),
         "provider_issues": issues,
         "notes": notes,
     }

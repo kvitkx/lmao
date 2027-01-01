@@ -7,7 +7,7 @@ from flask import Blueprint, jsonify
 
 from core.budget import cost_of
 from core.budget import estimate as estimate_budget
-from core.form import judge_params_of
+from core.form import judges_of
 from core.judge import judge_kwargs
 from core.openai_client import OpenAIClient
 from core.project import ProjectError
@@ -23,28 +23,43 @@ bp = Blueprint("estimate", __name__)
 
 @bp.post("/api/budget")
 def get_budget():
-    """Estimates the judge's work for a run, before it starts.
+    """Estimates the work of the judges for a run, before it starts.
 
     Takes the same payload as /api/evaluate. Judge calls are counted; tokens
-    are a low/high range. The cost is set only when the provider of the judge
-    has prices. Nothing is sent anywhere.
+    are a low/high range. The cost of a judge is set only when its provider has
+    prices, and the total only when every judge has them. Nothing is sent
+    anywhere.
 
     Returns:
         Response: judge_calls, tokens, sent_chars, leaves_machine (prompts go
-            to another machine) and cost (low/high, or null); or a 400 response
-            describing what is wrong with the payload.
+            to another machine), cost (low/high, or null) and `judges`, the same
+            for each judge with its id; or a 400 response describing what is
+            wrong with the payload.
     """
     svc = get_services()
     data = evaluation_payload()
+    try:
+        judges = judges_of(data)
+        result = estimate_budget(data)
+    except ProjectError as e:
+        raise ApiError(e.message) from e
 
-    record = record_of(svc.providers, data["judge_provider"])
-    result = estimate_budget(data)
+    for judge, share in zip(judges, result["judges"]):
+        record = record_of(svc.providers, judge.provider)
+        share["leaves_machine"] = leaves_machine(record, judge.model)
+        share["cost"] = cost_of(share["tokens"], record.price_in, record.price_out)
+    costs = [share["cost"] for share in result["judges"]]
+    total = None
+    if costs and None not in costs:
+        total = {
+            side: round(sum(c[side] for c in costs), 4) for side in ("low", "high")
+        }
 
     return jsonify(
         {
             **result,
-            "leaves_machine": leaves_machine(record, data["judge"]),
-            "cost": cost_of(result["tokens"], record.price_in, record.price_out),
+            "leaves_machine": any(s["leaves_machine"] for s in result["judges"]),
+            "cost": total,
         }
     ), 200
 
@@ -53,7 +68,8 @@ def get_budget():
 def get_preview():
     """Shows the real shape of one grading call, before the run starts.
 
-    Takes the payload of /api/evaluate. The request is built by the client that
+    Takes the payload of /api/evaluate and an optional judge_id (default: the
+    first judge). The request is built by the client that
     will send it, with placeholders for the question, the reference and the
     answer. No model names of the candidates and no key: the key is shown as
     `***` and the curl line reads it from $API_KEY. A destination that was not
@@ -66,8 +82,16 @@ def get_preview():
     svc = get_services()
     data = evaluation_payload()
 
-    record = record_of(svc.providers, data["judge_provider"])
-    provider = svc.providers.client(record.id, models=[data["judge"]])
+    try:
+        judges = judges_of(data)
+    except ProjectError as e:
+        raise ApiError(e.message) from e
+    wanted = data.get("judge_id")
+    judge = next((j for j in judges if wanted in (None, j.id)), None)
+    if judge is None:
+        raise ApiError("There is no such judge to preview.")
+    record = record_of(svc.providers, judge.provider)
+    provider = svc.providers.client(record.id, models=[judge.model])
     sends_key = isinstance(provider, OpenAIClient) and bool(provider.api_key)
 
     prompt = build_grading_prompt(
@@ -77,14 +101,10 @@ def get_preview():
         (data["test_cases"][0].get("specific_rationale") or "").strip(),
         "<candidate answer>",
     )
-    try:
-        params = judge_params_of(data)
-    except ProjectError as e:
-        raise ApiError(e.message) from e
     url, body = provider.build_request(
-        data["judge"],
+        judge.model,
         prompt,
-        **judge_kwargs(GRADER_SYSTEM, format=GRADE_SCHEMA, params=params),
+        **judge_kwargs(GRADER_SYSTEM, format=GRADE_SCHEMA, params=judge.params),
     )
     headers = {"Content-Type": "application/json"}
     curl_auth = ""
@@ -104,6 +124,6 @@ def get_preview():
             "headers": headers,
             "body": body,
             "curl": curl,
-            "leaves_machine": leaves_machine(record, data["judge"]),
+            "leaves_machine": leaves_machine(record, judge.model),
         }
     ), 200

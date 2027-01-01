@@ -21,6 +21,7 @@ from core.export import (
 )
 from core.project import parse_project, resolved_params
 from core.records import Selection, parse_selection
+from core.snapshot import build_snapshot
 from core.store import CallRecord, Store
 
 RUN = "run_x_20260101_000000"
@@ -44,6 +45,7 @@ def _answer(store, question, candidate, status="ok", text="4", error=None):
 def _grade(store, answer_id, score=95, error=None, comment="fine"):
     store.add_grade(
         answer_id,
+        "judge",
         status="judge_error" if error else "ok",
         category=None if error else "perfect",
         score=None if error else score,
@@ -103,7 +105,7 @@ def test_the_recipe_reads_back_as_the_run(store):
 
     assert [c.model for c in project.candidates] == ["a", "b"]
     assert [q.reference for q in project.questions] == ["Four.", None]
-    assert project.judge == store.project.judge
+    assert project.judges[0] == store.project.judges[0]
     assert project.providers[0].base_url is None  # the address of a local runtime
     assert project.scoring == store.project.scoring
 
@@ -155,7 +157,7 @@ def test_only_the_selected_parameters_are_written(store):
     [judge] = _of(records, "judge")
     assert set(judge["params"]) == {"seed"}
     assert all("params" not in c for c in _of(records, "candidate"))
-    assert resolved_params(store.project, store.project.judge)["think"] is False
+    assert resolved_params(store.project, store.project.judges[0])["think"] is False
 
 
 def test_an_extra_model_joins_the_recipe_only(store):
@@ -218,7 +220,10 @@ def test_csv_columns_follow_the_selection(store):
         store, "csv", answers=False, timings=False, references=False
     ).splitlines()[0]
 
-    assert header == "question,tag,model,score,category,status,comment,error"
+    assert (
+        header
+        == "question,tag,model,score,category,disagreement,status,judge_model,judge_score,judge_comment,error"
+    )
 
 
 def test_csv_without_results_lists_the_summary_or_the_recipe(store):
@@ -312,7 +317,7 @@ def test_sqlite_is_the_whole_run_as_one_file(store, tmp_path):
 
     copy = Store.open(str(path), readonly=True)
     try:
-        assert copy.snapshot() == store.snapshot()
+        assert build_snapshot(copy) == build_snapshot(store)
     finally:
         copy.close()
     database = sqlite3.connect(path)
@@ -360,7 +365,6 @@ def test_a_complete_recipe_is_runnable_and_leaves_nothing_out(store):
 @pytest.mark.parametrize(
     "include, reason",
     [
-        ({"judge": False}, "the file has no judge record."),
         ({"candidates": ()}, "the file has no candidate record."),
         ({"questions": ()}, "the file has no question record."),
     ],
@@ -373,6 +377,10 @@ def test_a_recipe_without_a_required_part_is_not_runnable_but_importable(
     assert preview["check"]["runnable"] is False
     assert preview["check"]["importable"] is True
     assert preview["check"]["reason"] == reason
+
+
+def test_a_recipe_without_judges_is_a_speed_run(store):
+    assert _preview(store, judge=False)["check"]["runnable"] is True
 
 
 def test_a_file_too_large_to_import_is_still_runnable(store, monkeypatch):
@@ -698,6 +706,7 @@ def test_pdf_supports_utf8_cyrillic_and_partial_selections(make_run):
     )
     run.add_grade(
         ans,
+        "judge",
         status="ok",
         category="perfect",
         score=95,
@@ -821,3 +830,112 @@ def test_report_preset_builds_compact_pdf_without_raw_answers(store):
     assert "05 hardest questions" in preview["preview"]
     assert "06 run" in preview["preview"]
     assert "questions & answers" not in preview["preview"]
+
+
+def test_json_report_keeps_only_the_selected_scope(store):
+    report = json.loads(_text(store, "json", candidates=("c2",), questions=("q2",)))
+
+    assert [m["model"] for m in report["models"]] == ["b"]
+    assert report["models"][0]["summary"]["n"] == 0
+    assert [i["id"] for i in report["items"]] == ["q2"]
+    assert [a["model"] for a in report["items"][0]["answers"]] == ["b"]
+
+
+def test_json_report_empties_excluded_parts(store):
+    report = json.loads(
+        _text(
+            store,
+            "json",
+            run_meta=False,
+            timings=False,
+            answers=False,
+            summary=False,
+            references=False,
+        )
+    )
+
+    assert report["run"]["status"] is None
+    assert report["run"]["started_at"] is None
+    assert report["models"][0]["summary"] is None
+    assert report["items"][0]["reference"] is None
+    answer = report["items"][0]["answers"][0]
+    assert answer["text"] is None
+    assert answer["latency_ms"] is None
+    assert answer["judgments"]
+
+
+def test_json_report_without_results_has_no_answers(store):
+    report = json.loads(
+        _text(store, "json", answers=False, timings=False, grades=False)
+    )
+
+    assert all(item["answers"] == [] for item in report["items"])
+
+
+@pytest.fixture
+def judged(tmp_path):
+    """One answer that two judges and a human graded."""
+    records = [
+        {"type": "lmao", "format": 2},
+        {"type": "provider", "id": "local", "kind": "ollama"},
+        {"type": "judge", "id": "j1", "provider": "local", "model": "one"},
+        {"type": "judge", "id": "j2", "provider": "local", "model": "two"},
+        {"type": "judging", "summary": "j2"},
+        {"type": "human", "percent": 100, "mode": "equal_judge"},
+        {"type": "candidate", "id": "c1", "provider": "local", "model": "a"},
+        {"type": "question", "id": "q1", "question": "Q"},
+    ]
+    project = parse_project("\n".join(json.dumps(r) for r in records) + "\n")
+    run = Store.create(
+        str(tmp_path / "judged"), project, run_id=RUN, mode="local", durable=False
+    )
+    run.add_reference("q1", None, "off")
+    answer = _answer(run, "q1", "c1")
+    for judge, score, comment in (("j1", 90, "+good"), ("j2", 60, "weak")):
+        run.add_grade(
+            answer,
+            judge,
+            status="ok",
+            category="acceptable",
+            score=score,
+            comment=comment,
+            error=None,
+            call_id=None,
+        )
+    run.add_human_grade(run.next_review_item()["position"], 30)
+    yield run
+    run.close()
+
+
+def test_every_grade_and_the_final_score_are_exported(judged):
+    records = _records(judged)
+
+    grades = [(g["kind"], g.get("judge"), g["score"]) for g in _of(records, "grade")]
+    assert grades == [("llm", "j1", 90), ("llm", "j2", 60), ("human", None, 30)]
+    [verdict] = _of(records, "verdict")
+    assert (verdict["score"], verdict["disagreement"]) == (60, True)
+    [row] = _rows(_text(judged, "csv"))
+    assert (row["score"], row["j1_score"], row["human_score"]) == ("60", "90", "30")
+    assert row["j1_comment"] == "'+good"
+    markdown = _text(judged, "markdown")
+    assert "disagreement" in markdown
+    assert "human: score 30" in markdown
+    assert build_export(judged, "pdf", Selection()).content.startswith(b"%PDF")
+
+
+def test_leaving_out_a_judge_keeps_the_final_score(judged):
+    records = _records(judged, judges=("j1",))
+
+    assert [g.get("judge") for g in _of(records, "grade")] == ["j1", None]
+    assert _of(records, "verdict")[0]["score"] == 60
+    assert [j["id"] for j in _of(records, "judge")] == ["j1"]
+    assert _of(records, "judging") == []
+    report = json.loads(_text(judged, "json", judges=("j1",)))
+    answer = report["items"][0]["answers"][0]
+    assert answer["score"] == 60
+    assert [j["kind"] for j in answer["judgments"]] == ["llm", "human"]
+
+
+def test_an_unknown_judge_cannot_be_selected(judged):
+    with pytest.raises(ExportError, match="unknown judge 'x'"):
+        _text(judged, "jsonl", judges=("x",))

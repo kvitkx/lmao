@@ -15,6 +15,7 @@ from core.scoring import (
     STATUS_JUDGE_ERROR,
     STATUS_OK,
     STATUS_TRUNCATED,
+    combine_grades,
     recommend,
     summarize_model,
     summarize_questions,
@@ -414,3 +415,45 @@ def test_a_missing_tps_is_skipped_in_the_median():
 
     assert summarize_model("m", entries)["median_tps"] == 30.0
     assert summarize_model("m", [_entry(tps=None)])["median_tps"] is None
+
+
+def _grade(score, category="x", status="ok"):
+    return {"status": status, "score": score, "category": category}
+
+
+@pytest.mark.parametrize(
+    "scores, mean, disagreement",
+    [((90, 71), 80.5, False), ((90, 70), 80, True), ((69, 70, 70), 69.7, False)],
+)
+def test_the_score_is_the_mean_of_the_judges(scores, mean, disagreement):
+    verdict = combine_grades([_grade(score) for score in scores])
+
+    assert (verdict.score, verdict.disagreement) == (mean, disagreement)
+
+
+def test_a_failed_judge_is_left_out_of_the_mean():
+    failed = _grade(None, None, "judge_error")
+
+    assert combine_grades([_grade(80, "acceptable"), failed]) == (
+        "ok",
+        80,
+        "acceptable",
+        False,
+    )
+    assert combine_grades([failed]).status == "judge_error"
+    assert combine_grades([]).status is None
+
+
+def test_without_a_judge_a_failed_generation_is_no_zero():
+    entry = {
+        "status": "generation_error",
+        "score": None,
+        "no_reference": False,
+        "tps": None,
+        "cps": None,
+        "time_sec": None,
+    }
+
+    stats = summarize_model("m", [{**entry, "gradeable": False}])
+
+    assert (stats["n"], stats["errors"]) == (0, 1)

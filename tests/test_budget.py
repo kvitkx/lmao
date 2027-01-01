@@ -4,6 +4,8 @@ Unit tests for the estimate of the judge's work.
 
 import math
 
+from payloads import judged
+
 from core.budget import (
     CHARS_PER_TOKEN,
     GRADE_OUTPUT_TOKENS,
@@ -21,7 +23,7 @@ def _payload(**overrides):
         "test_cases": [{"question": "Q1"}, {"question": "Q2"}],
     }
     payload.update(overrides)
-    return payload
+    return judged(payload)
 
 
 def test_counts_the_judge_calls():

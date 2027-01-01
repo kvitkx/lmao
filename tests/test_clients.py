@@ -6,6 +6,7 @@ the checks before a run starts. No Flask, no HTTP.
 from unittest.mock import patch
 
 import pytest
+from payloads import judged
 
 from api.clients import (
     check_unchanged,
@@ -14,9 +15,9 @@ from api.clients import (
     leaves_machine,
     record_of,
     resolve_clients,
-    run_mode,
 )
 from api.errors import ApiError
+from core.evaluator import judge_queues, run_mode
 from core.form import build_project
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
@@ -35,15 +36,21 @@ def registry(tmp_path):
     return registry
 
 
+def _mode(judge, model, candidates):
+    return run_mode(judge_queues({"judge": (judge, model)}, candidates))
+
+
 def _project(registry, judge_provider="local", judge="j", candidates=("m",)):
     return build_project(
-        {
-            "judge_provider": judge_provider,
-            "judge": judge,
-            "candidate_provider": "local",
-            "candidates": list(candidates),
-            "test_cases": [{"question": "Q?"}],
-        },
+        judged(
+            {
+                "judge_provider": judge_provider,
+                "judge": judge,
+                "candidate_provider": "local",
+                "candidates": list(candidates),
+                "test_cases": [{"question": "Q?"}],
+            }
+        ),
         known_providers(registry),
     )
 
@@ -132,13 +139,13 @@ def test_the_mode_follows_the_hardware_of_the_judge(registry):
     registry.add("box", "llama_cpp", "http://192.168.1.5:8080")
     lan, box = registry.get("lan"), registry.get("box")
 
-    assert run_mode(local, "j", [local]) == "local"  # the same hardware: one at a time
-    assert run_mode(local, CLOUD, [local]) == "cloud"  # a cloud model runs elsewhere
-    assert run_mode(remote, "gpt", [local]) == "cloud"  # an API
-    assert run_mode(lan, "gpt", [local]) == "cloud"  # another machine of the network
-    assert run_mode(lan, "gpt", [box]) == "local"  # the same machine of the network
-    assert run_mode(local, "j", [remote]) == "cloud"  # the candidates are at an API
-    assert run_mode(local, "j", [remote, local]) == "local"  # one of them is not
+    assert _mode(local, "j", [local]) == "local"  # the same hardware: one at a time
+    assert _mode(local, CLOUD, [local]) == "cloud"  # a cloud model runs elsewhere
+    assert _mode(remote, "gpt", [local]) == "cloud"  # an API
+    assert _mode(lan, "gpt", [local]) == "cloud"  # another machine of the network
+    assert _mode(lan, "gpt", [box]) == "local"  # the same machine of the network
+    assert _mode(local, "j", [remote]) == "cloud"  # the candidates are at an API
+    assert _mode(local, "j", [remote, local]) == "local"  # one of them is not
 
 
 def test_a_lane_chosen_by_the_user_decides_the_mode(registry):
@@ -146,10 +153,10 @@ def test_a_lane_chosen_by_the_user_decides_the_mode(registry):
     registry.add("lan", "openai_compat", "http://192.168.1.5:8000/v1")
     box = registry.get("box")
 
-    assert run_mode(registry.get("lan"), "gpt", [box]) == "local"
+    assert _mode(registry.get("lan"), "gpt", [box]) == "local"
     registry.update("lan", {"lane": "parallel"})
 
-    assert run_mode(registry.get("lan"), "gpt", [box]) == "cloud"
+    assert _mode(registry.get("lan"), "gpt", [box]) == "cloud"
 
 
 def test_prompts_leave_the_machine_for_a_cloud_model_or_a_network_provider(registry):
@@ -176,13 +183,15 @@ def test_a_provider_that_cannot_free_memory_is_noted_when_it_serves_several_mode
 
     def project(candidates):
         return build_project(
-            {
-                "judge_provider": "local",
-                "judge": "j",
-                "candidate_provider": "vllm",
-                "candidates": candidates,
-                "test_cases": [{"question": "Q?"}],
-            },
+            judged(
+                {
+                    "judge_provider": "local",
+                    "judge": "j",
+                    "candidate_provider": "vllm",
+                    "candidates": candidates,
+                    "test_cases": [{"question": "Q?"}],
+                }
+            ),
             known,
         )
 

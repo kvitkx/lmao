@@ -20,7 +20,7 @@ from fontTools.ttLib import TTFont
 from fpdf import FPDF
 
 from .checkpoint import RUN_COMPLETED
-from .records import Selection, group_records, merge_slots
+from .records import Selection, grade_notes, group_records, merge_slots
 from .scoring import BYTES_PER_GB, memory_parts
 
 Theme = Literal["dark", "light"]
@@ -1445,6 +1445,8 @@ def _draw_questions(
                 meta.append(str(slot["status"]))
             if slot.get("truncated"):
                 meta.append("truncated")
+            if slot.get("disagreement"):
+                meta.append("disagreement")
             if selection.timings and slot.get("tps") is not None:
                 meta.append(f"{slot['tps']} t/s")
             pdf.set_font("Sans", "B", 7.2)
@@ -1462,14 +1464,14 @@ def _draw_questions(
                     new_x="LMARGIN",
                     new_y="NEXT",
                 )
-            if slot.get("comment"):
+            for note in grade_notes(slot):
                 pdf.set_font("Sans", "", 7.0)
                 pdf._ink(p.muted)
                 pdf.set_x(_MARGIN)
                 pdf.multi_cell(
                     _CONTENT_W,
                     3.5,
-                    _safe_text(slot["comment"]),
+                    _safe_text(note),
                     new_x="LMARGIN",
                     new_y="NEXT",
                 )

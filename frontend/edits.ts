@@ -4,27 +4,6 @@ import type { ApiResults } from "../types/results.js";
 import { shortName } from "./names.ts";
 import type { ModelEntry } from "./providers.ts";
 
-export type GradeMode = "regrade_all" | "grade_remaining";
-
-interface GradeModeOption {
-    value: GradeMode;
-    label: string;
-    hint: string;
-}
-
-export const GRADE_MODES: GradeModeOption[] = [
-    {
-        value: "regrade_all",
-        label: "regrade all",
-        hint: "every grade is made again by the new judge, and so is every reference that was not provided. the answers are kept.",
-    },
-    {
-        value: "grade_remaining",
-        label: "grade remaining",
-        hint: "the grades that were made stay. the new judge grades only what failed or was never graded, and writes the references that could not be written: the run then has more than one judge.",
-    },
-];
-
 export interface CandidateRow {
     id: string;
     label: string;

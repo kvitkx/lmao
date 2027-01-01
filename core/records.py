@@ -20,13 +20,23 @@ from .project import (
     resolved_params,
     to_records,
 )
-from .scoring import recommend, summarize_questions
+from .scoring import HUMAN_OVERRIDE, recommend, summarize_questions
 from .settings import param_specs
 
 PARAMETERS = tuple(param_specs())
 TIMINGS = ("tps", "cps", "time_sec", "tokens", "chars")
 _ANSWER_TEXT_FIELDS = ("answer", "truncated", "done_reason", "error")
-_GRADE_FIELDS = ("category", "score", "comment", "judge_provider", "judge_model")
+_GRADE_FIELDS = (
+    "judge",
+    "status",
+    "category",
+    "score",
+    "comment",
+    "error",
+    "judge_provider",
+    "judge_model",
+)
+_VERDICT_FIELDS = ("category", "score", "disagreement")
 
 
 @dataclass(frozen=True)
@@ -37,6 +47,8 @@ class Selection:
         candidates, questions (tuple | None): The ids to keep; None keeps all.
             They choose both the recipe records and the results.
         parameters (tuple | None): Names of generation parameters; None keeps all.
+        judges (tuple | None): The ids of the judges to keep; None keeps all. It
+            filters the recipe and the single grades. The final scores stay.
         extra_models (tuple): Models that are not candidates of the run, added to
             the recipe on the provider and with the parameters of the others.
     """
@@ -55,6 +67,7 @@ class Selection:
     candidates: tuple[str, ...] | None = None
     questions: tuple[str, ...] | None = None
     parameters: tuple[str, ...] | None = None
+    judges: tuple[str, ...] | None = None
     extra_models: tuple[str, ...] = ()
 
 
@@ -108,6 +121,7 @@ def check_selection(project: Project, selection: Selection) -> tuple[set, set]:
         ExportError: For an unknown parameter or id.
     """
     _chosen(selection.parameters, PARAMETERS, "parameter")
+    _chosen(selection.judges, [j.id for j in project.judges], "judge")
     return (
         _chosen(selection.candidates, [c.id for c in project.candidates], "candidate"),
         _chosen(selection.questions, [q.id for q in project.questions], "question"),
@@ -120,7 +134,9 @@ def check_selection(project: Project, selection: Selection) -> tuple[set, set]:
 def run_parameters(project: Project) -> list[dict]:
     """Every generation parameter with the value the run used (None: the model's
     own default) and who used it."""
-    judge = resolved_params(project, project.judge)
+    judge: dict = {}
+    for one in reversed(project.judges):  # the first judge wins
+        judge.update(resolved_params(project, one))
     candidates = [resolved_params(project, c) for c in project.candidates]
     rows = []
     for name in PARAMETERS:
@@ -163,14 +179,14 @@ def _recipe_records(
     )
     used = {c.provider for c in candidates}
     if selection.judge:
-        used.add(project.judge.provider)
+        used.update(j.provider for j in project.judges)
 
     trimmed = replace(
         project,
         title=title,
         providers=tuple(p for p in project.providers if p.id in used),
         params=params(project.params),
-        judge=replace(project.judge, params=params(project.judge.params)),
+        judges=tuple(replace(j, params=params(j.params)) for j in project.judges),
         candidates=candidates,
         criteria=project.criteria if selection.criteria else "",
         questions=tuple(
@@ -191,7 +207,8 @@ def _recipe_records(
         )
         already = set(trimmed.params)
         if selection.judge:
-            already |= set(trimmed.judge.params)
+            for one in trimmed.judges:
+                already |= set(one.params)
         for c in candidates:
             already |= set(c.params)
         for row in run_parameters(project):
@@ -200,13 +217,50 @@ def _recipe_records(
     if params_extra:
         trimmed = replace(trimmed, params={**trimmed.params, **params_extra})
 
+    if selection.judges is not None:
+        trimmed = _with_selected_judges(trimmed, selection)
+
     # `portable` looks at the providers that are left, so it goes last.
     records = to_records(portable(trimmed))
     skipped = {name for name in ("judge", "scoring") if not getattr(selection, name)}
+    if "judge" in skipped:
+        skipped.add("judging")  # it names the judge
     return [record for record in records if record["type"] not in skipped]
 
 
-def _summary_record(
+def _with_selected_judges(project: Project, selection: Selection) -> Project:
+    """The project with the selected judges. A role of a left out judge goes
+    off, and a provider that nothing else uses goes with it."""
+    judges = tuple(j for j in project.judges if judge_selected(selection, j.id))
+    ids = {j.id for j in judges}
+    used = {*(j.provider for j in judges), *(c.provider for c in project.candidates)}
+    reference, summary = project.reference_judge, project.summary_judge
+    return replace(
+        project,
+        judges=judges,
+        reference_judge=reference if reference in ids else None,
+        summary_judge=summary if summary in ids else None,
+        providers=tuple(p for p in project.providers if p.id in used),
+    )
+
+
+def select_results(snapshot: dict, candidate_ids: set, question_ids: set) -> list[dict]:
+    """The selected questions, each with the results of the selected candidates."""
+    return [
+        {
+            **question,
+            "results": [
+                entry
+                for entry in question["results"]
+                if entry["candidate_id"] in candidate_ids
+            ],
+        }
+        for question in snapshot["questions_results"]
+        if question["id"] in question_ids
+    ]
+
+
+def summary_record(
     snapshot: dict, questions: list, candidate_ids: set, selection: Selection
 ) -> dict:
     """The stored summary. For a part of the run the numbers are counted again
@@ -233,7 +287,17 @@ def _summary_record(
                 for label in labels
             }
             limits = snapshot["thresholds"]
-            stats = summarize_questions(questions, labels, footprints, limits)
+            human = snapshot["human"]
+            stats = summarize_questions(
+                questions,
+                labels,
+                footprints,
+                limits,
+                human_mode=human["mode"] if human else HUMAN_OVERRIDE,
+                gradeable=None
+                if snapshot["judges"]
+                else set(human["question_ids"] if human else ()),
+            )
             record["thresholds"] = limits
             record["models"] = stats
             record["recommendation"] = recommend(stats, limits)
@@ -246,6 +310,48 @@ def _summary_record(
     elif selection.summary:
         record["text"] = ""
     return record
+
+
+def judge_selected(selection: Selection, judge_id: str) -> bool:
+    return selection.judges is None or judge_id in selection.judges
+
+
+def _grade_records(slot: dict, entry: dict, selection: Selection) -> list[dict]:
+    """One record for each grade of an answer: the judges, then the human."""
+    records = [
+        {
+            "type": "grade",
+            **slot,
+            "kind": "llm",
+            **{name: judgment[name] for name in _GRADE_FIELDS},
+        }
+        for judgment in entry["judgments"]
+        if judge_selected(selection, judgment["judge"])
+    ]
+    if entry["human_score"] is not None:
+        records.append(
+            {
+                "type": "grade",
+                **slot,
+                "kind": "human",
+                "status": "ok",
+                "score": entry["human_score"],
+            }
+        )
+    return records
+
+
+def _verdict_record(slot: dict, entry: dict) -> dict:
+    """The final score of an answer. It covers every judge, also the ones that
+    the selection leaves out."""
+    return {
+        "type": "verdict",
+        **slot,
+        "status": "judge_error" if entry["status"] == "judge_error" else "ok",
+        **{name: entry[name] for name in _VERDICT_FIELDS},
+        "graded": sum(j["status"] == "ok" for j in entry["judgments"]),
+        "judges": len(entry["judgments"]),
+    }
 
 
 def _result_records(
@@ -265,18 +371,7 @@ def _result_records(
     )
     if not has_any:
         return []
-    questions = [
-        {
-            **question,
-            "results": [
-                entry
-                for entry in question["results"]
-                if entry["candidate_id"] in candidate_ids
-            ],
-        }
-        for question in snapshot["questions_results"]
-        if question["id"] in question_ids
-    ]
+    questions = select_results(snapshot, candidate_ids, question_ids)
     models = {
         (c.provider, c.model) for c in project.candidates if c.id in candidate_ids
     }
@@ -299,7 +394,7 @@ def _result_records(
             }
         )
 
-    answers, grades = [], []
+    answers, grades, verdicts = [], [], []
     answer_fields = (
         *(_ANSWER_TEXT_FIELDS if selection.answers else ()),
         *(TIMINGS if selection.timings else ()),
@@ -322,16 +417,14 @@ def _result_records(
                     if selection.answers:
                         record["error"] = None
                 answers.append(record)
-            if selection.grades and entry["judge_model"] is not None:
-                record = {"type": "grade", **slot}
-                record["status"] = "judge_error" if judge_failed else "ok"
-                record.update({name: entry[name] for name in _GRADE_FIELDS})
-                record["error"] = entry["error"] if judge_failed else None
-                grades.append(record)
+            if selection.grades:
+                grades += _grade_records(slot, entry, selection)
+                if entry["judgments"] or entry["human_score"] is not None:
+                    verdicts.append(_verdict_record(slot, entry))
 
-    records += answers + grades
+    records += answers + grades + verdicts
     if selection.summary or selection.judge_summary:
-        records.append(_summary_record(snapshot, questions, candidate_ids, selection))
+        records.append(summary_record(snapshot, questions, candidate_ids, selection))
     return records
 
 
@@ -359,6 +452,25 @@ def build_records(
     ) + _result_records(project, snapshot, selection, candidate_ids, question_ids)
 
 
+def grade_notes(slot: dict) -> list[str]:
+    """What the graders of a row wrote, one text each. The comment of a single
+    judge stands alone; else each text names its grader."""
+    grades = slot.get("judgments", [])
+    if len(grades) == 1 and grades[0]["kind"] == "llm":
+        return [grades[0]["comment"]] if grades[0]["comment"] else []
+    notes = []
+    for grade in grades:
+        if grade["kind"] == "human":
+            notes.append(f"human: score {grade['score']}")
+            continue
+        head = f"{grade['judge']} ({grade['judge_model']})"
+        if grade["status"] == "ok":
+            notes.append(f"{head}: score {grade['score']}. {grade['comment']}".strip())
+        else:
+            notes.append(f"{head}: failed, {grade['error']}")
+    return notes
+
+
 def group_records(records: list[dict]) -> dict[str, list[dict]]:
     """Groups export records by their `type` field."""
     groups: dict[str, list[dict]] = defaultdict(list)
@@ -368,18 +480,38 @@ def group_records(records: list[dict]) -> dict[str, list[dict]]:
 
 
 def merge_slots(groups: dict[str, list[dict]]) -> dict[tuple[str, str], dict]:
-    """The answer and the grade of each (question, candidate), merged."""
+    """One row for each (question, candidate): the answer, its grades and the
+    final score.
+
+    A row with grades has `judgments`, the `grade` records of the slot: the
+    judges (`kind` "llm"), then the human (`kind` "human"). Its `score`,
+    `category`, `disagreement`, `graded` and `judges` come from the `verdict`.
+    The `status` is the one of the answer, or `judge_error` when no judge and no
+    human gave a score; `error` then tells why.
+    """
     slots: dict[tuple[str, str], dict] = {}
-    for kind in ("answer", "grade"):
-        for record in groups[kind]:
-            row = slots.setdefault((record["question"], record["candidate"]), {})
-            failed = record.get("status") == "judge_error"
-            for key, value in record.items():
-                if key == "status" and kind == "grade" and "status" in row:
-                    if not failed:
-                        continue
-                elif key == "error" and value is None:
-                    row.setdefault(key, None)
-                    continue
-                row[key] = value
+    for record in groups["answer"]:
+        slots[record["question"], record["candidate"]] = {
+            k: v for k, v in record.items() if k != "type"
+        }
+
+    def slot_of(record: dict) -> dict:
+        key = record["question"], record["candidate"]
+        names = ("question", "candidate", "model")
+        return slots.setdefault(key, {name: record[name] for name in names})
+
+    for record in groups["grade"]:
+        slot_of(record).setdefault("judgments", []).append(record)
+    for record in groups["verdict"]:
+        row = slot_of(record)
+        row.update({name: record[name] for name in _VERDICT_FIELDS})
+        row.update(graded=record["graded"], judges=record["judges"])
+        if record["status"] == "judge_error":
+            row["status"] = "judge_error"
+            row["error"] = next(
+                (j["error"] for j in row.get("judgments", []) if j.get("error")),
+                row.get("error"),
+            )
+        else:
+            row.setdefault("status", "ok")
     return slots

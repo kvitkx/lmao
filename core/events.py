@@ -26,13 +26,14 @@ EventType = Literal[
     "cancel_requested",
     "run_completed",
     "run_stopped",
+    "run_awaiting_review",
     "run_failed",
     "task_progress",
     "heartbeat",
 ]
 
 TERMINAL_EVENT_TYPES: frozenset[str] = frozenset(
-    {"run_completed", "run_stopped", "run_failed"}
+    {"run_completed", "run_stopped", "run_failed", "run_awaiting_review"}
 )
 
 EPHEMERAL_EVENT_TYPES: frozenset[str] = frozenset({"task_progress", "heartbeat"})
