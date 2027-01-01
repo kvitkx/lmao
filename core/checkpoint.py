@@ -18,11 +18,13 @@ DATA_DIR = "data"
 
 # State of a whole run.
 RUN_RUNNING = "running"
+# The automated work is done; answers of the human sample wait for a score.
+RUN_AWAITING_REVIEW = "awaiting_review"
 RUN_COMPLETED = "completed"
 RUN_STOPPED = "stopped"
 RUN_ERROR = "error"
 # A run that still says "running" belongs to a server that died.
-RESUMABLE_RUNS = (RUN_STOPPED, RUN_ERROR, RUN_RUNNING)
+RESUMABLE_RUNS = (RUN_STOPPED, RUN_ERROR, RUN_RUNNING, RUN_AWAITING_REVIEW)
 
 SOURCE_GENERATED = "generated"
 SOURCE_PROVIDED = "provided"

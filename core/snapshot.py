@@ -8,6 +8,7 @@ import json
 
 from .project import resolved_params
 from .scoring import (
+    HUMAN_OVERRIDE,
     STATUS_GENERATION_ERROR,
     STATUS_JUDGE_ERROR,
     combine_grades,
@@ -70,7 +71,15 @@ def build_snapshot(store: Store) -> dict:
             answer = slots.get((question.id, candidate.id))
             if answer is not None:
                 grades = rows.grades.get(answer["id"], ())
-                results.append(_entry(candidate, answer, grades))
+                results.append(
+                    _entry(
+                        candidate,
+                        answer,
+                        grades,
+                        rows.human_scores.get(answer["id"]),
+                        project.human.mode if project.human else HUMAN_OVERRIDE,
+                    )
+                )
         questions.append(
             {
                 "id": question.id,
@@ -105,7 +114,12 @@ def build_snapshot(store: Store) -> dict:
     summary = rows.summary
     if summary is None:
         stats = summarize_questions(
-            questions, labels, rows.footprints, limits, bool(project.judges)
+            questions,
+            labels,
+            rows.footprints,
+            limits,
+            human_mode=project.human.mode if project.human else HUMAN_OVERRIDE,
+            gradeable=None if project.judges else set(rows.sampled_questions),
         )
         summary = {
             "models": stats,
@@ -131,6 +145,14 @@ def build_snapshot(store: Store) -> dict:
             for j in project.judges
         ),
         "mixed_judges": rows.mixed_judges,
+        "human": {
+            "percent": project.human.percent,
+            "mode": project.human.mode,
+            "question_ids": rows.sampled_questions,
+            **rows.review,
+        }
+        if project.human
+        else None,
         "status": rows.run["status"],
         "error": rows.run["error"],
         "error_kind": rows.run["error_kind"],
@@ -184,7 +206,7 @@ def build_snapshot(store: Store) -> dict:
     }
 
 
-def _entry(candidate, answer, grades) -> dict:
+def _entry(candidate, answer, grades, human_score, human_mode) -> dict:
     """One answer with its grades and timings, flat."""
     text = answer["text"]
     entry = {
@@ -211,6 +233,7 @@ def _entry(candidate, answer, grades) -> dict:
         "judge_provider": None,
         "judge_model": None,
         "disagreement": False,
+        "human_score": human_score,
         "judgments": [],
     }
     if answer["status"] != STATUS_GENERATION_ERROR:
@@ -236,12 +259,12 @@ def _entry(candidate, answer, grades) -> dict:
             eval_time_sec=evaluation,
             total_time_sec=total,
         )
-    if grades:
-        _add_grades(entry, grades)
+    if grades or human_score is not None:
+        _add_grades(entry, grades, human_mode)
     return entry
 
 
-def _add_grades(entry: dict, grades) -> None:
+def _add_grades(entry: dict, grades, human_mode: str) -> None:
     judgments = [
         {
             "judge": g["judge_id"],
@@ -255,14 +278,14 @@ def _add_grades(entry: dict, grades) -> None:
         }
         for g in grades
     ]
-    verdict = combine_grades(judgments)
+    verdict = combine_grades(judgments, entry["human_score"], human_mode)
     graded = [j for j in judgments if j["status"] != STATUS_JUDGE_ERROR]
-    entry.update(
-        judgments=judgments,
-        judge_provider=judgments[0]["judge_provider"],
-        judge_model=", ".join(j["judge_model"] for j in judgments),
-        disagreement=verdict.disagreement,
-    )
+    entry.update(judgments=judgments, disagreement=verdict.disagreement)
+    if judgments:
+        entry.update(
+            judge_provider=judgments[0]["judge_provider"],
+            judge_model=", ".join(j["judge_model"] for j in judgments),
+        )
     if verdict.status == STATUS_JUDGE_ERROR:
         entry.update(status=STATUS_JUDGE_ERROR, error=judgments[0]["error"])
         return

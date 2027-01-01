@@ -6,7 +6,7 @@ computed here in Python; the judge only retells them.
 
 import math
 import statistics
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import NamedTuple
 
 from .prompts import CATEGORIES
@@ -63,6 +63,10 @@ def _median(values: list, digits: int):
 
 # Judges whose scores are this far apart disagree about an answer.
 DISAGREEMENT_SPREAD = 20
+# How a human score joins the scores of the judges.
+HUMAN_OVERRIDE = "override"
+HUMAN_EQUAL_JUDGE = "equal_judge"
+HUMAN_MODES = (HUMAN_OVERRIDE, HUMAN_EQUAL_JUDGE)
 
 
 class Verdict(NamedTuple):
@@ -74,24 +78,38 @@ class Verdict(NamedTuple):
     disagreement: bool
 
 
-def combine_grades(grades: Sequence) -> Verdict:
-    """The mean of the successful grades of one answer. A failed judge is left
-    out. Each grade has `status`, `score` and `category`."""
+def combine_grades(
+    grades: Sequence,
+    human_score: int | None = None,
+    human_mode: str = HUMAN_OVERRIDE,
+) -> Verdict:
+    """What the judges and the human say about one answer.
+
+    The score is the mean of the successful grades. A human score replaces that
+    mean (`override`) or counts as one more grade (`equal_judge`). The
+    disagreement covers the human score in both modes.
+
+    Args:
+        grades (Sequence): One per judge, with `status`, `score` and `category`.
+        human_score (int, optional): None when no human graded the answer.
+        human_mode (str): One of `HUMAN_MODES`.
+    """
     ok = [g for g in grades if g["status"] != STATUS_JUDGE_ERROR]
-    if not ok:
+    human = [] if human_score is None else [human_score]
+    scores = [g["score"] for g in ok] + human
+    if not scores:
         status = STATUS_JUDGE_ERROR if grades else None
         return Verdict(status, None, None, False)
-    scores = [g["score"] for g in ok]
-    mean = round(statistics.fmean(scores), 1)
+    disagreement = max(scores) - min(scores) >= DISAGREEMENT_SPREAD
+    counted = human if human and human_mode == HUMAN_OVERRIDE else scores
+    mean = round(statistics.fmean(counted), 1)
     score = int(mean) if mean.is_integer() else mean
-    if len(ok) == 1:
+    if not human and len(ok) == 1:
         category = ok[0]["category"]
     else:
         whole = math.floor(mean)
         category = next(c.id for c in CATEGORIES if c.low <= whole <= c.high)
-    return Verdict(
-        "ok", score, category, max(scores) - min(scores) >= DISAGREEMENT_SPREAD
-    )
+    return Verdict("ok", score, category, disagreement)
 
 
 def _mean(values: list, digits: int):
@@ -103,7 +121,6 @@ def summarize_model(
     entries: list[dict],
     footprint: dict | None = None,
     limits: dict | None = None,
-    gradeable: bool = True,
 ) -> dict:
     """Aggregates the answers of one model.
 
@@ -114,12 +131,13 @@ def summarize_model(
             None), cps (characters per second or None), time_sec (answer
             time without model loading, or None) and optionally tokens and
             chars (generated tokens and length of the cleaned answer).
+            `gradeable` False keeps a failed generation out of the score: no
+            judge or human could have graded the answer. `capped` False leaves
+            the score of a truncated answer as it is: a human set it.
         footprint (dict, optional): size_bytes (on disk), memory_bytes and
             vram_bytes (while loaded). Missing values stay None.
         limits (dict, optional): Pass and critical limits in the form of
             `thresholds()`. Defaults to the constants of this module.
-        gradeable (bool): False when the run has no judge: no answer gets a
-            score then, so a failed generation does not count as zero.
 
     Returns:
         dict: model, n (answers counted in the score), mean, median,
@@ -139,7 +157,7 @@ def summarize_model(
         status = entry["status"]
         if status == STATUS_GENERATION_ERROR:
             errors += 1
-            if gradeable:
+            if entry.get("gradeable", True):
                 scores.append(0)
         elif status == STATUS_JUDGE_ERROR:
             judge_errors += 1
@@ -148,7 +166,7 @@ def summarize_model(
             continue
         elif entry["no_reference"]:
             n_no_reference += 1
-        elif status == STATUS_TRUNCATED:
+        elif status == STATUS_TRUNCATED and entry.get("capped", True):
             scores.append(min(entry["score"], pass_min - 1))
         else:
             scores.append(entry["score"])
@@ -241,17 +259,15 @@ def summarize_rows(
     labels: list,
     footprints: dict,
     limits: dict | None = None,
-    gradeable: bool = True,
 ) -> list[dict]:
     """Per-model aggregates from `(label, rows)` pairs (or a dict)."""
     items = rows_by_label.items() if isinstance(rows_by_label, dict) else rows_by_label
     by_label = {
-        label: summarize_model(label, rows, footprints[label], limits, gradeable)
+        label: summarize_model(label, rows, footprints[label], limits)
         for label, rows in items
     }
     return [
-        by_label.get(label)
-        or summarize_model(label, [], footprints[label], limits, gradeable)
+        by_label.get(label) or summarize_model(label, [], footprints[label], limits)
         for label in labels
     ]
 
@@ -261,7 +277,9 @@ def summarize_questions(
     labels: list,
     footprints: dict,
     limits: dict | None = None,
-    gradeable: bool = True,
+    *,
+    human_mode: str = HUMAN_OVERRIDE,
+    gradeable: Collection[str] | None = None,
 ) -> list[dict]:
     """Per-model aggregates of the entries of a run's questions.
 
@@ -272,7 +290,9 @@ def summarize_questions(
         labels (list): The models to summarize, in the order of the result.
         footprints (dict): Label to footprint (see `summarize_model`).
         limits (dict, optional): As in `summarize_model`.
-        gradeable (bool): As in `summarize_model`.
+        human_mode (str): How the `human_score` of an entry counts.
+        gradeable (Collection, optional): The ids of the questions whose answers
+            can be graded. None means all of them.
 
     Returns:
         list[dict]: One `summarize_model` result per label.
@@ -284,7 +304,11 @@ def summarize_questions(
                 {
                     "status": entry["status"],
                     "score": entry["score"],
-                    "no_reference": question["no_reference"],
+                    "no_reference": question["no_reference"]
+                    and entry.get("human_score") is None,
+                    "capped": human_mode != HUMAN_OVERRIDE
+                    or entry.get("human_score") is None,
+                    "gradeable": gradeable is None or question["id"] in gradeable,
                     "tps": entry["tps"],
                     "cps": entry["cps"],
                     "time_sec": entry["time_sec"],
@@ -292,4 +316,4 @@ def summarize_questions(
                     "chars": entry["chars"],
                 }
             )
-    return summarize_rows(entries, labels, footprints, limits, gradeable)
+    return summarize_rows(entries, labels, footprints, limits)

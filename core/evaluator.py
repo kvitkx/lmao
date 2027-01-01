@@ -29,7 +29,14 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import NamedTuple
 
 from .candidate import answer_candidate
-from .checkpoint import DATA_DIR, RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
+from .checkpoint import (
+    DATA_DIR,
+    RUN_AWAITING_REVIEW,
+    RUN_COMPLETED,
+    RUN_ERROR,
+    RUN_RUNNING,
+    RUN_STOPPED,
+)
 from .judging import (
     grade_answer,
     grade_answers,
@@ -239,6 +246,18 @@ class EvaluationPipeline:
                 store.set_status(RUN_ERROR, error=f"{type(e).__name__}.")
                 raise
 
+            if store.awaits_review():
+                store.set_status(RUN_AWAITING_REVIEW)
+                update_status_cb(
+                    task_id,
+                    {
+                        "type": "review",
+                        "review": store.review_progress(),
+                        "progress": {"done": run.done, "total": run.total},
+                    },
+                )
+                return
+
             store.set_status(RUN_COMPLETED)
             update_status_cb(
                 task_id,
@@ -399,7 +418,7 @@ class EvaluationPipeline:
         for each in executors:
             each.shutdown(wait=True)
 
-        if project.summary_judge in deferred:
+        if project.summary_judge in deferred and not run.store.awaits_review():
             writer = project.judge_by_id(project.summary_judge)
             with loaded(run.client(writer.provider), writer.model):
                 summarize(run)

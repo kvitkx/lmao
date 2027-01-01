@@ -1,4 +1,4 @@
-// Shape of /api/results/<id> (schema_version 8): the snapshot of a run store.
+// Shape of /api/results/<id> (schema_version 9): the snapshot of a run store.
 // Written by core/snapshot.py (build_snapshot), read by frontend/report.ts.
 // Keep it in step with FORMAT_VERSION in core/store.py.
 
@@ -12,7 +12,12 @@ export type Category =
 export type Status = "ok" | "truncated" | "generation_error" | "judge_error";
 export type ReferenceSource = "generated" | "provided" | "none" | "off";
 export type Mode = "local" | "cloud";
-export type RunStatus = "running" | "completed" | "stopped" | "error";
+export type RunStatus =
+    | "running"
+    | "awaiting_review"
+    | "completed"
+    | "stopped"
+    | "error";
 export type ProviderKind = "ollama" | "llama_cpp" | "openai_compat";
 export type Exposure = "loopback" | "host" | "network";
 export type ErrorKind = "unload_failed";
@@ -68,8 +73,10 @@ export interface Entry {
      *  of all of them. Null until graded. */
     judge_provider: string | null;
     judge_model: string | null;
-    /** The scores of the judges are at least 20 apart. */
+    /** The scores of the judges and the human are at least 20 apart. */
     disagreement: boolean;
+    /** The score of the blind human review, if the answer got one. */
+    human_score: number | null;
     /** One grade per judge that graded the answer. */
     judgments: Judgment[];
 }
@@ -205,6 +212,16 @@ export interface Results {
     judge_is_candidate: boolean;
     /** The current grades come from more than one grading profile (judge). */
     mixed_judges: boolean;
+    /** The human control sample, its questions and how far the review is. */
+    human: {
+        percent: number;
+        mode: "override" | "equal_judge";
+        question_ids: string[];
+        total: number;
+        graded: number;
+        skipped: number;
+        pending: number;
+    } | null;
     /** "running" in a saved run means the server died mid-run: treat it as stopped. */
     status: RunStatus;
     error: string | null;

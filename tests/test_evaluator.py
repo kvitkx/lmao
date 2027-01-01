@@ -20,6 +20,7 @@ from core.checkpoint import replay_events
 from core.evaluator import EvaluationPipeline, JudgeQueue
 from core.form import build_project
 from core.judge import judge_kwargs
+from core.project import HumanReview
 from core.project import Provider as ProjectProvider
 from core.prompts import (
     CATEGORIES,
@@ -1674,3 +1675,111 @@ def test_judges_of_one_group_take_turns():
 
     assert [m for m in log if m in ("one", "two")] == ["one", "one", "two", "two"]
     assert box.unloaded == ["one", "two"]
+
+
+def test_a_run_waits_for_the_human_and_summarizes_after_the_review():
+    ollama = FakeOllama()
+    pipeline = EvaluationPipeline(durable=False)
+    project = dataclasses.replace(
+        build_project(make_payload(), PROVIDERS), human=HumanReview(100)
+    )
+    events = []
+
+    pipeline.run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode="local",
+    )
+
+    assert events[-1]["type"] == "review"
+    assert events[-1]["review"]["pending"] == 2
+    assert ollama.summary_calls == []
+    store = Store.open(run_path(pipeline.history_dir, TASK_ID))
+    assert store.status()["status"] == "awaiting_review"
+    store.add_human_grade(store.next_review_item()["position"], 100)
+    store.skip_reviews()
+    store.close()
+
+    pipeline.resume_evaluation(
+        TASK_ID,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert len(ollama.summary_calls) == 1
+    assert len(ollama.grading_calls) == 2
+
+
+@pytest.mark.parametrize("role", ["reference", "summary"])
+def test_a_judge_on_candidate_hardware_keeps_its_place_in_line(role):
+    log = []
+    ollama = Ordered(log)
+    project = _with_judges(make_payload(), "held")
+    project = dataclasses.replace(
+        project,
+        reference_judge="j1" if role == "reference" else None,
+        summary_judge="j1" if role == "summary" else None,
+    )
+    events = []
+
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": ollama}),
+        mode="cloud",
+        queues={"j1": JudgeQueue("here", True)},
+    )
+
+    assert events[-1]["type"] == "completed"
+    if role == "reference":
+        # The references come before the first candidate is loaded.
+        assert log[:2] == ["held", "cand-a"]
+        assert ollama.unloaded[0] == "held"
+    else:
+        # Grading and the summary come after the last candidate.
+        assert log == ["cand-a", "cand-b", "held", "held", "held"]
+    assert ollama.max_loaded == 1
+
+
+def test_a_resumed_run_follows_a_lane_change():
+    log = []
+    cancel = threading.Event()
+
+    class Stopping(Ordered):
+        def generate(self, model, prompt, **kwargs):
+            if model == "cand-a":
+                cancel.set()
+            return super().generate(model, prompt, **kwargs)
+
+    pipeline = EvaluationPipeline(durable=False)
+    project = dataclasses.replace(
+        _with_judges(make_payload(), "judge-a"),
+        reference_judge=None,
+        summary_judge=None,
+    )
+    events = []
+    pipeline.run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": Stopping(log)}),
+        cancel=cancel,
+        mode="cloud",
+        queues={"j1": JudgeQueue()},
+    )
+    assert events[-1]["type"] == "cancelled"
+    log.clear()
+
+    pipeline.resume_evaluation(
+        TASK_ID,
+        lambda task_id, event: events.append(event),
+        ProviderResolver({"local": Ordered(log)}),
+        queues={"j1": JudgeQueue("here", True)},
+    )
+
+    assert events[-1]["type"] == "completed"
+    assert log == ["cand-b", "judge-a", "judge-a"]

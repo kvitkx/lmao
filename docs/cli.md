@@ -80,7 +80,7 @@ validate <project.jsonl> [--data-dir DIR] [--allow-cloud]
 ```
 
 - Cell states: `planned`, `answering`, `answer_ready`, `grading`, `graded`, `gen_error`, `judge_error`, `stopped`.
-- Saved in SQLite `events` table: `run_started`, `cell`, `model_load`, `model_unload`, `warning`, `cancel_requested`, `run_completed`, `run_stopped`, `run_failed`.
+- Saved in SQLite `events` table: `run_started`, `cell`, `model_load`, `model_unload`, `warning`, `cancel_requested`, `run_completed`, `run_stopped`, `run_failed`, `run_awaiting_review`.
 - Not saved in SQLite: `task_progress`, `heartbeat`.
 
 ## Project File (format 2)
@@ -94,6 +94,19 @@ A file can have several `judge` records, each with its own `id`. Every judge gra
 {"type": "judge", "id": "judge", "provider": "local", "model": "..."}
 {"type": "judging", "reference": "judge", "summary": "judge"}
 ```
+
+### Blind human sample
+
+A `human` record asks for a control sample that a person grades without seeing model names.
+
+```json
+{"type": "human", "percent": 10, "mode": "override"}
+```
+
+- `percent` is the share of the questions, rounded up to whole questions. Every candidate is sampled on the same questions.
+- `mode` is `override` (the default: the human score replaces the judges) or `equal_judge` (it counts as one more judge).
+
+After the answers and the judge grades, the run ends with the status `awaiting_review` and exit code `0`. The summary is written after the review.
 
 ## Report Schema (`lmao.report/1`)
 

@@ -284,6 +284,7 @@ def test_evaluate_starts_background_task(
     assert providers.ids == ("local",)
     assert isinstance(providers.get("local"), OllamaClient)
     assert facts[:3] == FACTS[:3]
+    assert facts.queues == {"judge": JudgeQueue("this_host", True)}
 
 
 def test_evaluate_lets_the_judge_live_on_another_provider(
@@ -859,6 +860,7 @@ def test_resume_starts_a_thread_with_the_saved_run(
     assert args[4].ids == ("local",)
     assert len(args) == 6
     assert args[5][:3] == FACTS[:3]
+    assert args[5].queues == {"judge": JudgeQueue("this_host", True)}
 
 
 @pytest.mark.parametrize("status", ["stopped", "error", "running"])

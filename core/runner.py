@@ -381,8 +381,8 @@ def _finalize_status(
         raw_status = store.status()["status"]
         if raw_status == "completed":
             status = "completed"
-        elif raw_status == "stopped":
-            status = "stopped"
+        elif raw_status in ("stopped", "awaiting_review"):
+            status = raw_status
         else:
             status = "failed"
         artifacts: dict[str, str] = {}
@@ -394,6 +394,7 @@ def _finalize_status(
     terminal = {
         "completed": "run_completed",
         "stopped": "run_stopped",
+        "awaiting_review": "run_awaiting_review",
         "failed": "run_failed",
     }[status]
     on_event(make_event(run_id, terminal))

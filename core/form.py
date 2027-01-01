@@ -14,6 +14,7 @@ from .project import (
     MAX_NAME_CHARS,
     Candidate,
     Execution,
+    HumanReview,
     Judge,
     PartialProject,
     Project,
@@ -25,6 +26,7 @@ from .project import (
     check_text,
     clean_params,
     parse_execution,
+    parse_human,
     parse_scoring,
     resolved_params,
 )
@@ -61,6 +63,19 @@ def _flag(payload: dict, key: str) -> bool:
     if not isinstance(value, bool):
         raise ProjectError(f"'{key}' must be true or false.")
     return value
+
+
+def _human_of(payload: dict) -> HumanReview | None:
+    value = payload.get("human")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ProjectError("'human' must be an object.")
+    return parse_human(value)
+
+
+def _human_form(human: HumanReview) -> dict:
+    return {"percent": human.percent, "mode": human.mode}
 
 
 def judge_params_of(payload: dict) -> dict:
@@ -286,6 +301,7 @@ def build_project(
         execution=_execution_of(payload, execution),
         reference_judge="judge" if _flag(payload, "references") else None,
         summary_judge="judge" if _flag(payload, "summary") else None,
+        human=_human_of(payload),
     )
 
 
@@ -457,6 +473,8 @@ def partial_form_of(partial: PartialProject, known: Mapping[str, Provider]) -> d
         present.append("execution")
         form["execution"], notes = _execution_form(partial.execution)
 
+    if partial.human:
+        form["human"] = _human_form(partial.human)
     return {
         **form,
         "present": present,
@@ -519,6 +537,7 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
         "execution": execution_form,
         "references": project.reference_judge is not None,
         "summary": project.summary_judge is not None,
+        **({"human": _human_form(project.human)} if project.human else {}),
         "provider_issues": issues,
         "notes": notes,
     }

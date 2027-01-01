@@ -391,6 +391,7 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
         "judge_provider": "local",
         "judge_model": "j",
         "disagreement": False,
+        "human_score": None,
         "judgments": [
             {
                 "judge": "judge",

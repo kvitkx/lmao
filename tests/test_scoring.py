@@ -454,6 +454,6 @@ def test_without_a_judge_a_failed_generation_is_no_zero():
         "time_sec": None,
     }
 
-    stats = summarize_model("m", [entry], gradeable=False)
+    stats = summarize_model("m", [{**entry, "gradeable": False}])
 
     assert (stats["n"], stats["errors"]) == (0, 1)

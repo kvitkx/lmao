@@ -302,6 +302,9 @@ class LiveState:
         elif etype == "run_stopped":
             self.status = "stopped"
             self.active.clear()
+        elif etype == "run_awaiting_review":
+            self.status = "awaiting review"
+            self.active.clear()
         elif etype == "run_failed":
             self.status = "failed"
             self.active.clear()

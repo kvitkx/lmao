@@ -14,7 +14,7 @@ from datetime import datetime
 STARTED = "started"
 
 # The last event of a stream: the run finished, failed or was stopped.
-FINAL_EVENTS = ("completed", "error", "cancelled")
+FINAL_EVENTS = ("completed", "error", "cancelled", "review")
 
 # Finished tasks kept in memory, so a stream that broke right at the end can
 # still replay its events. Older ones are dropped: the run is saved on disk and

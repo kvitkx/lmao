@@ -23,6 +23,7 @@ Pure module apart from the database: no model calls.
 
 import json
 import os
+import random
 import sqlite3
 import tempfile
 import threading
@@ -33,7 +34,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Self
 
-from .checkpoint import RUN_COMPLETED, RUN_ERROR, RUN_RUNNING, RUN_STOPPED
+from .checkpoint import (
+    RUN_AWAITING_REVIEW,
+    RUN_COMPLETED,
+    RUN_ERROR,
+    RUN_RUNNING,
+    RUN_STOPPED,
+)
 from .edits import GRADE_MODES, REGRADE_ALL
 from .events import PERSISTENT_EVENT_TYPES
 from .host import host_label
@@ -55,7 +62,12 @@ from .run import (
     PHASE_SUMMARY,
     step_key,
 )
-from .scoring import STATUS_GENERATION_ERROR, STATUS_JUDGE_ERROR, combine_grades
+from .scoring import (
+    HUMAN_OVERRIDE,
+    STATUS_GENERATION_ERROR,
+    STATUS_JUDGE_ERROR,
+    combine_grades,
+)
 
 FORMAT_VERSION = 9
 _PAGE_SIZE = 500
@@ -73,7 +85,13 @@ OUTCOME_OK = "ok"
 OUTCOME_ERROR = "error"
 
 MODES = ("local", "cloud")
-_RUN_STATES = (RUN_RUNNING, RUN_COMPLETED, RUN_STOPPED, RUN_ERROR)
+_RUN_STATES = (
+    RUN_RUNNING,
+    RUN_AWAITING_REVIEW,
+    RUN_COMPLETED,
+    RUN_STOPPED,
+    RUN_ERROR,
+)
 _MODEL_FIELDS = (
     "digest",
     "quantization",
@@ -217,6 +235,24 @@ CREATE TABLE grades (
 );
 CREATE INDEX grades_answer ON grades (answer_id, judge_id, seq);
 
+CREATE TABLE human_sample (
+    position INTEGER PRIMARY KEY,
+    question_id TEXT NOT NULL,
+    candidate_id TEXT NOT NULL,
+    UNIQUE (question_id, candidate_id)
+);
+
+CREATE TABLE human_grades (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    answer_id TEXT NOT NULL REFERENCES answers (id),
+    reference_id TEXT REFERENCES reference_answers (id),
+    status TEXT NOT NULL CHECK (status IN ('ok', 'skipped')),
+    score INTEGER,
+    at TEXT NOT NULL
+);
+CREATE INDEX human_grades_answer ON human_grades (answer_id, seq);
+
 CREATE TABLE resets (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -268,6 +304,16 @@ CREATE VIEW latest_answers AS
           AND x.question_id = a.question_id AND x.id > a.id
     );
 
+-- A human grade holds for the reference the human saw.
+CREATE VIEW latest_human_grades AS
+    SELECT h.* FROM human_grades h JOIN answers a ON a.id = h.answer_id
+    WHERE h.seq = (
+        SELECT MAX(i.seq) FROM human_grades i WHERE i.answer_id = h.answer_id
+    )
+    AND h.reference_id IS (
+        SELECT r.id FROM latest_references r WHERE r.question_id = a.question_id
+    );
+
 CREATE VIEW latest_grades AS
     SELECT g.* FROM grades g
     WHERE g.seq = (
@@ -306,6 +352,7 @@ SELECT an.id, an.summary FROM analyses an
 WHERE an.seq = (SELECT MAX(seq) FROM analyses)
   AND NOT EXISTS (SELECT 1 FROM answers x WHERE x.id > an.id)
   AND NOT EXISTS (SELECT 1 FROM grades x WHERE x.id > an.id)
+  AND NOT EXISTS (SELECT 1 FROM human_grades x WHERE x.id > an.id)
   AND NOT EXISTS (SELECT 1 FROM reference_answers x WHERE x.id > an.id)
   AND NOT EXISTS (SELECT 1 FROM resets x WHERE x.id > an.id)
 """
@@ -457,6 +504,9 @@ class Results:
             results.
         done (int): The number of finished steps.
         mixed_judges (bool): Whether one judge id graded in two different ways.
+        human_scores (dict): Answer id to its human score.
+        sampled_questions (list): The questions of the human sample.
+        review (dict): See `Store.review_progress`.
     """
 
     run: dict
@@ -470,6 +520,9 @@ class Results:
     summary: dict | None
     done: int
     mixed_judges: bool
+    human_scores: dict[str, int]
+    sampled_questions: list[str]
+    review: dict[str, int]
 
 
 def _insert_profiles(connection: sqlite3.Connection, project: Project) -> None:
@@ -487,6 +540,37 @@ def _insert_profiles(connection: sqlite3.Connection, project: Project) -> None:
             )
             for judge in project.judges
         ],
+    )
+
+
+def _extend_sample(connection: sqlite3.Connection, project: Project) -> None:
+    """Puts every candidate into the human sample. The first call draws the
+    questions; a later one adds the candidates that are new.
+
+    The positions are shuffled, so their order does not tell the candidates
+    apart.
+    """
+    if project.human is None:
+        return
+    planned = set(
+        connection.execute("SELECT question_id, candidate_id FROM human_sample")
+    )
+    planned = {(question, candidate) for question, candidate in planned}
+    questions = {question for question, _ in planned} or set(
+        random.sample(
+            [q.id for q in project.questions],
+            project.human.sample_size(len(project.questions)),
+        )
+    )
+    cells = [
+        (question, candidate.id)
+        for question in sorted(questions)
+        for candidate in project.candidates
+        if (question, candidate.id) not in planned
+    ]
+    random.shuffle(cells)
+    connection.executemany(
+        "INSERT INTO human_sample (question_id, candidate_id) VALUES (?, ?)", cells
     )
 
 
@@ -613,6 +697,7 @@ class Store:
                     ],
                 )
                 _insert_profiles(connection, project)
+                _extend_sample(connection, project)
         except BaseException:
             connection.close()
             for suffix in ("", "-wal", "-shm"):
@@ -1104,6 +1189,115 @@ class Store:
             "truncated": bool(row["truncated"]),
         }
 
+    # --- the human control sample --------------------------------------------
+
+    def _review_cells(self) -> list[sqlite3.Row]:
+        """The answers of the sample a human can grade, in their blind order. The
+        caller holds the lock."""
+        return self._conn.execute(
+            "SELECT s.position, s.question_id, a.id, a.text, a.truncated, "
+            "h.status AS human_status "
+            "FROM human_sample s JOIN latest_answers a "
+            "ON a.question_id = s.question_id AND a.candidate_id = s.candidate_id "
+            "LEFT JOIN latest_human_grades h ON h.answer_id = a.id "
+            f"WHERE a.status != ? AND {_ACTIVE} ORDER BY s.position",
+            (STATUS_GENERATION_ERROR, self._active),
+        ).fetchall()
+
+    def review_progress(self) -> dict[str, int]:
+        """How far the human is: total, graded, skipped and pending answers."""
+        with self._lock:
+            states = [row["human_status"] for row in self._review_cells()]
+        return {
+            "total": len(states),
+            "graded": states.count("ok"),
+            "skipped": states.count("skipped"),
+            "pending": states.count(None),
+        }
+
+    def awaits_review(self) -> bool:
+        return self.project.human is not None and self.review_progress()["pending"] > 0
+
+    def next_review_item(self) -> dict | None:
+        """What the human grades next, or None. It does not tell which candidate
+        answered. `score_cap` is the limit of a truncated answer."""
+        with self._lock:
+            row = next(
+                (r for r in self._review_cells() if r["human_status"] is None), None
+            )
+            if row is None:
+                return None
+            reference = self._conn.execute(
+                "SELECT text FROM latest_references WHERE question_id = ?",
+                (row["question_id"],),
+            ).fetchone()
+        question = self._questions[row["question_id"]]
+        limit = self.project.scoring.as_dict()["pass_min_score"] - 1
+        return {
+            "position": row["position"],
+            "question_id": question.id,
+            "question": question.question,
+            "reference": reference["text"] if reference else question.reference,
+            "answer": row["text"],
+            "truncated": bool(row["truncated"]),
+            "score_cap": limit if row["truncated"] else None,
+        }
+
+    def add_human_grade(self, position: int, score: int | None) -> None:
+        """Records the score of one answer of the sample. None skips it. A later
+        call for the same position replaces the earlier one.
+
+        Raises:
+            StoreError: For a position without an answer to grade, or a score
+                that is not a whole number from 0 to 100.
+        """
+        if score is not None and (type(score) is not int or not 0 <= score <= 100):
+            raise StoreError("the score must be a whole number from 0 to 100.")
+        with self._lock, self._conn:
+            row = next(
+                (r for r in self._review_cells() if r["position"] == position), None
+            )
+            if row is None:
+                raise StoreError(f"nothing to grade at position {position}.")
+            self._insert_human_grade(row["id"], row["question_id"], score)
+
+    def skip_reviews(self) -> None:
+        """Skips every answer that still waits for the human."""
+        with self._lock, self._conn:
+            for row in self._review_cells():
+                if row["human_status"] is None:
+                    self._insert_human_grade(row["id"], row["question_id"], None)
+
+    def _insert_human_grade(
+        self, answer_id: str, question_id: str, score: int | None
+    ) -> None:
+        reference = self._conn.execute(
+            "SELECT id FROM latest_references WHERE question_id = ?", (question_id,)
+        ).fetchone()
+        self._insert(
+            "human_grades",
+            answer_id=answer_id,
+            reference_id=reference[0] if reference else None,
+            status="skipped" if score is None else "ok",
+            score=score,
+        )
+
+    def _human_scores(self) -> dict[str, int]:
+        """Answer id to its current human score. The caller holds the lock."""
+        return dict(
+            self._conn.execute(
+                "SELECT answer_id, score FROM latest_human_grades WHERE status = 'ok'"
+            )
+        )
+
+    def _sampled_questions(self) -> list[str]:
+        return [
+            row[0]
+            for row in self._conn.execute(
+                "SELECT DISTINCT question_id FROM human_sample ORDER BY question_id"
+            )
+        ]
+
     def scoring_rows(self) -> Iterator[tuple[str, list[dict]]]:
         """Yields `(label, rows)` one candidate at a time, bounded by model."""
         for candidate in self.project.candidates:
@@ -1127,11 +1321,17 @@ class Store:
                         (candidate.id, last_seq, _PAGE_SIZE),
                     ).fetchall()
                     grades = self._grades_of([row["id"] for row in rows])
+                    humans = self._human_scores()
+                    sampled = set(self._sampled_questions())
                 if not rows:
                     break
                 last_seq = rows[-1]["seq"]
                 for row in rows:
-                    verdict = combine_grades(grades.get(row["id"], ()))
+                    human = humans.get(row["id"])
+                    mode = self.project.human.mode if self.project.human else None
+                    verdict = combine_grades(
+                        grades.get(row["id"], ()), human, mode or HUMAN_OVERRIDE
+                    )
                     status = (
                         STATUS_JUDGE_ERROR
                         if verdict.status == STATUS_JUDGE_ERROR
@@ -1162,7 +1362,10 @@ class Store:
                         {
                             "status": status,
                             "score": verdict.score,
-                            "no_reference": no_ref,
+                            "no_reference": no_ref and human is None,
+                            "capped": human is None or mode != HUMAN_OVERRIDE,
+                            "gradeable": bool(self.project.judges)
+                            or row["question_id"] in sampled,
                             "tps": tps,
                             "cps": cps,
                             "time_sec": time_sec,
@@ -1293,8 +1496,14 @@ class Store:
         """A finished run, or one that died while running, can be resumed."""
         self._conn.execute(
             "UPDATE run SET status = ?, finished_at = ? "
-            "WHERE id = 1 AND status IN (?, ?)",
-            (RUN_STOPPED, _now(), RUN_COMPLETED, RUN_RUNNING),
+            "WHERE id = 1 AND status IN (?, ?, ?)",
+            (
+                RUN_STOPPED,
+                _now(),
+                RUN_COMPLETED,
+                RUN_RUNNING,
+                RUN_AWAITING_REVIEW,
+            ),
         )
 
     def _reset_question(self, question_id: str, reason: str | None) -> None:
@@ -1430,7 +1639,7 @@ class Store:
                     (self._active,),
                 ).fetchall()
                 for question in project.questions:
-                    if not question.reference:
+                    if project.reference_judge and not question.reference:
                         self._insert(
                             "resets",
                             kind="reference",
@@ -1484,6 +1693,7 @@ class Store:
         """
         with self._lock, self._conn:
             self._apply(project, mode, exposures)
+            _extend_sample(self._conn, project)
             self._insert(
                 "resets",
                 kind="analysis",
@@ -1560,6 +1770,9 @@ class Store:
                 footprints=self.footprints(),
                 summary=None if analysis is None else json.loads(analysis["summary"]),
                 done=self.done_count(),
+                human_scores=self._human_scores(),
+                sampled_questions=self._sampled_questions(),
+                review=self.review_progress(),
                 mixed_judges=self._conn.execute(
                     "SELECT 1 FROM latest_grades g "
                     "JOIN latest_answers a ON a.id = g.answer_id "

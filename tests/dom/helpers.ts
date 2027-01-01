@@ -256,6 +256,7 @@ function answerEntry(model: string, score: number, index: number): Entry {
         judge_provider: "local",
         judge_model: JUDGE,
         disagreement: false,
+        human_score: null,
         judgments: [],
     };
 }
@@ -285,6 +286,7 @@ export function runResults(taskId: string, candidates: string[]): ApiResults {
     return {
         schema_version: 9,
         judges: [],
+        human: null,
         task_id: taskId,
         judge_model: JUDGE,
         judge_provider: "local",

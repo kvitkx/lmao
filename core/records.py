@@ -20,7 +20,7 @@ from .project import (
     resolved_params,
     to_records,
 )
-from .scoring import recommend, summarize_questions
+from .scoring import HUMAN_OVERRIDE, recommend, summarize_questions
 from .settings import param_specs
 
 PARAMETERS = tuple(param_specs())
@@ -254,8 +254,16 @@ def summary_record(
                 for label in labels
             }
             limits = snapshot["thresholds"]
+            human = snapshot["human"]
             stats = summarize_questions(
-                questions, labels, footprints, limits, bool(snapshot["judges"])
+                questions,
+                labels,
+                footprints,
+                limits,
+                human_mode=human["mode"] if human else HUMAN_OVERRIDE,
+                gradeable=None
+                if snapshot["judges"]
+                else set(human["question_ids"] if human else ()),
             )
             record["thresholds"] = limits
             record["models"] = stats

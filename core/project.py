@@ -23,6 +23,7 @@ UTF-8 text.
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field, replace
 from typing import Self
@@ -36,7 +37,7 @@ from .prompts import (
     build_answer_prompt,
     build_grading_prompt,
 )
-from .scoring import thresholds
+from .scoring import HUMAN_MODES, HUMAN_OVERRIDE, thresholds
 from .settings import (
     SCOPE_EXECUTION,
     Setting,
@@ -150,6 +151,25 @@ class Execution:
 
 
 @dataclass(frozen=True)
+class HumanReview:
+    """The blind control sample.
+
+    Attributes:
+        percent (float): The share of the questions a human grades, for every
+            candidate.
+        mode (str): `override` or `equal_judge`, see `scoring.combine_grades`.
+    """
+
+    percent: float
+    mode: str = HUMAN_OVERRIDE
+
+    def sample_size(self, questions: int) -> int:
+        """The questions in the sample, rounded up. The first rounding removes
+        float noise: 7% of 100 is 7, not 8."""
+        return min(questions, math.ceil(round(self.percent * questions / 100, 9)))
+
+
+@dataclass(frozen=True)
 class PartialProject:
     """A validated subset of a project file. Any section may be omitted."""
 
@@ -164,6 +184,7 @@ class PartialProject:
     execution: Execution | None
     reference_judge: str | None = None
     summary_judge: str | None = None
+    human: "HumanReview | None" = None
 
     @property
     def has_content(self) -> bool:
@@ -178,6 +199,7 @@ class PartialProject:
             or self.execution is not None
             or self.reference_judge is not None
             or self.summary_judge is not None
+            or self.human is not None
         )
 
     @property
@@ -198,6 +220,7 @@ class Project:
             references. None turns generation off.
         summary_judge (str | None): The id of the judge that writes the summary.
             None turns the summary off.
+        human (HumanReview | None): The blind control sample a human grades.
     """
 
     title: str
@@ -211,6 +234,7 @@ class Project:
     execution: Execution
     reference_judge: str | None = None
     summary_judge: str | None = None
+    human: "HumanReview | None" = None
 
     def provider(self, provider_id: str) -> Provider:
         for provider in self.providers:
@@ -298,6 +322,7 @@ _SHAPES = {
         {"label", "params", "backend_options"},
     ),
     "judging": (set(), {"reference", "summary"}),
+    "human": ({"percent"}, {"mode"}),
     "criteria": ({"text"}, set()),
     "scoring": (set(), set(thresholds())),
     "question": ({"id", "question"}, {"tag", "specific_rationale", "reference"}),
@@ -305,7 +330,7 @@ _SHAPES = {
 }
 EXECUTION_FIELDS = _SHAPES["execution"][1]
 # At most one of these per file.
-_SINGLE = ("params", "judging", "criteria", "scoring", "execution")
+_SINGLE = ("params", "judging", "human", "criteria", "scoring", "execution")
 
 
 def _no_duplicates(pairs):
@@ -452,6 +477,19 @@ def _judging(record: dict, line) -> dict:
         for role in ("reference", "summary")
         if role in record
     }
+
+
+def parse_human(record: dict, line: int | None = None) -> HumanReview:
+    """The human control sample of a `human` record or a payload."""
+    percent = record.get("percent")
+    if isinstance(percent, bool) or not isinstance(percent, int | float):
+        raise ProjectError("'percent' must be a number.", line)
+    if not 0 < percent <= 100:
+        raise ProjectError("'percent' must be above 0 and at most 100.", line)
+    mode = record.get("mode", HUMAN_OVERRIDE)
+    if mode not in HUMAN_MODES:
+        raise ProjectError(f"'mode' must be one of {', '.join(HUMAN_MODES)}.", line)
+    return HumanReview(percent, mode)
 
 
 def _candidate(record: dict, line) -> Candidate:
@@ -653,6 +691,7 @@ def _parse_partial_with_lines(
             execution=one("execution", parse_execution),
             reference_judge=judging.get("reference"),
             summary_judge=judging.get("summary"),
+            human=one("human", parse_human),
         ),
         owner_refs,
     )
@@ -706,6 +745,7 @@ def parse_project(text: str) -> Project:
         execution=partial.execution or Execution(),
         reference_judge=partial.reference_judge,
         summary_judge=partial.summary_judge,
+        human=partial.human,
     )
 
 
@@ -741,6 +781,15 @@ def to_records(project: Project) -> list[dict]:
     roles = {"reference": project.reference_judge, "summary": project.summary_judge}
     if any(roles.values()):
         records.append({"type": "judging", **{k: v for k, v in roles.items() if v}})
+
+    if project.human is not None:
+        records.append(
+            {
+                "type": "human",
+                "percent": project.human.percent,
+                "mode": project.human.mode,
+            }
+        )
 
     for candidate in project.candidates:
         record = {
@@ -916,7 +965,11 @@ def layer_hashes(project: Project) -> dict[str, str]:
         "answers": _digest(answers),
         "grading": _digest(grading),
         "scoring": _digest(
-            {**project.scoring.as_dict(), "summary": project.summary_judge is not None}
+            {
+                **project.scoring.as_dict(),
+                "summary": project.summary_judge is not None,
+                "human": project.human and [project.human.percent, project.human.mode],
+            }
         ),
     }
 
