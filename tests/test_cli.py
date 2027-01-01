@@ -26,9 +26,10 @@ SUB_ENV = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
 
 def _minimal_project_text(*, extra_lines: list[str] | None = None) -> str:
     lines = [
-        '{"type":"lmao","format":1}',
+        '{"type":"lmao","format":2}',
         '{"type":"provider","id":"local","kind":"ollama"}',
         '{"type":"judge","provider":"local","model":"j"}',
+        '{"type":"judging","reference":"judge","summary":"judge"}',
         '{"type":"candidate","id":"c1","provider":"local","model":"m"}',
         '{"type":"question","id":"q1","question":"hi"}',
     ]
@@ -116,11 +117,12 @@ def test_cli_validate_cloud_and_env_errors(tmp_path, monkeypatch):
     project.write_text(
         "\n".join(
             [
-                '{"type":"lmao","format":1}',
+                '{"type":"lmao","format":2}',
                 '{"type":"provider","id":"api","kind":"openai_compat",'
                 '"base_url":"https://api.example.com/v1",'
                 '"auth":{"env":"LMAO_SECRET_TEST_MISSING"}}',
                 '{"type":"judge","provider":"api","model":"gpt-4o"}',
+                '{"type":"judging","reference":"judge","summary":"judge"}',
                 '{"type":"candidate","id":"c1","provider":"api","model":"gpt-4o-mini"}',
                 '{"type":"question","id":"q1","question":"hi"}',
             ]

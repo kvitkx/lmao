@@ -83,6 +83,16 @@ validate <project.jsonl> [--data-dir DIR] [--allow-cloud]
 - Saved in SQLite `events` table: `run_started`, `cell`, `model_load`, `model_unload`, `warning`, `cancel_requested`, `run_completed`, `run_stopped`, `run_failed`.
 - Not saved in SQLite: `task_progress`, `heartbeat`.
 
+## Project File (format 2)
+
+The judge writes missing references and the summary only when a `judging` record asks for it. Each field names the judge that does the work. Leave a field out to turn that work off.
+
+```json
+{"type": "lmao", "format": 2}
+{"type": "judge", "id": "judge", "provider": "local", "model": "..."}
+{"type": "judging", "reference": "judge", "summary": "judge"}
+```
+
 ## Report Schema (`lmao.report/1`)
 
 An export selection (web UI or API) also limits this report. Models and questions outside the selection are absent. The keys of an excluded part stay, with a `null` or empty value.

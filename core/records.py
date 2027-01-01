@@ -203,6 +203,8 @@ def _recipe_records(
     # `portable` looks at the providers that are left, so it goes last.
     records = to_records(portable(trimmed))
     skipped = {name for name in ("judge", "scoring") if not getattr(selection, name)}
+    if "judge" in skipped:
+        skipped.add("judging")  # it names the judge
     return [record for record in records if record["type"] not in skipped]
 
 

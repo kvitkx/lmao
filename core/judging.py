@@ -6,7 +6,14 @@ and every result is saved in the store of the run before its step is reported
 as finished.
 """
 
-from .checkpoint import SOURCE_GENERATED, SOURCE_NONE, SOURCE_PROVIDED
+from contextlib import nullcontext
+
+from .checkpoint import (
+    SOURCE_GENERATED,
+    SOURCE_NONE,
+    SOURCE_OFF,
+    SOURCE_PROVIDED,
+)
 from .judge import judge_kwargs
 from .project import Question, resolved_params
 from .prompts import (
@@ -84,7 +91,9 @@ def make_references(run: Run) -> None:
     if not pending:
         return
     judge = run.project.judge
-    with loaded(run.client(judge.provider), judge.model):
+    calls = run.project.reference_judge and any(not q.reference for q in pending)
+    model = judge.model if calls else None
+    with loaded(run.client(judge.provider), model) if model else nullcontext():
         for question in pending:
             make_reference(run, question)
 
@@ -98,6 +107,8 @@ def make_reference(run: Run, question: Question) -> None:
     if question.reference:
         text = question.reference
         source = SOURCE_PROVIDED
+    elif run.project.reference_judge is None:
+        text, source = None, SOURCE_OFF
     else:
         text, call_id = generate_reference(run, question.question)
         source = SOURCE_GENERATED if text else SOURCE_NONE
@@ -108,7 +119,7 @@ def make_reference(run: Run, question: Question) -> None:
         PHASE_REFERENCE,
         judge,
         question.id,
-        success=text is not None,
+        success=source != SOURCE_NONE,
         source=source,
     )
 
@@ -229,7 +240,10 @@ def grade(run: Run, inp: dict) -> tuple[dict | None, str | None, str | None]:
 # --- D: summary -------------------------------------------------------------
 
 
-def summarize(run: Run) -> dict:
+def summarize(run: Run) -> None:
+    """Writes the summary, unless the project turns it off."""
+    if run.project.summary_judge is None:
+        return
     judge = run.project.judge.model
     run.check()
     run.emit("summary_start", PHASE_SUMMARY, judge)
@@ -255,4 +269,3 @@ def summarize(run: Run) -> dict:
     summary = {"models": models, "recommendation": recommendation, "text": text}
     run.store.add_analysis(summary, call_id)
     run.complete("summary_done", PHASE_SUMMARY, judge, success=result["success"])
-    return summary

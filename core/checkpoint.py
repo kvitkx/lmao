@@ -27,6 +27,8 @@ RESUMABLE_RUNS = (RUN_STOPPED, RUN_ERROR, RUN_RUNNING)
 SOURCE_GENERATED = "generated"
 SOURCE_PROVIDED = "provided"
 SOURCE_NONE = "none"
+# Generation is off and the project gives no reference.
+SOURCE_OFF = "off"
 
 
 def replay_events(store) -> list[dict]:

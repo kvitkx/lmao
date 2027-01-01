@@ -85,7 +85,11 @@ def estimate(payload: dict) -> dict:
     )
     base_rationale = payload.get("base_rationale", "")
 
-    generated = [case for case in cases if not _reference_of(case)]
+    generated = [
+        case
+        for case in cases
+        if payload.get("references", True) and not _reference_of(case)
+    ]
     grades = len(cases) * len(candidates)
 
     chars = [0, 0]

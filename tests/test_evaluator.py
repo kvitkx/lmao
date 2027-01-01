@@ -409,7 +409,7 @@ def test_full_run_emits_events_and_saves_results():
     assert events[-2]["progress"] == {"done": 6, "total": 6}
 
     results = load(pipeline, "evaluation_results.json")
-    assert results["schema_version"] == 8
+    assert results["schema_version"] == 9
     assert "finished_steps" not in results
     assert results["thresholds"] == thresholds()
     assert results["task_id"] == TASK_ID
@@ -1526,3 +1526,19 @@ def test_the_error_of_a_call_is_not_hidden_by_a_failed_unload():
         run(Pipeline(ollama))
 
     assert ollama.attempts == 1
+
+
+def test_without_reference_and_summary_the_judge_only_grades():
+    pipeline = Pipeline(FakeOllama(grades=[ok(grade_json(90)), ok(grade_json(40))]))
+
+    events = run(pipeline, make_payload(references=False, summary=False))
+
+    types = [event["type"] for event in events]
+    assert "summary_start" not in types
+    assert events[-2]["progress"] == {"done": 5, "total": 5}
+    results = load(pipeline, "evaluation_results.json")
+    question = results["questions_results"][0]
+    assert question["reference"] == {"text": None, "source": "off"}
+    assert question["no_reference"] is False
+    assert results["summary"]["text"] == ""
+    assert [m["n"] for m in results["summary"]["models"]] == [1, 1]

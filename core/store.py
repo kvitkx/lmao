@@ -57,7 +57,7 @@ from .run import (
 )
 from .scoring import STATUS_GENERATION_ERROR, STATUS_JUDGE_ERROR
 
-FORMAT_VERSION = 8
+FORMAT_VERSION = 9
 _PAGE_SIZE = 500
 DB_SUFFIX = ".sqlite"
 
@@ -170,7 +170,7 @@ CREATE TABLE reference_answers (
     id TEXT NOT NULL UNIQUE,
     question_id TEXT NOT NULL,
     text TEXT,
-    source TEXT NOT NULL CHECK (source IN ('generated', 'provided', 'none')),
+    source TEXT NOT NULL CHECK (source IN ('generated', 'provided', 'none', 'off')),
     call_id TEXT REFERENCES calls (id),
     at TEXT NOT NULL
 );
@@ -351,8 +351,9 @@ def _new_id() -> str:
 
 
 def total_steps(project: Project) -> int:
-    """Q * (1 + 2M) + 1: references, answers, grades and the summary."""
-    return len(project.questions) * (1 + 2 * len(project.candidates)) + 1
+    """Q * (1 + 2M) references, answers and grades, plus the summary if on."""
+    steps = len(project.questions) * (1 + 2 * len(project.candidates))
+    return steps + (project.summary_judge is not None)
 
 
 def _connect(path: str, *, readonly: bool, durable: bool) -> sqlite3.Connection:
@@ -1100,7 +1101,8 @@ class Store:
                     no_ref = (
                         bool(row["ref_is_none"])
                         if row["has_ref"]
-                        else self._questions[row["question_id"]].reference is None
+                        else self.project.reference_judge is not None
+                        and self._questions[row["question_id"]].reference is None
                     )
                     rows_for_model.append(
                         {

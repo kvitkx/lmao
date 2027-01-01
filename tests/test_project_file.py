@@ -19,9 +19,10 @@ from core.project import (
     to_text,
 )
 
-HEADER = {"type": "lmao", "format": 1}
+HEADER = {"type": "lmao", "format": 2}
 PROVIDER = {"type": "provider", "id": "local", "kind": "ollama"}
 JUDGE = {"type": "judge", "provider": "local", "model": "j"}
+JUDGING = {"type": "judging", "reference": "judge", "summary": "judge"}
 CANDIDATE = {"type": "candidate", "id": "c1", "provider": "local", "model": "m"}
 QUESTION = {"type": "question", "id": "q1", "question": "Q?"}
 PROVIDERS = {

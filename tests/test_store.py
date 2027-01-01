@@ -23,9 +23,10 @@ from core.store import (
 )
 
 RUN_ID = "run_x_20260101_000000"
-HEADER = {"type": "lmao", "format": 1}
+HEADER = {"type": "lmao", "format": 2}
 PROVIDER = {"type": "provider", "id": "local", "kind": "ollama"}
 JUDGE = {"type": "judge", "provider": "local", "model": "j"}
+JUDGING = {"type": "judging", "reference": "judge", "summary": "judge"}
 
 
 def _project(questions=2, candidates=("a", "b"), extra=()):
@@ -33,6 +34,7 @@ def _project(questions=2, candidates=("a", "b"), extra=()):
         HEADER,
         PROVIDER,
         JUDGE,
+        JUDGING,
         *(
             {"type": "candidate", "id": f"c{i}", "provider": "local", "model": model}
             for i, model in enumerate(candidates, 1)
@@ -335,7 +337,7 @@ def test_the_snapshot_assembles_answers_grades_and_timings(store):
 
     data = build_snapshot(store)
 
-    assert data["schema_version"] == 8
+    assert data["schema_version"] == 9
     assert data["task_id"] == RUN_ID
     assert (data["judge_model"], data["judge_provider"], data["mode"]) == (
         "j",

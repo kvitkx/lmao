@@ -1,8 +1,8 @@
 """The project file: the definition of a whole run, as typed JSONL.
 
-One JSON object per line. Line 1 is the header {"type": "lmao", "format": 1};
+One JSON object per line. Line 1 is the header {"type": "lmao", "format": 2};
 every other line is a record that maps to one section of the setup form:
-`provider`, `judge`, `candidate` (one per model), `criteria`, `question` (one
+`provider`, `judge`, `judging`, `candidate` (one per model), `criteria`, `question` (one
 per line), `params`, `scoring` and `execution`. Records may come in any order
 and refer to each other by id. An unknown field is an error, except fields that
 start with `x-`: they are ignored (keep the original bytes of the file if they
@@ -44,7 +44,7 @@ from .settings import (
     param_specs,
 )
 
-FORMAT = 1
+FORMAT = 2
 X_PREFIX = "x-"
 # A spec may only name variables with this prefix, so it cannot read the
 # environment in general (AWS keys, tokens of other tools).
@@ -161,6 +161,8 @@ class PartialProject:
     scoring: Scoring | None
     questions: tuple[Question, ...]
     execution: Execution | None
+    reference_judge: str | None = None
+    summary_judge: str | None = None
 
     @property
     def has_content(self) -> bool:
@@ -173,6 +175,8 @@ class PartialProject:
             or self.scoring is not None
             or self.questions
             or self.execution is not None
+            or self.reference_judge is not None
+            or self.summary_judge is not None
         )
 
     @property
@@ -187,6 +191,10 @@ class Project:
     Attributes:
         params (dict): Defaults for every call; a judge or a candidate overrides
             them with its own `params`.
+        reference_judge (str | None): The id of the judge that writes missing
+            references. None turns generation off.
+        summary_judge (str | None): The id of the judge that writes the summary.
+            None turns the summary off.
     """
 
     title: str
@@ -198,6 +206,8 @@ class Project:
     scoring: Scoring
     questions: tuple[Question, ...]
     execution: Execution
+    reference_judge: str | None = None
+    summary_judge: str | None = None
 
     def provider(self, provider_id: str) -> Provider:
         for provider in self.providers:
@@ -278,6 +288,7 @@ _SHAPES = {
         {"id", "provider", "model"},
         {"label", "params", "backend_options"},
     ),
+    "judging": (set(), {"reference", "summary"}),
     "criteria": ({"text"}, set()),
     "scoring": (set(), set(thresholds())),
     "question": ({"id", "question"}, {"tag", "specific_rationale", "reference"}),
@@ -285,7 +296,7 @@ _SHAPES = {
 }
 EXECUTION_FIELDS = _SHAPES["execution"][1]
 # At most one of these per file.
-_SINGLE = ("params", "judge", "criteria", "scoring", "execution")
+_SINGLE = ("params", "judge", "judging", "criteria", "scoring", "execution")
 
 
 def _no_duplicates(pairs):
@@ -426,6 +437,14 @@ def _judge(record: dict, line) -> Judge:
     )
 
 
+def _judging(record: dict, line) -> dict:
+    return {
+        role: check_id(record[role], role, line)
+        for role in ("reference", "summary")
+        if role in record
+    }
+
+
 def _candidate(record: dict, line) -> Candidate:
     model = check_text(record["model"], "model", line, limit=MAX_NAME_CHARS)
     label = model
@@ -518,7 +537,7 @@ def _parse_partial_with_lines(
 ) -> tuple[PartialProject, list[tuple[int, str]]]:
     """Reads and validates any project file, including partial snippets.
 
-    The header (`{"type": "lmao", "format": 1}`) is required; all other
+    The header (`{"type": "lmao", "format": 2}`) is required; all other
     sections are optional. Result records (`RESULT_TYPES`) are skipped.
 
     Raises:
@@ -602,6 +621,10 @@ def _parse_partial_with_lines(
     if judge is not None:
         owner_refs.append((single["judge"][0], judge.provider))
     owner_refs.extend((owner_line, c.provider) for owner_line, c in candidates.values())
+    judging = one("judging", _judging) or {}
+    for role in judging.values():
+        if judge is None or role != judge.id:
+            raise ProjectError(f"unknown judge '{role}'.", single["judging"][0])
 
     return (
         PartialProject(
@@ -614,6 +637,8 @@ def _parse_partial_with_lines(
             scoring=one("scoring", parse_scoring),
             questions=tuple(q for _, q in questions.values()),
             execution=one("execution", parse_execution),
+            reference_judge=judging.get("reference"),
+            summary_judge=judging.get("summary"),
         ),
         owner_refs,
     )
@@ -622,7 +647,7 @@ def _parse_partial_with_lines(
 def parse_project_partial(text: str) -> PartialProject:
     """Reads and validates any project file, including partial snippets.
 
-    The header (`{"type": "lmao", "format": 1}`) is required; all other
+    The header (`{"type": "lmao", "format": 2}`) is required; all other
     sections are optional. Result records (`RESULT_TYPES`) are skipped.
 
     Raises:
@@ -667,6 +692,8 @@ def parse_project(text: str) -> Project:
         scoring=partial.scoring or Scoring.default(),
         questions=partial.questions,
         execution=partial.execution or Execution(),
+        reference_judge=partial.reference_judge,
+        summary_judge=partial.summary_judge,
     )
 
 
@@ -698,6 +725,10 @@ def to_records(project: Project) -> list[dict]:
     if judge.params:
         record["params"] = judge.params
     records.append(record)
+
+    roles = {"reference": project.reference_judge, "summary": project.summary_judge}
+    if any(roles.values()):
+        records.append({"type": "judging", **{k: v for k, v in roles.items() if v}})
 
     for candidate in project.candidates:
         record = {
@@ -864,6 +895,7 @@ def layer_hashes(project: Project) -> dict[str, str]:
     }
     grading = {
         "profile": grading_profile_sha256(project),
+        "generate_references": project.reference_judge is not None,
         "questions": {
             q.id: [q.question, q.specific_rationale, q.reference]
             for q in project.questions
@@ -872,7 +904,9 @@ def layer_hashes(project: Project) -> dict[str, str]:
     return {
         "answers": _digest(answers),
         "grading": _digest(grading),
-        "scoring": _digest(project.scoring.as_dict()),
+        "scoring": _digest(
+            {**project.scoring.as_dict(), "summary": project.summary_judge is not None}
+        ),
     }
 
 

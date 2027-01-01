@@ -55,6 +55,14 @@ def candidate_params_of(payload: dict) -> dict:
     }
 
 
+def _flag(payload: dict, key: str) -> bool:
+    """A judging toggle of a payload. It is on unless the payload turns it off."""
+    value = payload.get(key, True)
+    if not isinstance(value, bool):
+        raise ProjectError(f"'{key}' must be true or false.")
+    return value
+
+
 def judge_params_of(payload: dict) -> dict:
     """The parameters of the judge of a payload, like `candidate_params_of`."""
     return {
@@ -274,6 +282,8 @@ def build_project(
         scoring=_scoring_of(payload),
         questions=questions,
         execution=_execution_of(payload, execution),
+        reference_judge="judge" if _flag(payload, "references") else None,
+        summary_judge="judge" if _flag(payload, "summary") else None,
     )
 
 
@@ -496,6 +506,8 @@ def form_of(project: Project, known: Mapping[str, Provider]) -> dict:
         ),
         "scoring": _changed(project.scoring.as_dict(), thresholds()),
         "execution": execution_form,
+        "references": project.reference_judge is not None,
+        "summary": project.summary_judge is not None,
         "provider_issues": issues,
         "notes": notes,
     }

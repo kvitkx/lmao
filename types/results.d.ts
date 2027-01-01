@@ -10,7 +10,7 @@ export type Category =
     | "garbage";
 
 export type Status = "ok" | "truncated" | "generation_error" | "judge_error";
-export type ReferenceSource = "generated" | "provided" | "none";
+export type ReferenceSource = "generated" | "provided" | "none" | "off";
 export type Mode = "local" | "cloud";
 export type RunStatus = "running" | "completed" | "stopped" | "error";
 export type ProviderKind = "ollama" | "llama_cpp" | "openai_compat";

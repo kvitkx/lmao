@@ -332,7 +332,7 @@ def test_a_bad_record_is_named_with_its_line(extra, fragment):
         ("", "the file is empty", None),
         ("\n  \n", "the file is empty", None),
         (_text(PROVIDER), "first record must be the header", 1),
-        (_text({**HEADER, "format": 2}), "unsupported format", 1),
+        (_text({**HEADER, "format": 1}), "unsupported format", 1),
         (_text({**HEADER, "format": True}), "unsupported format", 1),
         (_text({"type": "lmao"}), "needs 'format'", 1),
         (_text(HEADER, "not json"), "invalid JSON", 2),
@@ -783,3 +783,17 @@ def test_overrides_survive_import_form_and_run():
 def test_a_bad_candidate_entry_is_refused(entries, fragment):
     with pytest.raises(ProjectError, match=fragment):
         build_project(_entries_payload(candidates=entries), _CONNECTED)
+
+
+def test_the_judging_record_turns_references_and_summary_on():
+    record = {"type": "judging", "reference": "judge"}
+
+    project = parse_project(_text(*BASE, record))
+
+    assert (project.reference_judge, project.summary_judge) == ("judge", None)
+    assert parse_project(to_text(project)) == project
+
+
+def test_the_judging_record_must_name_the_judge():
+    with pytest.raises(ProjectError, match="unknown judge 'x'"):
+        parse_project(_text(*BASE, {"type": "judging", "summary": "x"}))

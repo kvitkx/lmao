@@ -59,7 +59,9 @@ def build_snapshot(store: Store) -> dict:
     for question in project.questions:
         provided = (
             question.reference,
-            "provided" if question.reference else "none",
+            "provided"
+            if question.reference
+            else ("none" if project.reference_judge else "off"),
         )
         text, source = rows.references.get(question.id, provided)
         results = []
@@ -74,7 +76,7 @@ def build_snapshot(store: Store) -> dict:
                 "question": question.question,
                 "specific_rationale": question.specific_rationale,
                 "reference": {"text": text, "source": source},
-                "no_reference": text is None,
+                "no_reference": source == "none",
                 "results": results,
             }
         )

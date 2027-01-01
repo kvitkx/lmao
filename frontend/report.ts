@@ -243,7 +243,7 @@ function buildQuestionCard(
         anchor: domId("question", question.id),
         label: questionLabel(question),
         question: question.question || "",
-        metricsLine: `${rows.length} models · ${source === "none" ? "no reference" : `${source} reference`}`,
+        metricsLine: `${rows.length} models · ${source === "none" || source === "off" ? "no reference" : `${source} reference`}`,
         entries,
         marks,
         spread,

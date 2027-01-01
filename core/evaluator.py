@@ -247,7 +247,7 @@ class EvaluationPipeline:
             )
         return versions
 
-    def _run_local(self, run: Run) -> dict:
+    def _run_local(self, run: Run) -> None:
         """A, B, C and D strictly one after another, one model in VRAM at a time."""
         make_references(run)
         skipped: list[tuple[str, str]] = []
@@ -268,9 +268,9 @@ class EvaluationPipeline:
             grade_answers(run)
             for label, qid in skipped:
                 run.advance(PHASE_GRADING, label, qid)
-            return summarize(run)
+            summarize(run)
 
-    def _run_cloud(self, run: Run) -> dict:
+    def _run_cloud(self, run: Run) -> None:
         """Judge calls run in a pool while the candidates generate one by one."""
         pool = ThreadPoolExecutor(max_workers=run.execution.workers)
         try:
@@ -315,7 +315,7 @@ class EvaluationPipeline:
             raise
         pool.shutdown(wait=True)
 
-        return summarize(run)
+        summarize(run)
 
     @staticmethod
     def _grade_after(reference: Future | None, run: Run, answer_id: str) -> None:

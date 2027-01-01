@@ -664,7 +664,7 @@ def test_export_preview_describes_the_file(client, make_run):
 
 
 def test_a_partial_project_file_is_imported(client, local):
-    text = '{"type": "lmao", "format": 1}\n{"type": "params", "seed": 42}\n'
+    text = '{"type": "lmao", "format": 2}\n{"type": "params", "seed": 42}\n'
 
     response = client.post("/api/project/import", json={"text": text})
 
