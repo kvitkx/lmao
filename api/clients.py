@@ -8,7 +8,7 @@ confirmed is a 409 at the request and never a failed run.
 from typing import NamedTuple
 
 from core.errors import ValidationError
-from core.evaluator import run_mode
+from core.evaluator import JudgeQueue, judge_queues, run_mode
 from core.kinds import EXCLUSIVE, PROVIDER_KINDS, is_cloud_model, placement
 from core.locality import NETWORK, locate
 from core.project import Project
@@ -56,11 +56,13 @@ class RunFacts(NamedTuple):
         mode (str): `local` or `cloud`, see `core.evaluator.run_mode`.
         exposures (dict): Where each provider is reachable, by provider id.
         notes (list): What the run cannot do on its own, saved as warnings.
+        queues (dict): See `core.evaluator.judge_queues`.
     """
 
     mode: str
     exposures: dict[str, str]
     notes: list[str]
+    queues: dict[str, JudgeQueue] | None = None
 
 
 def _unload_notes(records: dict[str, ProviderRecord], project: Project) -> list[str]:
@@ -103,11 +105,12 @@ def describe_run(registry: Registry, project: Project) -> RunFacts:
         ).exposure
         for provider in project.providers
     }
-    mode = run_mode(
-        [(records[j.provider], j.model) for j in project.judges],
+    queues = judge_queues(
+        {j.id: (records[j.provider], j.model) for j in project.judges},
         [records[c.provider] for c in project.candidates],
     )
-    return RunFacts(mode, exposures, _unload_notes(records, project))
+    notes = _unload_notes(records, project)
+    return RunFacts(run_mode(queues), exposures, notes, queues)
 
 
 def resolve_clients(registry: Registry, project: Project) -> ProviderResolver:

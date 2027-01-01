@@ -52,6 +52,7 @@ def run_task(
                     providers,
                     cancel=cancel,
                     notes=facts.notes,
+                    queues=facts.queues,
                 )
             else:
                 svc.pipeline.run_evaluation(
@@ -63,6 +64,7 @@ def run_task(
                     mode=facts.mode,
                     exposures=facts.exposures,
                     notes=facts.notes,
+                    queues=facts.queues,
                 )
     except LockBusy as e:
         svc.registry.publish(

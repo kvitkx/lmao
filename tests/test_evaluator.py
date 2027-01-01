@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from core.checkpoint import replay_events
-from core.evaluator import EvaluationPipeline
+from core.evaluator import EvaluationPipeline, JudgeQueue
 from core.form import build_project
 from core.judge import judge_kwargs
 from core.project import Provider as ProjectProvider
@@ -1596,3 +1596,81 @@ def test_a_run_without_a_judge_only_measures():
     assert ollama.grading_calls == []
     assert ollama.reference_calls == []
     assert ollama.summary_calls == []
+
+
+class Ordered(FakeOllama):
+    """Writes the model of every call into a log shared by several providers."""
+
+    def __init__(self, log, **kwargs):
+        super().__init__(**kwargs)
+        self.log = log
+
+    def generate(self, model, prompt, **kwargs):
+        self.log.append(model)
+        return super().generate(model, prompt, **kwargs)
+
+
+def _run_queued(queues, judges, providers):
+    project = _with_judges(make_payload(), *(model for model, _ in judges))
+    project = dataclasses.replace(
+        project,
+        reference_judge=None,
+        summary_judge=None,
+        providers=tuple(ProjectProvider(p, "ollama", None) for p in providers),
+        judges=tuple(
+            dataclasses.replace(judge, provider=provider)
+            for judge, (_, provider) in zip(project.judges, judges, strict=True)
+        ),
+    )
+    events = []
+    EvaluationPipeline(durable=False).run_evaluation(
+        TASK_ID,
+        project,
+        lambda task_id, event: events.append(event),
+        ProviderResolver(providers),
+        mode="cloud",
+        queues=queues,
+    )
+    assert events[-1]["type"] == "completed"
+    assert events[-2]["progress"]["done"] == events[-2]["progress"]["total"]
+
+
+def test_only_a_judge_on_the_hardware_of_a_candidate_waits():
+    log = []
+    graded = threading.Event()
+
+    class Box(Ordered):
+        def generate(self, model, prompt, **kwargs):
+            result = super().generate(model, prompt, **kwargs)
+            graded.set()
+            return result
+
+    class Local(Ordered):
+        def generate(self, model, prompt, **kwargs):
+            if model == "cand-b":
+                assert graded.wait(timeout=5), "the other judge was blocked"
+            return super().generate(model, prompt, **kwargs)
+
+    _run_queued(
+        {"j1": JudgeQueue("here", True), "j2": JudgeQueue("there", False)},
+        [("held", "local"), ("free", "box")],
+        {"local": Local(log), "box": Box(log)},
+    )
+
+    assert log.index("held") > max(log.index("cand-a"), log.index("cand-b"))
+    assert log.index("free") < log.index("cand-b")
+    assert (log.count("held"), log.count("free")) == (2, 2)
+
+
+def test_judges_of_one_group_take_turns():
+    log = []
+    box = Ordered(log)
+
+    _run_queued(
+        {"j1": JudgeQueue("there"), "j2": JudgeQueue("there")},
+        [("one", "box"), ("two", "box")],
+        {"local": Ordered(log), "box": box},
+    )
+
+    assert [m for m in log if m in ("one", "two")] == ["one", "one", "two", "two"]
+    assert box.unloaded == ["one", "two"]

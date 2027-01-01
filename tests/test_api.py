@@ -19,6 +19,7 @@ import pytest
 from api import evaluation
 from api.clients import RunFacts
 from api.validation import sanitize_tag, validate_payload
+from core.evaluator import JudgeQueue
 from core.export import EXTENSIONS
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
@@ -156,6 +157,7 @@ def test_run_task_runs_the_pipeline(services):
         mode="cloud",
         exposures={"local": "loopback"},
         notes=["note"],
+        queues=None,
     )
 
 
@@ -166,7 +168,12 @@ def test_run_task_without_a_project_resumes_the_saved_run(services):
         evaluation.run_task(services, "t", None, "provider", facts)
 
     resume_evaluation.assert_called_once_with(
-        "t", services.registry.publish, "provider", cancel=None, notes=["note"]
+        "t",
+        services.registry.publish,
+        "provider",
+        cancel=None,
+        notes=["note"],
+        queues=None,
     )
 
 
@@ -276,7 +283,7 @@ def test_evaluate_starts_background_task(
     assert isinstance(providers, ProviderResolver)
     assert providers.ids == ("local",)
     assert isinstance(providers.get("local"), OllamaClient)
-    assert facts == FACTS
+    assert facts[:3] == FACTS[:3]
 
 
 def test_evaluate_lets_the_judge_live_on_another_provider(
@@ -297,7 +304,8 @@ def test_evaluate_lets_the_judge_live_on_another_provider(
     judge = providers.get("remote")
     assert isinstance(judge, OpenAIClient)
     assert judge.api_key == "sk-secret-1234"
-    assert facts == RunFacts("cloud", {"local": "loopback", "remote": "network"}, [])
+    assert facts[:3] == ("cloud", {"local": "loopback", "remote": "network"}, [])
+    assert facts.queues == {"judge": JudgeQueue()}
 
 
 def test_evaluate_waits_for_the_confirmation_of_a_network_provider(
@@ -850,7 +858,7 @@ def test_resume_starts_a_thread_with_the_saved_run(
     assert isinstance(args[4], ProviderResolver)
     assert args[4].ids == ("local",)
     assert len(args) == 6
-    assert args[5] == FACTS
+    assert args[5][:3] == FACTS[:3]
 
 
 @pytest.mark.parametrize("status", ["stopped", "error", "running"])

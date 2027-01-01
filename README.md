@@ -97,7 +97,7 @@ Connect at least one provider for the judge and candidate models:
 
 - **Ollama and llama.cpp:** run via `make up RUNTIME=...` or connect an existing server in Settings. Ollama models ending in `-cloud` or `:cloud` run on Ollama's cloud.
 - **OpenAI-compatible API** (OpenAI, OpenRouter, vLLM, LM Studio): add base URL, API key, and optional token prices in Settings. Click `test` to check the model list, structured output, and seed support.
-- **Lanes:** local providers default to `exclusive` (one model in memory at a time); remote providers default to `parallel`. You can override this in Settings.
+- **Lanes:** local providers default to `exclusive` (one model in memory at a time); remote providers default to `parallel`. You can override this in Settings. A judge on its own hardware grades while the candidates answer. Judges that share hardware take turns.
 - **Privacy and keys:** `lmao` sends no data to a network provider or Ollama cloud until you confirm its address. API keys stay on the server (or come from `LMAO_SECRET_<ID>`). See [SECURITY](SECURITY.md).
 
 ## More

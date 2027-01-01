@@ -16,7 +16,7 @@ from api.clients import (
     resolve_clients,
 )
 from api.errors import ApiError
-from core.evaluator import run_mode
+from core.evaluator import judge_queues, run_mode
 from core.form import build_project
 from core.ollama_client import OllamaClient
 from core.openai_client import OpenAIClient
@@ -33,6 +33,10 @@ def registry(tmp_path):
     registry.add("local", "ollama", "http://localhost:11434")
     registry.add("remote", "openai_compat", PUBLIC, key="sk-secret-1234")
     return registry
+
+
+def _mode(judge, model, candidates):
+    return run_mode(judge_queues({"judge": (judge, model)}, candidates))
 
 
 def _project(registry, judge_provider="local", judge="j", candidates=("m",)):
@@ -132,19 +136,13 @@ def test_the_mode_follows_the_hardware_of_the_judge(registry):
     registry.add("box", "llama_cpp", "http://192.168.1.5:8080")
     lan, box = registry.get("lan"), registry.get("box")
 
-    assert (
-        run_mode([(local, "j")], [local]) == "local"
-    )  # the same hardware: one at a time
-    assert (
-        run_mode([(local, CLOUD)], [local]) == "cloud"
-    )  # a cloud model runs elsewhere
-    assert run_mode([(remote, "gpt")], [local]) == "cloud"  # an API
-    assert (
-        run_mode([(lan, "gpt")], [local]) == "cloud"
-    )  # another machine of the network
-    assert run_mode([(lan, "gpt")], [box]) == "local"  # the same machine of the network
-    assert run_mode([(local, "j")], [remote]) == "cloud"  # the candidates are at an API
-    assert run_mode([(local, "j")], [remote, local]) == "local"  # one of them is not
+    assert _mode(local, "j", [local]) == "local"  # the same hardware: one at a time
+    assert _mode(local, CLOUD, [local]) == "cloud"  # a cloud model runs elsewhere
+    assert _mode(remote, "gpt", [local]) == "cloud"  # an API
+    assert _mode(lan, "gpt", [local]) == "cloud"  # another machine of the network
+    assert _mode(lan, "gpt", [box]) == "local"  # the same machine of the network
+    assert _mode(local, "j", [remote]) == "cloud"  # the candidates are at an API
+    assert _mode(local, "j", [remote, local]) == "local"  # one of them is not
 
 
 def test_a_lane_chosen_by_the_user_decides_the_mode(registry):
@@ -152,10 +150,10 @@ def test_a_lane_chosen_by_the_user_decides_the_mode(registry):
     registry.add("lan", "openai_compat", "http://192.168.1.5:8000/v1")
     box = registry.get("box")
 
-    assert run_mode([(registry.get("lan"), "gpt")], [box]) == "local"
+    assert _mode(registry.get("lan"), "gpt", [box]) == "local"
     registry.update("lan", {"lane": "parallel"})
 
-    assert run_mode([(registry.get("lan"), "gpt")], [box]) == "cloud"
+    assert _mode(registry.get("lan"), "gpt", [box]) == "cloud"
 
 
 def test_prompts_leave_the_machine_for_a_cloud_model_or_a_network_provider(registry):

@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from .errors import ExportError, RunError, ValidationError
-from .evaluator import MODE_LOCAL, EvaluationPipeline, run_mode
+from .evaluator import MODE_LOCAL, EvaluationPipeline, judge_queues, run_mode
 from .events import make_event, new_run_id
 from .export import (
     EXTENSIONS,
@@ -95,7 +95,11 @@ def _provider_requires_cloud(project: Project) -> bool:
     return False
 
 
-def _run_mode_for_project(registry: Registry, project: Project) -> tuple[str, dict]:
+def _schedule_for_project(
+    registry: Registry, project: Project
+) -> tuple[str, dict, dict | None]:
+    """The mode, the exposures and the judge queues of a run. A provider that is
+    not registered makes the run local, without queues."""
     records = {r.id: r for r in registry.records()}
     exposures: dict[str, str] = {}
     for p in project.providers:
@@ -107,11 +111,12 @@ def _run_mode_for_project(registry: Registry, project: Project) -> tuple[str, di
         else:
             exposures[p.id] = "loopback"
 
-    judges = [(records.get(j.provider), j.model) for j in project.judges]
+    judges = {j.id: (records.get(j.provider), j.model) for j in project.judges}
     cand_recs = [records.get(c.provider) for c in project.candidates]
-    if None in cand_recs or any(record is None for record, _ in judges):
-        return MODE_LOCAL, exposures
-    return run_mode(judges, cand_recs), exposures
+    if None in cand_recs or any(record is None for record, _ in judges.values()):
+        return MODE_LOCAL, exposures, None
+    queues = judge_queues(judges, cand_recs)
+    return run_mode(queues), exposures, queues
 
 
 def _validate_project(
@@ -423,7 +428,7 @@ def run(
     registry = Registry(data_dir)
     if resolver is None:
         resolver = resolve_clients(registry, project, policy=policy)
-    mode, exposures = _run_mode_for_project(registry, project)
+    mode, exposures, queues = _schedule_for_project(registry, project)
 
     run_id = new_run_id()
     pipeline = EvaluationPipeline(data_dir=data_dir)
@@ -441,6 +446,7 @@ def run(
                 text=text,
                 mode=mode,
                 exposures=exposures,
+                queues=queues,
             )
         except Exception as exc:
             on_event(make_event(run_id, "run_failed", error=str(exc)))
@@ -489,6 +495,7 @@ def resume(
         if resolver is None:
             resolver = resolve_clients(registry, project, policy=policy)
 
+        queues = _schedule_for_project(registry, project)[2]
         on_event(_run_started_event(run_id, project))
         try:
             pipeline.resume_evaluation(
@@ -496,6 +503,7 @@ def resume(
                 lambda _tid, payload: _legacy_to_v1(run_id, payload, on_event),
                 resolver,
                 cancel=cancel,
+                queues=queues,
             )
         except Exception as exc:
             on_event(make_event(run_id, "run_failed", error=str(exc)))
