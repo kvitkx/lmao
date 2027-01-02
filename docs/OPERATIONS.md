@@ -97,7 +97,7 @@ Query strings, referrers, user agents, secrets, and prompt/answer bodies are nev
 
 ## Mounted secrets
 
-Set `LMAO_SECRETS_DIR` to read provider API keys from files instead of `data/secrets.json` or environment variables.
+Set `LMAO_SECRETS_DIR` to read provider API keys from files. Ollama providers use no key and ignore it.
 
 Name each file after the provider environment variable, for example `LMAO_SECRET_OPENAI`.
 
@@ -107,17 +107,44 @@ Name each file after the provider environment variable, for example `LMAO_SECRET
 2. `<LMAO_SECRETS_DIR>/LMAO_SECRET_<ID>` file (`source: "secrets_dir"`).
 3. `data/secrets.json` (`source: "file"`).
 
-If `LMAO_SECRETS_DIR` is unset, behavior does not change. If `LMAO_SECRETS_DIR` is set but missing or unreadable, resolution fails. If the directory is readable and a provider file is absent, `lmao` falls back to `data/secrets.json`. If a provider file is empty, oversized, unreadable, or contains characters outside visible ASCII (after one optional trailing LF or CRLF), resolution fails with `SecretError`.
+If `LMAO_SECRETS_DIR` is unset, behavior does not change. If `LMAO_SECRETS_DIR` is set but missing or unreadable, resolution fails. If the directory is readable and a provider file is absent, `lmao` falls back to `data/secrets.json`. If a provider file is empty, oversized, unreadable, or contains characters outside visible ASCII (after one optional trailing LF or CRLF), resolution fails with `SecretError`. The API returns these failures as JSON with `"code": "secret_error"`, and the provider list shows them per provider.
 
-Do not run `auth.env` lookups against `LMAO_SECRETS_DIR`. Project files with `auth.env` read strictly from the process environment.
+`LMAO_SECRETS_DIR` does not apply to `auth.env` in project files: those keys come only from the process environment.
 
 ### Platform setups
 
-- **Docker / Compose:** mount secrets and set `LMAO_SECRETS_DIR=/run/secrets`.
+- **Docker / Compose:** see [Docker Compose](#docker-compose) below.
 - **Kubernetes:** mount a Secret volume and point `LMAO_SECRETS_DIR` to the mount path. Do not use `subPath` mounts because Kubernetes does not update them after rotation.
 - **systemd:** use `LoadCredential=` with `Environment=LMAO_SECRETS_DIR=%d`.
 - **HashiCorp Vault / OpenBao:** run Vault Agent or OpenBao Agent to render `LMAO_SECRET_<ID>` files into `LMAO_SECRETS_DIR`. The agent handles login, token renewal, and rotation.
 
+### Docker Compose
+
+`compose.yaml` does not pass `LMAO_SECRETS_DIR` into the container or mount any secrets, so setting the variable on the host has no effect. Add your own file, for example `compose.secrets.yaml`, for a provider with the id `openai`:
+
+```yaml
+services:
+  app:
+    environment:
+      - LMAO_SECRETS_DIR=/run/secrets
+    secrets:
+      - LMAO_SECRET_OPENAI
+
+secrets:
+  LMAO_SECRET_OPENAI:
+    file: ${HOME}/.config/lmao/secrets/LMAO_SECRET_OPENAI
+```
+
+`make up` loads only the project's own Compose files, so start the app with Docker Compose directly. Add the runtime file from `docker/` if you use one:
+
+```bash
+docker compose -f compose.yaml -f compose.prod.yaml -f compose.secrets.yaml up -d --build
+```
+
+A later `make up` recreates the container without the secrets.
+
+Compose mounts a secret file with its host owner and mode, and the app runs as the unprivileged `appuser`. Keep the host directory private (`chmod 700`) and make each file readable (`chmod 444`).
+
 ### Key rotation
 
-`lmao` reads a key from `LMAO_SECRETS_DIR` when it builds a provider client (at the start of a run or during a UI check). Active runs keep the client key in memory. During rotation, keep the old key valid until active runs finish.
+`lmao` reads a key from `LMAO_SECRETS_DIR` when it builds a provider client (at the start of a run or during a UI check). Active runs keep the client key in memory. During rotation, keep the old key valid until active runs finish. A Compose secret is a single-file mount and may keep the old content after the file is replaced, so recreate the container (add `--force-recreate` to the command above) once no run is active.
