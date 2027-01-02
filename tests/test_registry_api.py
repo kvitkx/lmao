@@ -429,7 +429,9 @@ def test_broken_mounted_secret_does_not_break_provider_list(
     assert by_id["bad"]["key"]["source"] == "secrets_dir"
     assert by_id["bad"]["key"]["last4"] == ""
     assert by_id["bad"]["key"]["env"] == "LMAO_SECRET_BAD"
-    assert by_id["bad"]["key"]["secret_error"]
+    assert by_id["bad"]["key"]["secret_error"] == (
+        "LMAO_SECRET_BAD is empty or contains invalid characters"
+    )
     assert "sk-bad" not in response.get_data(as_text=True)
 
 

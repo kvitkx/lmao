@@ -33,7 +33,7 @@ def _key_view(registry: Registry, provider_id: str) -> dict:
     except SecretError as e:
         source = SECRET_DIR
         last4 = ""
-        error = str(e)
+        error = e.reason
     return {
         "source": source,
         "last4": last4,
