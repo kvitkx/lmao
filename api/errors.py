@@ -3,6 +3,7 @@
 from flask import Flask, jsonify
 
 from core.registry import ConfirmationRequired, InvalidProvider
+from core.secrets import SecretError
 
 # The status of a refused registry change; any other reason is a bad request.
 _PROVIDER_STATUS = {
@@ -37,6 +38,11 @@ def register_error_handlers(app: Flask) -> None:
     def _invalid_provider(error: InvalidProvider):
         status = _PROVIDER_STATUS.get(error.code, 400)
         return jsonify({"error": str(error), "code": error.code}), status
+
+    @app.errorhandler(SecretError)
+    def _secret_error(error: SecretError):
+        # The message of a SecretError never contains secret material.
+        return jsonify({"error": str(error), "code": "secret_error"}), 500
 
     @app.errorhandler(ConfirmationRequired)
     def _confirmation_required(error: ConfirmationRequired):

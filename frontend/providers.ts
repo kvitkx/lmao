@@ -8,10 +8,13 @@ type Lane = "exclusive" | "parallel";
 export type ConfirmWhat = "url" | "cloud";
 export type Tone = "muted" | "fg" | "warn";
 
+export type SecretSource = "env" | "secrets_dir" | "file" | null;
+
 interface ProviderKey {
-    source: "env" | "file" | null;
+    source: SecretSource;
     last4: string;
     env: string; // the variable that can hold the key
+    secret_error?: string | null;
 }
 
 // One provider of the registry. There is no key in it.
@@ -131,8 +134,12 @@ export function addableKinds(kinds: KindInfo[]): ProviderKind[] {
 }
 
 function keyText(provider: Provider): string {
-    const { source, last4, env } = provider.key;
+    const { source, last4, env, secret_error } = provider.key;
+    if (secret_error) return `key error: ${secret_error}`;
     if (source === "env") return `key from ${env}`;
+    if (source === "secrets_dir") {
+        return last4 ? `key from LMAO_SECRETS_DIR ••••${last4}` : "key from LMAO_SECRETS_DIR";
+    }
     if (source === "file") return last4 ? `key ••••${last4}` : "key saved";
     return provider.kind === "ollama" ? "" : "no key";
 }
