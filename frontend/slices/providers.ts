@@ -99,7 +99,13 @@ export function providersSlice() {
 
         get keyEnvNote(): string {
             const key = this.editedProvider?.key;
-            return key?.source === "env" ? `the key comes from ${key.env}: it cannot be set here.` : "";
+            if (!key) return "";
+            if (key.secret_error) return `key error: ${key.secret_error}`;
+            if (key.source === "env") return `the key comes from ${key.env}: it cannot be set here.`;
+            if (key.source === "secrets_dir") {
+                return "the key comes from LMAO_SECRETS_DIR: it cannot be set here.";
+            }
+            return "";
         },
 
         get keyPlaceholder(): string {

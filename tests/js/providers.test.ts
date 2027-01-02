@@ -410,3 +410,23 @@ test("pickDefaultModel prefers a model that runs here, namesByHand is for apis, 
     assert.equal(lib.modelLabel((name) => name.toUpperCase(), models[0]), "GPT-OSS:120B-CLOUD · cloud");
     assert.equal(lib.modelLabel((name) => name, models[1]), "llama3:8b");
 });
+
+test("providerMeta shows secrets_dir source and secret_error", () => {
+    const fromDir = provider({
+        key: { source: "secrets_dir", last4: "5678", env: "LMAO_SECRET_VLLM", secret_error: null },
+    });
+    assert.match(lib.providerMeta(fromDir), /key from LMAO_SECRETS_DIR ••••5678/);
+
+    const broken = provider({
+        key: {
+            source: "secrets_dir",
+            last4: "",
+            env: "LMAO_SECRET_VLLM",
+            secret_error: "LMAO_SECRET_VLLM is empty or contains invalid characters",
+        },
+    });
+    assert.match(
+        lib.providerMeta(broken),
+        /key error: LMAO_SECRET_VLLM is empty or contains invalid characters/,
+    );
+});
