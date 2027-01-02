@@ -88,8 +88,7 @@ ERROR_TEXTS = {
         "cannot be set here."
     ),
     "key_from_secrets_dir": (
-        "The key of this provider comes from LMAO_SECRETS_DIR: it cannot be "
-        "set here."
+        "The key of this provider comes from LMAO_SECRETS_DIR: it cannot be set here."
     ),
     "confirm_unknown": "Field 'what' must be 'url' or 'cloud'.",
     "cloud_unsupported": (

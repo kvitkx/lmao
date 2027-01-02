@@ -404,7 +404,9 @@ def test_a_cloud_model_and_a_kind_that_cannot_unload_are_left_alone(client, prov
     openai_unload.assert_not_called()
 
 
-def test_broken_mounted_secret_does_not_break_provider_list(client, tmp_path, monkeypatch):
+def test_broken_mounted_secret_does_not_break_provider_list(
+    client, tmp_path, monkeypatch
+):
     sdir = tmp_path / "secrets"
     sdir.mkdir()
     (sdir / "LMAO_SECRET_GOOD").write_bytes(b"sk-good-5678\n")

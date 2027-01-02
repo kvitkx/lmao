@@ -16,8 +16,8 @@ from core.registry import (
     SECRET_FILE,
     InvalidProvider,
     Registry,
-    SecretStore,
     ResolvePolicy,
+    SecretStore,
     _inline_client,
 )
 from core.secrets import SECRETS_DIR_ENV, SecretError, read_mounted
