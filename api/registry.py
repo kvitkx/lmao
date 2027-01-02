@@ -11,7 +11,8 @@ from core.preflight import (
     run_preflight,
 )
 from core.provider import Provider
-from core.registry import ProviderRecord, Registry, secret_env
+from core.registry import SECRET_DIR, ProviderRecord, Registry, secret_env
+from core.secrets import SecretError
 
 from .errors import ApiError
 from .services import get_services
@@ -21,6 +22,24 @@ bp = Blueprint("registry", __name__)
 
 PROFILES = ("judge", "candidate")
 _EDITABLE = ("base_url", "label", "lane", "price_in", "price_out")
+
+
+def _key_view(registry: Registry, provider_id: str) -> dict:
+    """Describes the key of a provider without failing the whole list."""
+    try:
+        source = registry.key_source(provider_id)
+        last4 = registry.key_hint(provider_id)
+        error = None
+    except SecretError as e:
+        source = SECRET_DIR
+        last4 = ""
+        error = str(e)
+    return {
+        "source": source,
+        "last4": last4,
+        "env": secret_env(provider_id),
+        "secret_error": error,
+    }
 
 
 def _view(registry: Registry, record: ProviderRecord) -> dict:
@@ -44,11 +63,7 @@ def _view(registry: Registry, record: ProviderRecord) -> dict:
         "confirmed": location.exposure != NETWORK
         or record.confirmed_url == location.url,
         "cloud_confirmed": record.cloud_confirmed if kind.names_cloud else None,
-        "key": {
-            "source": registry.key_source(record.id),
-            "last4": registry.key_hint(record.id),
-            "env": secret_env(record.id),
-        },
+        "key": _key_view(registry, record.id),
         "price_in": record.price_in,
         "price_out": record.price_out,
         "can": {

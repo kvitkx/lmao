@@ -68,7 +68,12 @@ def test_a_provider_is_connected_and_its_key_never_comes_back(client, providers)
     )
     assert view["confirmed"] is True
     assert view["cloud_confirmed"] is None
-    assert view["key"] == {"source": "file", "last4": "1234", "env": "LMAO_SECRET_VLLM"}
+    assert view["key"] == {
+        "source": "file",
+        "last4": "1234",
+        "env": "LMAO_SECRET_VLLM",
+        "secret_error": None,
+    }
     listed = client.get("/api/providers")
     assert b"sk-secret" not in response.data
     assert b"sk-secret" not in listed.data
@@ -397,3 +402,30 @@ def test_a_cloud_model_and_a_kind_that_cannot_unload_are_left_alone(client, prov
     assert cloud.status_code == remote.status_code == 200
     ollama_unload.assert_not_called()
     openai_unload.assert_not_called()
+
+
+def test_broken_mounted_secret_does_not_break_provider_list(client, tmp_path, monkeypatch):
+    sdir = tmp_path / "secrets"
+    sdir.mkdir()
+    (sdir / "LMAO_SECRET_GOOD").write_bytes(b"sk-good-5678\n")
+    (sdir / "LMAO_SECRET_BAD").write_bytes(b"sk-bad\nnewline")
+    monkeypatch.setenv("LMAO_SECRETS_DIR", str(sdir))
+
+    _add(client, id="good", kind="openai_compat", base_url="http://localhost:8000/v1")
+    _add(client, id="bad", kind="openai_compat", base_url="http://localhost:8001/v1")
+
+    response = client.get("/api/providers")
+    assert response.status_code == 200
+    by_id = {p["id"]: p for p in response.get_json()["providers"]}
+
+    assert by_id["good"]["key"] == {
+        "source": "secrets_dir",
+        "last4": "5678",
+        "env": "LMAO_SECRET_GOOD",
+        "secret_error": None,
+    }
+    assert by_id["bad"]["key"]["source"] == "secrets_dir"
+    assert by_id["bad"]["key"]["last4"] == ""
+    assert by_id["bad"]["key"]["env"] == "LMAO_SECRET_BAD"
+    assert by_id["bad"]["key"]["secret_error"]
+    assert "sk-bad" not in response.get_data(as_text=True)
