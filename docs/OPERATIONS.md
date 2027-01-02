@@ -94,3 +94,30 @@ LMAO_LOG_FORMAT=json make up
 In production, Gunicorn does not log successful `/health` (`2xx`) and `/static/` (`2xx` or `3xx`) requests. Gunicorn logs `4xx` and `5xx` requests.
 
 Query strings, referrers, user agents, secrets, and prompt/answer bodies are never logged.
+
+## Mounted secrets
+
+Set `LMAO_SECRETS_DIR` to read provider API keys from files instead of `data/secrets.json` or environment variables.
+
+Name each file after the provider environment variable, for example `LMAO_SECRET_OPENAI`.
+
+`lmao` resolves each provider key in this order:
+
+1. `LMAO_SECRET_<ID>` environment variable (`source: "env"`).
+2. `<LMAO_SECRETS_DIR>/LMAO_SECRET_<ID>` file (`source: "secrets_dir"`).
+3. `data/secrets.json` (`source: "file"`).
+
+If `LMAO_SECRETS_DIR` is unset, behavior does not change. If `LMAO_SECRETS_DIR` is set but missing or unreadable, resolution fails. If the directory is readable and a provider file is absent, `lmao` falls back to `data/secrets.json`. If a provider file is empty, oversized, unreadable, or contains characters outside visible ASCII (after one optional trailing LF or CRLF), resolution fails with `SecretError`.
+
+Do not run `auth.env` lookups against `LMAO_SECRETS_DIR`. Project files with `auth.env` read strictly from the process environment.
+
+### Platform setups
+
+- **Docker / Compose:** mount secrets and set `LMAO_SECRETS_DIR=/run/secrets`.
+- **Kubernetes:** mount a Secret volume and point `LMAO_SECRETS_DIR` to the mount path. Do not use `subPath` mounts because Kubernetes does not update them after rotation.
+- **systemd:** use `LoadCredential=` with `Environment=LMAO_SECRETS_DIR=%d`.
+- **HashiCorp Vault / OpenBao:** run Vault Agent or OpenBao Agent to render `LMAO_SECRET_<ID>` files into `LMAO_SECRETS_DIR`. The agent handles login, token renewal, and rotation.
+
+### Key rotation
+
+`lmao` reads a key from `LMAO_SECRETS_DIR` when it builds a provider client (at the start of a run or during a UI check). Active runs keep the client key in memory. During rotation, keep the old key valid until active runs finish.

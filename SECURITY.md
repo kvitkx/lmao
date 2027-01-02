@@ -21,7 +21,7 @@ Do not open a public issue. Use GitHub's private reporting: open the **Security*
 - **Local judge (default):** prompts and answers stay on your machine or private network.
 - **Ollama cloud models (off by default):** models ending in `-cloud` or `:cloud` send questions, criteria, references, and candidate answers to `ollama.com` through your local Ollama. `lmao` blocks this route until you confirm it.
 - **Network providers (off by default):** `lmao` sends nothing—not even a model list request—until you confirm the exact address. Redirects are never followed (`allow_redirects=False`).
-- **API keys:** keys are stored in `data/secrets.json` (mode `0600`) in plain text, or read from `LMAO_SECRET_<ID>` (which takes precedence and is never written to disk). Changing a provider's URL clears its saved key. Keys never reach the browser, logs, exported project files, or run files.
+- **API keys:** `lmao` checks `LMAO_SECRET_<ID>`, then `LMAO_SECRETS_DIR`, then `data/secrets.json` (mode `0600`, plain text). A missing or unreadable `LMAO_SECRETS_DIR` raises an error instead of falling back to `data/secrets.json`. An absent file in a readable directory falls back to `data/secrets.json`. Changing a provider's URL clears its saved key. Keys never reach the browser, logs, exported project files, or run files. Project files that declare `auth.env` read strictly from the process environment and must be trusted.
 - **History:** runs are stored in `data/history/` (`app_data` volume in production) as one `<id>.sqlite` file per run. `make reset` removes the production volume.
 
 ## Security invariants (for contributors and agents)
