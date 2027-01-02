@@ -7,7 +7,8 @@ Two JSON files in the data directory, both readable by the owner only:
 - secrets.json: the API keys, by provider id.
 
 A key comes from the environment variable LMAO_SECRET_<ID> when it is set, else
-from secrets.json. Nothing returns a key: `Registry.client` hands it to the
+from LMAO_SECRETS_DIR, else from secrets.json. Nothing returns a key:
+`Registry.client` hands it to the
 client that sends it.
 
 Two providers can come from the environment: `local` (OLLAMA_BASE_URL) and
@@ -40,6 +41,7 @@ from .ollama_client import OllamaClient
 from .openai_client import OpenAIClient
 from .project import SECRET_PREFIX
 from .provider import Provider, ProviderResolver
+from .secrets import read_mounted
 
 PROVIDERS_FILE = "providers.json"
 SECRETS_FILE = "secrets.json"
@@ -47,6 +49,7 @@ ID_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 MAX_LABEL_LENGTH = 80
 
 SECRET_ENV = "env"
+SECRET_DIR = "secrets_dir"
 SECRET_FILE = "file"
 
 CONFIRM_URL = "url"
@@ -83,6 +86,10 @@ ERROR_TEXTS = {
     "key_from_env": (
         "The key of this provider comes from its environment variable: it "
         "cannot be set here."
+    ),
+    "key_from_secrets_dir": (
+        "The key of this provider comes from LMAO_SECRETS_DIR: it cannot be "
+        "set here."
     ),
     "confirm_unknown": "Field 'what' must be 'url' or 'cloud'.",
     "cloud_unsupported": (
@@ -543,7 +550,7 @@ class ProviderStore:
 
 
 class SecretStore:
-    """Reads and writes secrets.json and reads the keys of the environment.
+    """Reads keys from env, LMAO_SECRETS_DIR, and secrets.json; writes secrets.json.
 
     Attributes:
         path (str): secrets.json.
@@ -570,15 +577,28 @@ class SecretStore:
         except fields.InvalidField:
             return None
 
+    def _dir_key(self, provider_id: str) -> str | None:
+        return read_mounted(secret_env(provider_id), env=self._env)
+
+    def _resolve(self, provider_id: str) -> tuple[str | None, str | None]:
+        env_key = self._env_key(provider_id)
+        if env_key:
+            return env_key, SECRET_ENV
+        dir_key = self._dir_key(provider_id)
+        if dir_key:
+            return dir_key, SECRET_DIR
+        file_key = self._file_keys().get(provider_id)
+        if file_key:
+            return file_key, SECRET_FILE
+        return None, None
+
     def key(self, provider_id: str) -> str | None:
         """The key of a provider. Only the client that sends it should ask."""
-        return self._env_key(provider_id) or self._file_keys().get(provider_id)
+        return self._resolve(provider_id)[0]
 
     def source(self, provider_id: str) -> str | None:
-        """`env`, `file` or None: where the key of a provider comes from."""
-        if self._env_key(provider_id):
-            return SECRET_ENV
-        return SECRET_FILE if provider_id in self._file_keys() else None
+        """`env`, `secrets_dir`, `file` or None: where the key comes from."""
+        return self._resolve(provider_id)[1]
 
     def check(self, provider_id: str, value: object) -> str:
         """Validates a key that is about to be saved.
@@ -587,15 +607,19 @@ class SecretStore:
             str: The key, or "" if none was given.
 
         Raises:
-            InvalidProvider: If the key is not acceptable, or the environment
-                already supplies one.
+            InvalidProvider: If the key is not acceptable, or env or
+                LMAO_SECRETS_DIR already supplies one.
+            SecretError: If LMAO_SECRETS_DIR is configured but broken.
         """
         try:
             key = fields.clean_key(value)
         except fields.InvalidField as e:
             raise InvalidProvider(e.code) from None
-        if key and self._env_key(provider_id):
-            raise InvalidProvider("key_from_env")
+        if key:
+            if self._env_key(provider_id):
+                raise InvalidProvider("key_from_env")
+            if self._dir_key(provider_id):
+                raise InvalidProvider("key_from_secrets_dir")
         return key
 
     def set(self, provider_id: str, value: object) -> None:
