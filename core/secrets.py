@@ -20,8 +20,13 @@ _MAX_SECRET_BYTES = fields.MAX_KEY_LENGTH + 2
 class SecretError(Exception):
     """Raised when a configured secret cannot be read or validated.
 
-    The message must never contain secret material.
+    `reason` is safe to show to a client. It must never contain secret
+    material, a file path, or the text of another exception.
     """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def read_mounted(name: str, env: Mapping[str, str] | None = None) -> str | None:

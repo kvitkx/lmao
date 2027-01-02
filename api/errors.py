@@ -42,7 +42,7 @@ def register_error_handlers(app: Flask) -> None:
     @app.errorhandler(SecretError)
     def _secret_error(error: SecretError):
         # The message of a SecretError never contains secret material.
-        return jsonify({"error": str(error), "code": "secret_error"}), 500
+        return jsonify({"error": error.reason, "code": "secret_error"}), 500
 
     @app.errorhandler(ConfirmationRequired)
     def _confirmation_required(error: ConfirmationRequired):
