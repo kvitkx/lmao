@@ -431,3 +431,33 @@ def test_broken_mounted_secret_does_not_break_provider_list(
     assert by_id["bad"]["key"]["env"] == "LMAO_SECRET_BAD"
     assert by_id["bad"]["key"]["secret_error"]
     assert "sk-bad" not in response.get_data(as_text=True)
+
+
+def test_broken_secrets_dir_does_not_affect_ollama(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("LMAO_SECRETS_DIR", str(tmp_path / "missing"))
+    _add(client, id="box", kind="ollama", base_url="http://localhost:11434")
+
+    with patch.object(OllamaClient, "get_models", return_value=["m"]):
+        models = client.get("/api/providers/box/models")
+    listed = client.get("/api/providers").get_json()["providers"]
+
+    assert models.status_code == 200
+    key = next(p for p in listed if p["id"] == "box")["key"]
+    assert key["source"] is None
+    assert key["secret_error"] is None
+
+
+def test_broken_secrets_dir_is_reported_as_json(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("LMAO_SECRETS_DIR", str(tmp_path / "missing"))
+    _add(client, id="vllm", kind="openai_compat", base_url="http://localhost:8000/v1")
+
+    responses = [
+        client.get("/api/providers/vllm/models"),
+        client.post("/api/providers/vllm/test", json={}),
+        client.patch("/api/providers/vllm", json={"key": "sk-test-1234"}),
+    ]
+
+    for response in responses:
+        assert response.status_code == 500
+        assert response.get_json()["code"] == "secret_error"
+        assert "sk-test-1234" not in response.get_data(as_text=True)

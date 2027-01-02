@@ -689,12 +689,23 @@ class Registry:
     def env_problems(self) -> dict[str, str]:
         return self.providers.env_problems()
 
+    def _uses_key(self, provider_id: str) -> bool:
+        """An Ollama client sends no key, so a broken LMAO_SECRETS_DIR must not
+        affect it."""
+        return not any(
+            r.id == provider_id and r.kind == "ollama" for r in self.records()
+        )
+
     def key_source(self, provider_id: str) -> str | None:
+        if not self._uses_key(provider_id):
+            return None
         return self.secrets.source(provider_id)
 
     def key_hint(self, provider_id: str) -> str:
         """The last four characters of a key, to recognise it; empty for a short
         key or none."""
+        if not self._uses_key(provider_id):
+            return ""
         key = self.secrets.key(provider_id)
         return key[-4:] if key and len(key) >= 8 else ""
 
@@ -798,7 +809,9 @@ class Registry:
                 )
             if uses_cloud_model and policy.allow_cloud:
                 cloud_ok = True
-        key = self.secrets.key(record.id) or ""
+        key = ""
+        if self._uses_key(record.id):
+            key = self.secrets.key(record.id) or ""
         return _CLIENTS[record.kind](location.url, key, cloud_ok)
 
 
